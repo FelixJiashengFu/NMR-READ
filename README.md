@@ -1,75 +1,180 @@
 <div align="center">
 
-```text
- _   _ __  __ ____       ____  _____    _    ____
-| \ | |  \/  |  _ \     |  _ \| ____|  / \  |  _ \
-|  \| | |\/| | |_) |____| |_) |  _|   / _ \ | | | |
-| |\  | |  | |  _ <_____|  _ <| |___ / ___ \| |_| |
-|_| \_|_|  |_|_| \_\    |_| \_\_____/_/   \_\____/
-```
+<img src="docs/assets/logo.svg" width="96" alt="NMR-READ logo">
 
-<h3>Pure-Rust Cross-Platform Multi-Vendor NMR Reader, Node-Graph Processor &amp; Denoising Studio</h3>
+<h1>NMR-READ</h1>
+
+<p><b>Pure-Rust Cross-Platform Multi-Vendor NMR Reader, Node-Graph Processor &amp; Denoising Studio</b><br>
+Zero C/Fortran FFI · Desktop + Browser WebAssembly · 9 Vendor Formats · Matrix-Free <i>O</i>(<i>N</i> log <i>N</i>) Cadzow SVD · First-Principles Derivations</p>
 
 <p>
-  <a href="https://felixjiashengfu.github.io/NMR-READ/"><strong>🌐 Live Web App (WebAssembly)</strong></a>
-  &nbsp;&bull;&nbsp;
-  <a href="#english">English Guide</a>
-  &nbsp;&bull;&nbsp;
-  <a href="#简体中文">简体中文指南</a>
-  &nbsp;&bull;&nbsp;
-  <a href="https://github.com/FelixJiashengFu/NMR-READ/actions">CI &amp; Builds</a>
+  <a href="https://felixjiashengfu.github.io/NMR-READ/"><img alt="Live Web App Wasm" src="https://img.shields.io/badge/Live%20Web%20App-WebAssembly-0284c7?style=flat-square"></a>
+  <img alt="Rust 2024 Zero FFI" src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20Zero%20FFI-0f766e?style=flat-square">
+  <a href="#architecture-multi-vendor-io--node-graph-studio"><img alt="NMR Formats 9" src="https://img.shields.io/badge/formats-9%20vendors-7c3aed?style=flat-square"></a>
+  <a href="https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="scripts/verify_math.py"><img alt="Math verified 24 of 24" src="https://img.shields.io/badge/math%20verified-24%20%2F%2024-15803d?style=flat-square"></a>
+  <a href="LICENSE-MIT"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-334155?style=flat-square"></a>
 </p>
 
+<p><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
+
 <p>
-  <strong>Zero C / Fortran FFI</strong> &bull;
-  <strong>Desktop (macOS / Linux / Windows)</strong> &bull;
-  <strong>Browser WebAssembly</strong> &bull;
-  <strong>MIT OR Apache-2.0</strong>
+  <a href="https://felixjiashengfu.github.io/NMR-READ/">Live Wasm Studio</a> ·
+  <a href="#at-a-glance">Overview</a> ·
+  <a href="#mathematical--physical-foundations">Math &amp; Physics</a> ·
+  <a href="#pure-rust-denoising-benchmarks">Benchmarks</a> ·
+  <a href="#architecture-multi-vendor-io--node-graph-studio">Formats &amp; Architecture</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#testing-verification--license">Verification</a>
 </p>
+
+<a href="docs/MATH_AND_PHYSICS.md"><img src="docs/assets/hero-showcase.svg" width="880" alt="NMR-READ Showcase: 1H Ethanol 500 MHz denoising comparison (Noisy vs Sym4 SWT vs Cadzow SVD), complex quadrature FID, pure-Rust denoising SNR benchmarks, and verified mathematical invariants"></a>
+
+<p><sub>Every trace, denoising metric, and mathematical invariant in the showcase is computed directly from the live Rust kernels (<a href="crates/nmr-dsp/"><code>crates/nmr-dsp</code></a>) and independently verified by <a href="scripts/verify_math.py"><code>scripts/verify_math.py</code></a> (24/24 checks).</sub></p>
 
 </div>
 
 ---
 
-## English
+## At a Glance
 
-### Overview
+**`NMR-READ`** is a clean-room, pure-Rust nuclear magnetic resonance workbench spanning multi-vendor binary I/O, a typed 20-node DAG processing studio, a headless CLI (`nmr-read`), and a zero-install WebAssembly web app ([**felixjiashengfu.github.io/NMR-READ**](https://felixjiashengfu.github.io/NMR-READ/)). Inspired by `nmrglue`, `cheminfo/nmr-parser`, `loom`, `NMRTools.jl`, `SpectroChemPy`, `spinsolveproc`, `nmrML`, and `0ffz/node-nmr`, it implements every transform, QMF wavelet filter bank, banded solver, and Hankel SVD directly in safe Rust—with **zero C/Fortran dependencies** (`FFTW3`, `wavelib`, `PROPACK`, or `OpenBLAS`).
 
-**`NMR-READ`** is a clean-room, pure-Rust NMR data workbench inspired by node-graph processing workflows and open-source spectroscopy readers (`nmrglue`, `cheminfo/nmr-parser`, `loom`, `NMRTools.jl`, `SpectroChemPy`, `spinsolveproc`, `nmrML`, and `0ffz/node-nmr`).
+<table>
+  <tr>
+    <td align="center" width="25%"><h3>+63.3 to +64.5 dB</h3><sub>Cadzow Hankel SVD Gain<br><code>39.6 → 102.9 dB</code> (¹H Ethanol)</sub></td>
+    <td align="center" width="25%"><h3>0.9956 – 0.9993</h3><sub>Spectral Structural Fidelity<br>1D SSIM vs Noise-Free Truth</sub></td>
+    <td align="center" width="25%"><h3>9 NMR Formats</h3><sub>Pure-Rust Binary &amp; XML I/O<br>Folder · Multi-File · <code>.zip</code> Archive</sub></td>
+    <td align="center" width="25%"><h3>0 C / Fortran FFI</h3><sub>Single Codebase Compilation<br>Desktop (macOS/Linux/Win) + Wasm32</sub></td>
+  </tr>
+</table>
 
-By implementing all transforms, wavelets, SVD denoising, and vendor parsers directly in Rust—without external dynamic libraries (`FFTW3`, `wavelib`, Fortran `PROPACK`, or `OpenBLAS`)—one codebase compiles natively across **macOS (Apple Silicon & Intel)**, **Linux**, **Windows**, and **WebAssembly (`wasm32-unknown-unknown`)**.
-
----
-
-### How to Use
-
-#### 1. Browser Edition (Zero Install — WebAssembly)
-
-Open directly in your browser: **https://felixjiashengfu.github.io/NMR-READ/**
-
-1. **Try Built-in Presets**: Open **`Presets`** in the top menu bar to switch between:
-   - `1H Ethanol: Noisy vs Wavelet vs Cadzow` — compares raw noisy FFT, Sym4 Wavelet denoising, and Cadzow Hankel SVD denoising side by side with SNR / RMSE / SSIM metrics.
-   - `1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline` — full 1D conditioning, entropy auto-phasing, arPLS baseline subtraction, and peak picking.
-   - `2D COSY FFT & Heatmap` — synthetic 2D time-domain matrix, 2D FFT, and interactive 2D heatmap.
-2. **Load Your Own NMR Data**:
-   - **Drag & Drop** a single NMR file (`.jdx`, `.dx`, `.jdf`, `.ft1`, `.ft2`, `.ucsf`, `.nmrML`, `.csv`), multiple files from an experiment folder, or a **`.zip` archive** of a Bruker / Varian / Spinsolve folder directly onto the canvas.
-   - Or click **`File → Open File / ZIP...`**.
-   - A new **`Loaded 1D Dataset`** or **`Loaded 2D Dataset`** source node will appear on the graph.
-3. **Build & Tune the Node Graph**:
-   - Click any node in the left **`Node Palette`** to add it to the canvas.
-   - Drag wires between matching pin colors (`Signal1D` cyan, `Signal2D` purple, `PeakList` amber).
-   - Adjust sliders/dropdowns on any node to re-evaluate downstream nodes in real time; right-click a node to delete it.
-4. **Inspect Plots, Peaks & Metrics**:
-   - Use the bottom dock tabs: **`1D Spectrum / FID`** (high-to-low ppm axis, zoom/pan with mouse wheel & drag, Re/Im/Magnitude/Baseline overlays), **`2D Heatmap`**, and **`Peaks & SNR Metrics`**.
-5. **Export Results & Workflows**:
-   - Use **`File → Export Active Spectrum`** to download `.csv`, **JCAMP-DX (`.jdx`)**, **NMRPipe (`.ft1`)**, or `peaks.csv`.
-   - Use **`File → Save Workflow (.nmrflow.json)...`** to save your node graph and drag it back onto the app anytime to reload.
+> **Deep-Dive Technical Monographs**
+> - **Full First-Principles Derivations (10 Chapters)**: [**`docs/MATH_AND_PHYSICS.md`**](docs/MATH_AND_PHYSICS.md) ([简体中文版](docs/MATH_AND_PHYSICS.zh-CN.md)) — complete derivations from rotating-frame Bloch equations and $`AX_n`$ spin Hamiltonians through Bruker group delay, Kramers–Kronig half-dwell quadrature, Cauchy–Schwarz matched filters, ACME entropy phasing, $`O(N)`$ banded `arPLS`, QMF Smith–Barnwell wavelets, and matrix-free $`O(N\log N)`$ Cadzow SVD.
+> - **Workspace Architecture & Wire Formats**: [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) — crate dependency topology, byte-level vendor wire specs across all 9 formats, and the 20-node DAG evaluation engine.
 
 ---
 
-#### 2. Native Desktop GUI
+## Mathematical & Physical Foundations
 
-Requires the [Rust toolchain](https://rustup.rs/). On Linux, install GTK3 dev headers (`sudo apt-get install libgtk-3-dev` on Ubuntu/Debian) for native file dialogs.
+<div align="center">
+<img src="docs/assets/nmr-physics-panels.svg" width="900" alt="Three-panel computed NMR physics plots: Kramers-Kronig half-dwell rule, 1H Ethanol Hankel singular value cliff at rank 9, and arPLS 4th-order Whittaker Butterworth transfer function">
+</div>
+
+### 1. Rotating-Frame Bloch Equations & $`AX_n`$ Pascal Spin Hamiltonian (`nmr-core`, `synthetic.rs`)
+
+In a static field $`B_0`$, nuclear shielding $`\sigma`$ shifts the Larmor frequency to $`\Omega = 2\pi\nu_{\mathrm{SF}}(\delta - \delta_{\mathrm{carrier}})`$, evolving transverse magnetization $`M_+(t) = M_x + i M_y`$ via $`dM_+/dt = (i\Omega - 1/T_2^*)M_+`$. Weakly coupling spin $`A`$ to $`n`$ equivalent neighbors via secular Hamiltonian $`\hat{H} = -\Omega_A\hat{I}_{Az} - \Omega_X\sum_j \hat{I}_{Xj,z} + 2\pi J\,\hat{I}_{Az}\sum_j \hat{I}_{Xj,z}`$ splits resonance $`A`$ into $`n+1`$ lines with exact binomial degeneracies:
+
+```math
+\Delta\nu_r = \left(r - \frac{n}{2}\right)J,
+\qquad
+w_r = \frac{1}{2^n}\binom{n}{r},
+\qquad
+r = 0,\dots,n.
+```
+
+Explicit $`2^{n+1}\times 2^{n+1}`$ spin-Hamiltonian diagonalization in `verify_math.py` (#2) matches `synthetic.rs` to `0.00e+00`, confirming exact Kronecker pole counts of **9** (¹H Ethanol) and **13** (¹H Ethylbenzene).
+
+### 2. Bruker Group-Delay Shift & Half-Dwell First-Point Rule (`digital_filter.rs`, `fft.rs`)
+
+Bruker oversampled FIR decimation (`DSPFVS`/`DECIM` 75-entry firmware table in `bruker.rs`) shifts physical $`t=0`$ forward by a non-integer `GRPDLY` $`\tau_g`$. `remove_digital_filter` cancels this delay to **`2.35e-16`** by multiplying the DFT with signed-frequency ramp $`e^{+i 2\pi k_{\mathrm{signed}}\tau_g / N}`$. Subsequent FFT applies **Otting's half-dwell first-point rule** ($`s[0] \leftarrow \frac{1}{2}s[0]`$), converting the rectangular sum into trapezoidal quadrature:
+
+```math
+\begin{aligned}
+S_{\mathrm{rect}}(z) &= \frac{1}{1-e^{-z}} = \frac{1}{z} + \frac{1}{2} + \frac{z}{12} - \mathcal{O}(z^3), \\
+S_{\mathrm{trap}}(z) &= \frac{1}{2}\coth\!\left(\frac{z}{2}\right) = \frac{1}{z} + \frac{z}{12} - \frac{z^3}{720} + \mathcal{O}(z^5),
+\end{aligned}
+```
+
+eliminating the $`+\frac{1}{2\sqrt{N}}s[0]`$ DC baseline pedestal (`> 100×` suppression in Rust test #2) and raising quadrature accuracy from $`\mathcal{O}(\Delta t)`$ to $`\mathcal{O}(\Delta t^2)`$ (`2.002` empirical order).
+
+### 3. Ernst Matched-Filter Optimality, ACME Phasing & $`O(N)`$ Banded arPLS (`apodization.rs`, `phase.rs`, `baseline.rs`)
+
+- **Cauchy–Schwarz Matched Filter**: Maximizing peak SNR $`\langle w, s\rangle / (\sigma_0 \lVert w\rVert_2)`$ over $`L^2([0,\infty))`$ proves `WindowType::Exponential` achieves its unique global maximum at $`\mathrm{LB}_{\mathrm{opt}} = (\pi T_2^*)^{-1}`$ (Check #9: saturation `= 1.000000000000000`), while `LorentzToGauss` cancels $`e^{-t/T_2^*}`$ into an exact Gaussian lineshape (`5.55e-17`).
+- **ACME Auto-Phasing**: `auto_phase_entropy` minimizes Shannon entropy of normalized first differences $`h_i`$ plus scale-invariant $`L^2`$ negative-lobe energy $`1000\,\sum_{R_i<0} R_i^2 / \sum_i R_i^2`$, collapsing distorted dispersion lobes (`0.298 → 0.00003` in Check #12).
+- **arPLS Banded `LDLᵀ` Baseline**: Solves $`(\mathbf{W} + \lambda \mathbf{D}_2^\top\mathbf{D}_2)\mathbf{z} = \mathbf{W}\mathbf{y}`$ in exact $`\mathcal{O}(N)`$ pentadiagonal `LDLᵀ` factorizations (`2.70e-10` vs dense Cholesky, Check #13), realizing a zero-phase 4th-order Butterworth smoother $`H(\omega) = [1 + 16\lambda\sin^4(\omega/2)]^{-1}`$ while collapsing asymmetric logistic weights on peaks to `1e-8`.
+
+<p align="center">
+  <img src="docs/figures/fig2_conditioning_phase_baseline.png" width="96%" alt="Figure 2: Bruker group-delay removal, Ernst matched filter optimum, ACME 2D phase landscape, and arPLS baseline estimation">
+</p>
+
+### 4. Orthonormal QMF À Trous Wavelets & Matrix-Free $`O(N \log N)`$ Cadzow SVD (`wavelet.rs`, `cadzow.rs`)
+
+- **QMF & À Trous SWT**: All 5 families (`Haar`, `Db2`, `Db4`, `Db6`, `Sym4`) obey Smith–Barnwell power complementarity $`\lvert H_0(\omega)\rvert^2 + \lvert H_1(\omega)\rvert^2 \equiv 2`$ (`4.55e-12`) and $`2N`$-mirror-padded dual-coset perfect reconstruction (`5.21e-12` at prime $`N=137`$), coupled with first-difference MAD noise estimation $`\hat{\sigma} = \operatorname{median}\lvert\Delta y\rvert / (\Phi^{-1}(3/4)\sqrt{2})`$ (`0.24%` relative error under `20.0` spikes).
+- **Kronecker Theorem & Matrix-Free Cadzow**: An $`r`$-component FID forms a rank-$`r`$ Vandermonde Hankel matrix $`\mathbf{H} = \mathbf{V}_L \operatorname{diag}(\mathbf{c})\mathbf{V}_K^\top`$ (`6.46e-12` residual; $`\sigma_9/\sigma_{10} = 3.69\times 10^9`$ for ¹H Ethanol). `cadzow.rs` avoids $`\mathcal{O}(N^2)`$ memory via FFT reversed-convolution matvecs `FftHankelOperator` (`1.83e-14`), full-reorthogonalized Golub–Kahan–Lanczos + `faer` SVD (`3.32e-14`), and **single-IFFT anti-diagonal averaging** (`2.84e-14`).
+
+<p align="center">
+  <img src="docs/figures/fig3_wavelet_and_2d_cosy.png" width="96%" alt="Figure 3: Sym4 QMF power complementarity, 2D COSY magnitude contours, and coherent multi-scan sqrt(M) SNR law">
+</p>
+
+---
+
+## Pure-Rust Denoising Benchmarks
+
+Measured directly with `cargo run --release -p nmr-read-cli -- benchmark` (`seed = 42`, `noise = 0.25` complex i.i.d. Gaussian via deterministic `SplitMix64` Box–Muller):
+
+<p align="center">
+  <img src="docs/figures/fig1_denoising_ethanol.png" width="96%" alt="Figure 1: 1H Ethanol denoising comparison, CH2 quartet and CH3 triplet splitting zooms, Hankel singular value cliff, and noise sweep">
+</p>
+
+| Preset & Length | Pipeline Stage | SNR (dB) | Noise Gain | RMSE vs Clean | 1D SSIM |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **¹H Ethanol** (`N=2048`) | Unprocessed Noisy FFT | `39.56 dB` | — | `0.2495` | `0.8794` |
+| *(9 multiplet poles)* | **Sym4 SWT Wavelet** (`L=4`, Soft) | `73.28 dB` | `+33.72 dB` | `0.1376` | `0.9718` |
+| | **Cadzow Hankel SVD** (`r=16`, 2 iter) | **`102.90 dB`** | **`+63.34 dB`** | **`0.0473`** | **`0.9956`** |
+| **¹H Ethanol** (`N=1024`) | Unprocessed Noisy FFT | `42.11 dB` | — | `0.2532` | `0.9355` |
+| | **Sym4 SWT Wavelet** (`L=4`, Soft) | `75.06 dB` | `+32.95 dB` | `0.1690` | `0.9820` |
+| | **Cadzow Hankel SVD** (`r=16`, 2 iter) | **`99.63 dB`** | **`+57.52 dB`** | **`0.0654`** | **`0.9957`** |
+| **¹H Ethylbenzene** (`N=2048`) | Unprocessed Noisy FFT | `45.06 dB` | — | `0.2495` | `0.9635` |
+| *(13 multiplet poles)* | **Sym4 SWT Wavelet** (`L=4`, Soft) | `78.78 dB` | `+33.72 dB` | `0.1656` | `0.9906` |
+| | **Cadzow Hankel SVD** (`r=16`, 2 iter) | **`109.60 dB`** | **`+64.54 dB`** | **`0.0480`** | **`0.9993`** |
+
+---
+
+## Architecture, Multi-Vendor I/O & Node-Graph Studio
+
+<p align="center">
+  <img src="docs/assets/architecture-pipeline.svg" width="96%" alt="NMR-READ pure-Rust workspace architecture and matrix-free O(N log N) Cadzow SVD pipeline">
+</p>
+
+| Vendor / Standard | Files / Extensions | Pure-Rust Capabilities (`crates/nmr-io`) |
+| :--- | :--- | :--- |
+| **Bruker TopSpin** | `acqus`, `acqu2s`, `procs`, `fid`, `ser`, `pdata/1/1r`+`1i` | 1D & 2D raw/processed data, `BYTORDP`/`DTYPA`/`NC_proc`, `GRPDLY` & 75-entry `DSPFVS`/`DECIM` table |
+| **JCAMP-DX** | `.dx`, `.jdx` | AFFN + compressed **ASDF** (`SQZ` / `DIF` / `DUP`), `NTUPLES`/`PAGE` complex spectra, AFFN exporter |
+| **Varian / Agilent** | `procpar` + `fid` | Big-endian 32B file & 28B block headers (`i16`, `i32`, `f32`), 1D & 2D multi-trace decoding |
+| **JEOL Delta** | `.jdf` | Auto-detected big/little-endian (`JEOL.NMR` / `RMN.LOEJ`), parameter block, 1D & 2D submatrix reordering |
+| **NMRPipe** | `.fid`, `.ft1`, `.ft2` | Auto-endian 2048B `fdata` header, 1D & 2D real/complex arrays, plus 1D `.ft1`/`.fid` exporter |
+| **Magritek Spinsolve** | `acqu.par` + `data.1d` / `spectrum.1d` / `nmr_fid.dx` | Benchtop 32B little-endian binary & JCAMP-DX import |
+| **Sparky UCSF** | `.ucsf` | Big-endian 180B global + 128B axis headers + tiled 2D matrix |
+| **nmrML** | `.nmrML` | Streaming XML (`quick-xml`) + Base64 (`complex128` / `complex64` / `float64`) arrays |
+| **CSV / TSV / ZIP** | `.csv`, `.tsv`, `.zip`, `.nmrflow.json` | Tabular spectrum & peak export, in-memory `zip` (`zlib-rs`) experiment directory reader, node-graph workflows |
+
+<details>
+<summary>Expand all 20 interactive Node-Graph nodes &amp; 3 built-in presets (<code>crates/nmr-read-gui</code>)</summary>
+
+- **Color-Typed Pins (`PinKind`)**: Cyan `Signal1D` (`0x4fc3f7`), Purple `Signal2D` (`0xab47bc`), Amber `PeakList` (`0xffb74d`); evaluated in cycle-safe topological order with millisecond per-node profiling (`engine.rs`).
+- **Sources (4)**: `Synthetic1D`, `Synthetic2DCosy`, `LoadedDataset1D`, `LoadedDataset2D`.
+- **Time-Domain & Transform (6)**: `RemoveDigitalFilter`, `DcOffset`, `Apodization` (EM/GM/Sine-Bell/Hanning/Hamming), `ZeroFill`, `Fft1D`, `Ifft1D`.
+- **Denoising & Frequency Conditioning (6)**: `WaveletDenoise` (`Haar`/`Db2`/`Db4`/`Db6`/`Sym4` × Hard/Soft/Garrote), `CadzowDenoise`, `SavitzkyGolay`, `PhaseCorrect` (manual or ACME auto-entropy), `BaselineCorrect` (banded arPLS or weighted polynomial), `Fft2D`.
+- **Analysis & Visualization (4)**: `PeakPick` (parabolic sub-bin + FWHM), `CompareMetrics` (SNR/RMSE/PSNR/SSIM), `SpectrumPlot1D` (IUPAC high-to-low ppm axis, Re/Im/Mag/Baseline overlays), `HeatmapPlot2D`.
+- **Built-in Presets**: `1H Ethanol: Noisy vs Wavelet vs Cadzow`, `1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline`, `2D COSY FFT & Heatmap`.
+
+</details>
+
+---
+
+## Quick Start
+
+### 1. Zero-Install Browser Studio (WebAssembly)
+
+Launch directly in any modern browser: **[https://felixjiashengfu.github.io/NMR-READ/](https://felixjiashengfu.github.io/NMR-READ/)**
+
+- Switch between the 3 built-in pipelines under **`Presets`**, or drag & drop `.jdx`, `.jdf`, `.ft1`/`.ft2`, `.ucsf`, `.nmrML`, `.csv`, or zipped Bruker/Varian/Spinsolve folders (`.zip`) directly onto the canvas.
+- Export active spectra as `.csv`, `.jdx`, `.ft1`, or `peaks.csv`, and save/reload full node graphs via **`.nmrflow.json`**.
+
+### 2. Native Desktop GUI
+
+Requires the [Rust toolchain](https://rustup.rs/) (and `libgtk-3-dev` on Ubuntu/Debian for native file dialogs):
 
 ```bash
 git clone https://github.com/FelixJiashengFu/NMR-READ.git
@@ -77,160 +182,81 @@ cd NMR-READ
 cargo run --release -p nmr-read-gui
 ```
 
-> **Tip**: On Desktop, you can also open uncompressed experiment directories directly via **`File → Open Bruker / Varian / Spinsolve Folder...`** or by dragging the folder onto the window.
-
----
-
-#### 3. Command-Line Interface (`nmr-read-cli`)
+### 3. Command-Line Interface (`nmr-read`)
 
 ```bash
-# 1. Inspect any experiment folder or NMR file
-cargo run --release -p nmr-read-cli -- inspect path/to/bruker_or_file
+# Inspect any NMR file or Bruker/Varian/Spinsolve folder
+cargo run --release -p nmr-read-cli -- inspect path/to/experiment
 
-# 2. Full 1D processing pipeline (digital filter removal -> FFT -> auto-phase -> arPLS baseline -> Cadzow -> CSV & peaks)
+# Full 1D pipeline -> CSV & sub-bin peaks table
 cargo run --release -p nmr-read-cli -- process path/to/bruker_exp \
   --remove-df --fft --auto-phase --baseline-lambda 1000000 --cadzow-rank 16 \
   --out-csv spectrum.csv --out-peaks peaks.csv
 
-# 3. Convert between supported NMR formats (csv, jdx, pipe)
+# Convert between CSV, JCAMP-DX (.jdx), and NMRPipe (.ft1)
 cargo run --release -p nmr-read-cli -- convert path/to/experiment --to jdx --output spectrum.jdx
 
-# 4. Run the built-in 1H Ethanol denoising benchmark (Noisy vs Wavelet vs Cadzow)
-cargo run --release -p nmr-read-cli -- benchmark --preset ethanol --points 1024 --noise 0.25
+# Reproduce the 1H Ethanol denoising benchmark
+cargo run --release -p nmr-read-cli -- benchmark --preset ethanol --points 2048 --noise 0.25
 ```
 
 ---
 
-#### 4. Supported NMR Formats & DSP Features
-
-| Vendor / Format | Files / Extensions | Capabilities |
-| :--- | :--- | :--- |
-| **Bruker TopSpin** | `acqus`, `acqu2s`, `procs`, `fid`, `ser`, `pdata/1/1r`+`1i` | 1D & 2D raw/processed data, `BYTORDP`/`DTYPA`/`NC_proc`, `GRPDLY` & `DSPFVS`/`DECIM` digital filter removal |
-| **JCAMP-DX** | `.dx`, `.jdx` | AFFN + compressed **ASDF** (`SQZ` / `DIF` / `DUP`) decoding, `NTUPLES`/`PAGE` complex spectra, plus exporter |
-| **Varian / Agilent** | `procpar` + `fid` | Big-endian 32B file & 28B block headers (`i16`, `i32`, `f32`), 1D & 2D |
-| **JEOL Delta** | `.jdf` | Big/little-endian (`JEOL.NMR` / `RMN.LOEJ`), parameter block, 1D & 2D submatrix reordering |
-| **NMRPipe** | `.fid`, `.ft1`, `.ft2` | Auto-endian 2048B `fdata` header, 1D & 2D real/complex unappended arrays, plus 1D exporter |
-| **Magritek Spinsolve** | `acqu.par` + `data.1d` / `spectrum.1d` / `nmr_fid.dx` | Benchtop 1D binary & JCAMP-DX import |
-| **Sparky UCSF** | `.ucsf` | Big-endian 180B global + 128B axis headers + tiled 2D matrix |
-| **nmrML** | `.nmrML` | Open XML schema + Base64 (`complex128` / `complex64` / `float64`) arrays |
-| **CSV / TSV / JSON** | `.csv`, `.tsv`, `.nmrflow.json` | Tabular import/export, peak table export, serialized node-graph workflows |
-
-- **DSP & Denoising (`nmr-dsp`)**: `rustfft` 1D/2D FFT, half-dwell scaling, DC offset removal, zero filling, Bruker `GRPDLY` phase-ramp removal, EM/GM/Sine-Bell/Hanning/Hamming apodization, Savitzky-Golay smoothing, manual & entropy auto-phasing, $O(N)$ banded pentadiagonal **arPLS** & polynomial baseline subtraction, symmetric-padded 1D **SWT** wavelet denoising (`Haar`/`Db2`/`Db4`/`Db6`/`Sym4`), $O(N \log N)$ FFT-Hankel + Lanczos + `faer` SVD **Cadzow** denoising, parabolic sub-bin peak picking & FWHM, and MAD SNR / RMSE / PSNR / 1D SSIM evaluation.
-
----
-
-#### 5. Development, Testing & Self-Hosting Wasm
+## Testing, Verification & License
 
 ```bash
-# Run all workspace unit tests
+# 1. All 29 Rust workspace unit & physics-invariant tests
 cargo test --workspace
 
-# Build & serve the WebAssembly app locally with Trunk
-rustup target add wasm32-unknown-unknown
-cargo install trunk
-trunk serve --release
+# 2. Verify browser WebAssembly target compiles cleanly
+cargo check -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
+
+# 3. Independent 24-check mathematical & physical verification suite
+python scripts/verify_math.py
+
+# 4. Verify deterministic SVG asset generation & MathJax syntax across all Markdown docs
+python scripts/generate_visuals.py --svgs-only
+node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
 ```
 
----
-
-## 简体中文
-
-### 项目简介
-
-**`NMR-READ`** 是一个完全基于 **纯 Rust** 独立编写的跨平台核磁共振（NMR）数据读取、节点图处理与去噪工作台。项目汲取了多个开源波谱读取与处理生态的设计精华（如 `nmrglue`、`cheminfo/nmr-parser`、`loom`、`NMRTools.jl`、`SpectroChemPy`、`spinsolveproc`、`nmrML` 与 `0ffz/node-nmr`）。
-
-由于所有傅里叶变换、小波、SVD 低秩去噪与厂商二进制解析均使用纯 Rust 实现，**不依赖任何外部 C/Fortran 动态库**（无需 `FFTW3`、`wavelib`、`PROPACK` 或 `OpenBLAS`），一套代码即可直接编译运行在 **macOS（Apple Silicon / Intel）**、**Linux**、**Windows** 以及 **浏览器 WebAssembly** 中。
-
----
-
-### 使用方法
-
-#### 1. 直接网页打开（零安装 · WebAssembly 在线版）
-
-在浏览器中直接打开：**https://felixjiashengfu.github.io/NMR-READ/**
-
-1. **体验内置预设**：点击顶部菜单栏 **`Presets`**，可一键切换 3 套完整流程：
-   - `1H Ethanol: Noisy vs Wavelet vs Cadzow`：对比含噪乙醇 `1H` 谱、Sym4 小波去噪和 Cadzow Hankel SVD 去噪，并实时计算 SNR / RMSE / SSIM 指标。
-   - `1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline`：完整演示切趾、自动相位校正、arPLS 自动基线扣除与自动寻峰。
-   - `2D COSY FFT & Heatmap`：合成二维 COSY 矩阵、2D FFT 与交互式 2D 热图可视化。
-2. **加载你自己的 NMR 实验数据**：
-   - **直接拖拽**：把单个 NMR 文件（`.jdx` / `.dx`、`.jdf`、`.ft1` / `.ft2`、`.ucsf`、`.nmrML`、`.csv`）或**打包成 `.zip` 的 Bruker / Varian / Spinsolve 实验文件夹**直接拖入网页画布；
-   - 或点击左上角 **`File → Open File / ZIP...`** 选择文件或压缩包；
-   - 加载成功后，画布会自动生成对应的 **`Loaded 1D Dataset`** 或 **`Loaded 2D Dataset`** 数据源节点，你也可以再连入任意后续处理节点。
-3. **自由搭建与调节节点管线**：
-   - 点击左侧 **`Node Palette`** 中的任意节点即可添加到画布；
-   - 拖拽相同颜色的端口进行连线（青色 `Signal1D`、紫色 `Signal2D`、琥珀色 `PeakList`）；
-   - 实时拖动节点内的滑块或下拉选项即可自动重算下游结果；右键点击节点可删除。
-4. **查看谱图、峰表与信噪比指标**：
-   - 底部面板可在 **`1D Spectrum / FID`**（遵循化学位移高场在右、低场在左的 ppm 坐标系，支持滚轮缩放、拖拽平移及 Re / Im / Magnitude / Baseline 叠加）、**`2D Heatmap`** 和 **`Peaks & SNR Metrics`** 之间切换。
-5. **导出结果与保存工作流**：
-   - 通过 **`File`** 菜单可将当前激活的谱图或峰表下载为 `.csv`、**JCAMP-DX (`.jdx`)**、**NMRPipe (`.ft1`)** 或 `peaks.csv`；
-   - 也可以点击 **`Save Workflow (.nmrflow.json)...`** 保存整张节点图配置，下次直接拖回网页即可恢复。
-
----
-
-#### 2. 本地原生桌面版运行
-
-需预先安装 [Rust 工具链](https://rustup.rs/)（Linux 下若使用系统文件对话框需安装 `libgtk-3-dev`）：
-
-```bash
-git clone https://github.com/FelixJiashengFu/NMR-READ.git
-cd NMR-READ
-cargo run --release -p nmr-read-gui
-```
-
-> **提示**：桌面版除了支持单文件与 `.zip`，还支持通过 **`File → Open Bruker / Varian / Spinsolve Folder...`** 或直接把实验目录拖进窗口来读取未压缩文件夹。
-
----
-
-#### 3. 命令行工具使用（`nmr-read-cli`）
-
-```bash
-# 1. 查看任意实验目录或 NMR 文件的格式、维度、核素、谱宽、GRPDLY 与信噪比
-cargo run --release -p nmr-read-cli -- inspect path/to/bruker_or_file
-
-# 2. 执行完整 1D 批处理流程（去数字滤波 -> FFT -> 自动相位 -> arPLS 基线 -> Cadzow 去噪 -> 导出 CSV 与峰表）
-cargo run --release -p nmr-read-cli -- process path/to/bruker_exp \
-  --remove-df --fft --auto-phase --baseline-lambda 1000000 --cadzow-rank 16 \
-  --out-csv spectrum.csv --out-peaks peaks.csv
-
-# 3. 格式互转（支持输出 csv / jdx / pipe）
-cargo run --release -p nmr-read-cli -- convert path/to/experiment --to jdx --output spectrum.jdx
-
-# 4. 运行内置 1H 乙醇去噪基准测试（对比 Noisy / Wavelet / Cadzow）
-cargo run --release -p nmr-read-cli -- benchmark --preset ethanol --points 1024 --noise 0.25
-```
-
----
-
-#### 4. 工作区结构
+<details>
+<summary>Repository Layout</summary>
 
 ```text
 NMR-READ/
 ├── crates/
-│   ├── nmr-core/       # 1D/2D 信号模型、坐标轴、峰表与 SNR/SSIM 评估指标
-│   ├── nmr-io/         # 多厂商读取器（Bruker/Varian/JEOL/Pipe/Spinsolve/Sparky/JCAMP-DX/nmrML/ZIP）
-│   ├── nmr-dsp/        # 纯 Rust FFT、Cadzow SVD、SWT 小波、arPLS 基线、自动相位、寻峰与合成谱
-│   ├── nmr-read-cli/   # 命令行工具（inspect / process / convert / benchmark）
-│   └── nmr-read-gui/   # 桌面端 + 浏览器 WebAssembly 节点图工作台
-├── Trunk.toml          # WebAssembly 打包配置
-└── index.html          # 浏览器 Wasm 入口页面
+│   ├── nmr-core/       # Complex 1D/2D signal types, AxisMeta calibration, PeakList, MAD/SSIM metrics
+│   ├── nmr-io/         # 9-format pure-Rust readers/exporters & in-memory ZIP VirtualTree
+│   ├── nmr-dsp/        # Digital filter, apodization, FFT, ACME phase, arPLS LDLᵀ, SWT, Cadzow SVD + 10 invariant tests
+│   ├── nmr-read-cli/   # Headless CLI (inspect / process / convert / benchmark)
+│   └── nmr-read-gui/   # Desktop + Wasm32 egui-snarl node-graph workbench (20 typed nodes)
+├── docs/
+│   ├── MATH_AND_PHYSICS.md       # 10-chapter first-principles mathematical & physical monograph (EN)
+│   ├── MATH_AND_PHYSICS.zh-CN.md # 10-chapter first-principles mathematical & physical monograph (ZH)
+│   ├── ARCHITECTURE.md           # Bilingual crate topology, wire formats & DAG engine specification
+│   ├── assets/                   # Deterministic vector logo, hero showcases & physics/architecture SVGs
+│   └── figures/                  # 300-DPI publication figures
+├── scripts/
+│   ├── verify_math.py            # 24 automated first-principles math/physics checks + Rust CLI parity
+│   ├── generate_visuals.py       # Rebuilds deterministic SVGs (--svgs-only) and 300-DPI PNG figures
+│   └── check_math.mjs            # MathJax formula syntax, width (<= 95ex), table-pipe & link checker
+├── Trunk.toml                    # WebAssembly Trunk bundle configuration
+└── index.html                    # GitHub Pages Wasm bootstrap
 ```
 
-#### 5. 本地测试与 WebAssembly 本地预览
+</details>
 
-```bash
-# 运行全工作区单元测试
-cargo test --workspace
+### Citation
 
-# 本地构建并启动浏览器 Wasm 服务
-rustup target add wasm32-unknown-unknown
-cargo install trunk
-trunk serve --release
+```bibtex
+@software{fu2026nmrread,
+  title  = {NMR-READ: Pure-Rust Multi-Vendor NMR Reader, Node-Graph Processor, and Denoising Studio},
+  author = {Fu, Jiasheng},
+  url    = {https://github.com/FelixJiashengFu/NMR-READ},
+  year   = {2026}
+}
 ```
 
----
+### License
 
-## License
-
-Dual-licensed under either [MIT License](LICENSE-MIT) or [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+Dual-licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.

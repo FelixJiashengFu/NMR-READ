@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 540" role="img" aria-label="NMR-READ Architecture">
+  <title>NMR-READ Workspace &amp; Matrix-Free Cadzow Pipeline</title>
+  <defs>
+    <linearGradient id="abg" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#13223a"/>
+      <stop offset="100%" stop-color="#09111e"/>
+    </linearGradient>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arr-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Segoe UI', sans-serif">
+    <rect width="1160" height="540" rx="20" fill="url(#abg)" stroke="#263a56"/>
+
+    <!-- Band 1 -->
+    <rect x="28" y="24" width="1104" height="218" rx="14" fill="#0f1b2e" stroke="#243854"/>
+    <text x="50" y="54" font-size="15.5" font-weight="700" fill="#f1f5f9">1 · 纯 Rust 零 FFI 跨平台工作区与节点图管线（桌面端 + WebAssembly）</text>
+    <text x="1110" y="54" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#2dd4bf">Desktop GUI · Wasm32 · CLI</text>
+    <rect x="50" y="82" width="242" height="128" rx="12" fill="#13233b" stroke="#38bdf8" stroke-width="1.8"/><text x="171" y="110" text-anchor="middle" font-size="13" font-weight="700" fill="#38bdf8">9 类厂商格式 (nmr-io)</text><rect x="64" y="124" width="214" height="50" rx="8" fill="#0b1423" stroke="#263b59"/><text x="171" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" fill="#f1f5f9">Bruker · Varian · JEOL</text><text x="171" y="164" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.3" fill="#94a3b8">Pipe · Sparky · JCAMP · nmrML</text><text x="171" y="196" text-anchor="middle" font-size="10.5" fill="#cbd5e1">Signal1D / Signal2D / PeakList</text><line x1="294" y1="146" x2="316" y2="146" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#arr-cyan)"/><rect x="320" y="82" width="242" height="128" rx="12" fill="#13233b" stroke="#2dd4bf" stroke-width="1.8"/><text x="441" y="110" text-anchor="middle" font-size="13" font-weight="700" fill="#2dd4bf">时域调理 (nmr-dsp)</text><rect x="334" y="124" width="214" height="50" rx="8" fill="#0b1423" stroke="#263b59"/><text x="441" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" fill="#f1f5f9">GRPDLY · DC Offset</text><text x="441" y="164" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.3" fill="#94a3b8">EM / GM / Sine · Zero-Fill</text><text x="441" y="196" text-anchor="middle" font-size="10.5" fill="#cbd5e1">Signal1D / Signal2D / PeakList</text><line x1="564" y1="146" x2="586" y2="146" stroke="#2dd4bf" stroke-width="2.4" marker-end="url(#arr-cyan)"/><rect x="590" y="82" width="242" height="128" rx="12" fill="#13233b" stroke="#a78bfa" stroke-width="1.8"/><text x="711" y="110" text-anchor="middle" font-size="13" font-weight="700" fill="#a78bfa">谱线降噪 (nmr-dsp)</text><rect x="604" y="124" width="214" height="50" rx="8" fill="#0b1423" stroke="#263b59"/><text x="711" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" fill="#f1f5f9">Cadzow Hankel SVD</text><text x="711" y="164" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.3" fill="#94a3b8">Sym4 SWT · Savitzky–Golay</text><text x="711" y="196" text-anchor="middle" font-size="10.5" fill="#cbd5e1">Signal1D / Signal2D / PeakList</text><line x1="834" y1="146" x2="856" y2="146" stroke="#a78bfa" stroke-width="2.4" marker-end="url(#arr-cyan)"/><rect x="860" y="82" width="242" height="128" rx="12" fill="#13233b" stroke="#fbbf24" stroke-width="1.8"/><text x="981" y="110" text-anchor="middle" font-size="13" font-weight="700" fill="#fbbf24">频域与分析 (nmr-core)</text><rect x="874" y="124" width="214" height="50" rx="8" fill="#0b1423" stroke="#263b59"/><text x="981" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" fill="#f1f5f9">Unitary FFT · ACME Phase</text><text x="981" y="164" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.3" fill="#94a3b8">arPLS LDLᵀ · Parabolic Peaks</text><text x="981" y="196" text-anchor="middle" font-size="10.5" fill="#cbd5e1">Signal1D / Signal2D / PeakList</text>
+
+    <!-- Band 2 -->
+    <rect x="28" y="262" width="1104" height="254" rx="14" fill="#0f1b2e" stroke="#243854"/>
+    <text x="50" y="294" font-size="15.5" font-weight="700" fill="#f1f5f9">2 · 无矩阵 O(N log N) Cadzow Hankel 低秩奇异值去噪（零 L×K 稠密矩阵分配）</text>
+    <text x="1110" y="294" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#fbbf24">crates/nmr-dsp/src/cadzow.rs</text>
+
+    <rect x="50" y="318" width="440" height="176" rx="12" fill="#181c2e" stroke="#475569"/>
+    <text x="270" y="346" text-anchor="middle" font-size="13.5" font-weight="700" fill="#e2e8f0">朴素稠密 Hankel SVD（在 Wasm 中内存溢出）</text>
+    <rect x="70" y="366" width="400" height="74" rx="8" fill="#0c1220" stroke="#334155"/>
+    <text x="270" y="392" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#fca5a5">显式构造 H ∈ ℂ^(L×K)，其中 L = 0.4N，K = 0.6N + 1</text>
+    <text x="270" y="418" text-anchor="middle" font-size="11.5" fill="#94a3b8">时间 O(N³) · 内存 O(N²)（N=4096 需 &gt; 200 MB 栈/堆）</text>
+    <text x="270" y="472" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#f87171">σ_k = 0 for k &gt; r  (Carathéodory–Prony)</text>
+
+    <line x1="498" y1="406" x2="608" y2="406" stroke="#fbbf24" stroke-width="3" marker-end="url(#arr-gold)"/>
+    <text x="553" y="388" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fbbf24">无矩阵等价塌缩</text>
+    <text x="553" y="428" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" fill="#fde68a">&lt; 10⁻¹³ (f64)</text>
+
+    <rect x="616" y="318" width="494" height="176" rx="12" fill="#0f2536" stroke="#2dd4bf" stroke-width="1.8"/>
+    <text x="863" y="346" text-anchor="middle" font-size="13.5" font-weight="700" fill="#2dd4bf">NMR-READ FftHankelOperator + Lanczos + 单 IFFT 投影</text>
+    <rect x="636" y="366" width="454" height="74" rx="8" fill="#091522" stroke="#1e425e"/>
+    <text x="863" y="392" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.2" fill="#e2e8f0">H·v 与 Hᴴ·u 用零填充反转卷积：O(N log N)</text>
+    <text x="863" y="418" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#5eead4">Golub–Kahan–Lanczos + faer 小双对角 SVD (m=2r+12)</text>
+    <text x="863" y="472" text-anchor="middle" font-size="11.5" font-weight="600" fill="#7dd3fc">单次 IFFT 反对角平均 Π_H(Hᵣ) · 精度 &lt; 3×10⁻¹⁴</text>
+  </g>
+</svg>

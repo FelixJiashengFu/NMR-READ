@@ -26,7 +26,7 @@ jobs:
       - name: Install Linux GTK dependencies for rfd
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev
-      - name: Run workspace unit tests
+      - name: Run workspace unit & math-invariant tests
         run: cargo test --workspace
       - name: Check CLI benchmark
         run: cargo run -p nmr-read-cli -- benchmark --preset ethanol --points 1024 --noise 0.2
@@ -50,9 +50,35 @@ jobs:
         with:
           path: dist
 
+  math-and-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install scientific Python stack
+        run: python -m pip install --upgrade pip && pip install numpy scipy matplotlib
+      - name: Run independent 24-check math & physics verification
+        run: |
+          python scripts/verify_math.py | tee verify.log
+          grep -q "ALL PASS (24/24)" verify.log
+      - name: Verify deterministic SVG assets are up to date
+        run: python scripts/generate_visuals.py --svgs-only && git diff --exit-code docs/assets/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
+      - name: Install MathJax checker dependencies
+        working-directory: scripts
+        run: npm ci
+      - name: Check MathJax syntax, formula width & link integrity
+        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+
   deploy-pages:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [test-native, build-wasm]
+    needs: [test-native, build-wasm, math-and-docs]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
