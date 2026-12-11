@@ -2,25 +2,44 @@
 
 # NMR-READ
 
-**English** · [简体中文](README.zh-CN.md) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.1.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.1.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
 
 NMR-READ is a Rust workbench for reading, processing, and comparing 1D and 2D NMR data. Build a processing graph in the desktop or browser Studio, or use the CLI to inspect a dataset, process a 1D spectrum, or integrate a region.
 
 [Quick start](#quick-start) · [Workflows](#workflows) · [Supported formats](#supported-formats) · [Denoising benchmark](#denoising-benchmark) · [Math and architecture](#math-and-architecture) · [Verification](#verification)
 
-## From an FID to a spectrum
-
-[![NMR-READ Studio showing the default ethanol node graph and a spectrum plot with noisy and Cadzow traces and picked peaks](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
-
-The default Studio preset branches from a synthetic ¹H ethanol FID through FFT, wavelet, and Cadzow processing. The lower panel shows the noisy and Cadzow spectra alongside picked peaks. The [CLI benchmark](#denoising-benchmark) uses a separate seeded synthetic run with a known clean reference.
-
 ## Quick start
 
-| Where | How to start | Use it for |
+### Download the desktop Studio and CLI
+
+Choose your platform and extract the archive. Each download contains both tools in one folder named after the archive, without the extension.
+
+| Platform | Architecture | Download |
 | --- | --- | --- |
-| **Browser** | [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) | Try the built-in presets or drop files and ZIP experiments onto the canvas. Processing runs in your browser. |
-| **Desktop** | Build the GUI from source with Rust. | Use the same graph and plots, with a native folder picker for Bruker, Varian, and Spinsolve experiments. |
-| **CLI** | Run `nmr-read-cli` from the checkout. | Export spectra and peak tables, inspect metadata as JSON, or integrate a ppm range. |
+| **Windows** | `x86_64` | [`NMR-READ-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` | [`NMR-READ-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` | [`NMR-READ-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` | [`NMR-READ-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-linux-x86_64.tar.gz) |
+
+- On **Windows**, double-click `nmr-read-gui.exe` or run `.\nmr-read.exe --help` in PowerShell from the extracted folder.
+- On **macOS**, open `NMR-READ.app` in Finder or run `./nmr-read --help` in Terminal from the extracted folder.
+- On **Linux**, run `./nmr-read-gui` or `./nmr-read --help` from the extracted folder. The Linux package is built on Ubuntu 24.04, and the Studio needs a graphical session with OpenGL support.
+
+The macOS app is signed ad hoc and ships without Developer ID signing or Apple notarization. The Windows executables have no Authenticode signature.
+
+### Verify an archive
+
+Compute your archive's SHA-256 and compare it with the line for the same filename. Substitute your filename if it differs from the example. [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/SHA256SUMS.txt)
+
+| Platform | Command |
+| --- | --- |
+| Windows (PowerShell) | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.1.0-windows-x86_64.zip` |
+| macOS | `shasum -a 256 NMR-READ-v0.1.0-macos-aarch64.tar.gz` |
+| Linux | `sha256sum NMR-READ-v0.1.0-linux-x86_64.tar.gz` |
+
+### Try it in the browser
+
+Try the built-in presets or drop files and ZIP experiments onto the canvas. Processing runs in your browser. [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/)
 
 ### Run from source
 
@@ -33,6 +52,12 @@ cargo run --locked --release -p nmr-read-gui
 ```
 
 On Ubuntu, the native CI build installs `libgtk-3-dev`, `libxkbcommon-dev`, and `libwayland-dev`. See the [CI workflow](.github/workflows/ci.yml).
+
+## From an FID to a spectrum
+
+[![NMR-READ Studio showing the default ethanol node graph and a spectrum plot with noisy and Cadzow traces and picked peaks](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
+
+The default Studio preset branches from a synthetic ¹H ethanol FID through FFT, wavelet, and Cadzow processing. The lower panel shows the noisy and Cadzow spectra alongside picked peaks. The [CLI benchmark](#denoising-benchmark) uses a separate seeded synthetic run with a known clean reference.
 
 ## Workflows
 
@@ -53,7 +78,7 @@ On Ubuntu, the native CI build installs `libgtk-3-dev`, `libxkbcommon-dev`, and 
 
 ### Inspect, process, and export from the CLI
 
-Run these commands from the repository root. Replace paths with your own files or experiment directories.
+Run these commands from the repository root. With a release download, run them from the extracted folder and replace `cargo run --locked --release -p nmr-read-cli --` with `./nmr-read` or `.\nmr-read.exe` on Windows. Use the paths to your own files or experiment directories.
 
 ```bash
 # Inspect the dimensions, axes, domains, and acquisition metadata

@@ -2,25 +2,44 @@
 
 # NMR-READ
 
-[English](README.md) · **简体中文** · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
+[English](README.md) · **简体中文** · [下载 v0.1.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.1.0) · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
 
 NMR-READ 是用于读取、处理和对比 1D、2D 核磁共振数据的 Rust 工作台。可以在桌面或浏览器中搭建处理节点图，也可以用命令行查看采集参数、处理一维谱和对指定谱段积分。
 
 [快速开始](#快速开始) · [典型工作流](#典型工作流) · [支持的格式](#支持的格式) · [去噪基准](#去噪基准) · [数学与架构](#数学与架构) · [验证](#验证)
 
-## 从 FID 到谱图
-
-[![NMR-READ 工作台实拍，展示乙醇节点图、含噪谱、Cadzow 去噪谱和寻峰标记](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
-
-默认预设从同一条合成 ¹H 乙醇 FID 分出 FFT、小波和 Cadzow 处理支路。下方绘图区展示含噪谱、Cadzow 去噪谱和寻峰标记。[命令行基准](#去噪基准)另用固定种子的合成数据，与已知无噪参考谱比较。
-
 ## 快速开始
 
-| 入口 | 如何启动 | 适用场景 |
+### 下载桌面工作台和命令行工具
+
+选择平台并解压。桌面工作台和命令行工具都在同一个文件夹中，文件夹名与去掉扩展名后的压缩包名一致。
+
+| 平台 | 架构 | 下载 |
 | --- | --- | --- |
-| **浏览器** | [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) | 试用内置预设，或把谱图文件和 ZIP 实验包拖进画布。数据处理在浏览器中完成。 |
-| **桌面端** | 安装 Rust 后从源码运行。 | 使用相同的节点图和绘图区，也可以直接选择解压后的 Bruker、Varian 或 Spinsolve 实验目录。 |
-| **命令行** | 在仓库中运行 `nmr-read-cli`。 | 导出谱图和峰表、读取 JSON 元数据，或对指定 ppm 区间积分。 |
+| **Windows** | `x86_64` | [`NMR-READ-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-windows-x86_64.zip) |
+| **macOS** | Apple 芯片 `aarch64` | [`NMR-READ-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` | [`NMR-READ-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` | [`NMR-READ-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-linux-x86_64.tar.gz) |
+
+- 在 **Windows** 上双击 `nmr-read-gui.exe`，或在解压目录的 PowerShell 中运行 `.\nmr-read.exe --help`。
+- 在 **macOS** 上用访达打开 `NMR-READ.app`，或在解压目录的终端中运行 `./nmr-read --help`。
+- 在 **Linux** 上进入解压目录，运行 `./nmr-read-gui` 或 `./nmr-read --help`。发行包在 Ubuntu 24.04 上构建，桌面工作台需要支持 OpenGL 的图形会话。
+
+macOS 应用采用临时签名（ad hoc），未使用 Developer ID 签名，也未经 Apple 公证。Windows 可执行文件没有 Authenticode 签名。
+
+### 校验下载文件
+
+计算压缩包的 SHA-256，并与校验清单中同名文件一行的值比对。按需替换示例里的文件名。[`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/SHA256SUMS.txt)
+
+| 平台 | 命令 |
+| --- | --- |
+| Windows（PowerShell） | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.1.0-windows-x86_64.zip` |
+| macOS | `shasum -a 256 NMR-READ-v0.1.0-macos-aarch64.tar.gz` |
+| Linux | `sha256sum NMR-READ-v0.1.0-linux-x86_64.tar.gz` |
+
+### 在浏览器中试用
+
+试用内置预设，或把谱图文件和 ZIP 实验包拖进画布。数据处理在浏览器中完成。[打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/)
 
 ### 从源码运行
 
@@ -33,6 +52,12 @@ cargo run --locked --release -p nmr-read-gui
 ```
 
 Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` 和 `libwayland-dev`。[CI 工作流](.github/workflows/ci.yml)
+
+## 从 FID 到谱图
+
+[![NMR-READ 工作台实拍，展示乙醇节点图、含噪谱、Cadzow 去噪谱和寻峰标记](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
+
+默认预设从同一条合成 ¹H 乙醇 FID 分出 FFT、小波和 Cadzow 处理支路。下方绘图区展示含噪谱、Cadzow 去噪谱和寻峰标记。[命令行基准](#去噪基准)另用固定种子的合成数据，与已知无噪参考谱比较。
 
 ## 典型工作流
 
@@ -55,7 +80,7 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 
 ### 命令行查看、处理与导出
 
-在仓库根目录运行，替换示例里的文件或实验目录路径。
+从源码运行时，在仓库根目录执行以下命令。使用下载的发行包时，在解压目录运行，并把 `cargo run --locked --release -p nmr-read-cli --` 换成 `./nmr-read`（Windows 上用 `.\nmr-read.exe`）。将示例中的文件或实验目录换成自己的路径。
 
 ```bash
 # 查看维度、坐标轴、数据域和采集参数，输出 JSON
