@@ -21,7 +21,7 @@ Choose your platform and extract the archive. Each download contains both tools 
 | **macOS** | Intel `x86_64` | [`NMR-READ-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-x86_64.tar.gz) |
 | **Linux** | `x86_64` | [`NMR-READ-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-linux-x86_64.tar.gz) |
 
-- On **Windows**, double-click `nmr-read-gui.exe` or run `.\nmr-read.exe --help` in PowerShell from the extracted folder.
+- On **Windows**, double-click `nmr-read-gui.exe` or run `.\nmr-read.exe --help` in PowerShell from the extracted folder. The Studio needs an OpenGL-capable graphics driver.
 - On **macOS**, open `NMR-READ.app` in Finder or run `./nmr-read --help` in Terminal from the extracted folder.
 - On **Linux**, run `./nmr-read-gui` or `./nmr-read --help` from the extracted folder. The Linux package is built on Ubuntu 24.04, and the Studio needs a graphical session with OpenGL support. On a minimal Ubuntu X11 desktop, install the keyboard runtime with `sudo apt install libxkbcommon-x11-0`.
 

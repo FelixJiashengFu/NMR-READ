@@ -109,6 +109,15 @@ jobs:
           python scripts/package_release.py --target "$RELEASE_TARGET" \
             --version "$RELEASE_VERSION" --output dist-release
 
+      # The hosted Windows VM exposes only OpenGL 1.1 without a software driver.
+      - name: Enable software OpenGL on the Windows test runner
+        if: runner.os == 'Windows'
+        uses: ssciwr/setup-mesa-dist-win@2dfeaebfa514f74c2b8cd8d27108c31486d33e72 # v3
+        with:
+          version: '26.0.3'
+          build-type: release-msvc
+          deployment-choice: '1'
+
       - name: Smoke-test the unpacked archive
         shell: bash
         run: |
