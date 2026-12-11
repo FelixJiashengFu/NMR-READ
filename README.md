@@ -23,7 +23,7 @@ Choose your platform and extract the archive. Each download contains both tools 
 
 - On **Windows**, double-click `nmr-read-gui.exe` or run `.\nmr-read.exe --help` in PowerShell from the extracted folder.
 - On **macOS**, open `NMR-READ.app` in Finder or run `./nmr-read --help` in Terminal from the extracted folder.
-- On **Linux**, run `./nmr-read-gui` or `./nmr-read --help` from the extracted folder. The Linux package is built on Ubuntu 24.04, and the Studio needs a graphical session with OpenGL support.
+- On **Linux**, run `./nmr-read-gui` or `./nmr-read --help` from the extracted folder. The Linux package is built on Ubuntu 24.04, and the Studio needs a graphical session with OpenGL support. On a minimal Ubuntu X11 desktop, install the keyboard runtime with `sudo apt install libxkbcommon-x11-0`.
 
 The macOS app is signed ad hoc and ships without Developer ID signing or Apple notarization. The Windows executables have no Authenticode signature.
 

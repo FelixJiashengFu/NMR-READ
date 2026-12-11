@@ -23,7 +23,7 @@ NMR-READ 是用于读取、处理和对比 1D、2D 核磁共振数据的 Rust �
 
 - 在 **Windows** 上双击 `nmr-read-gui.exe`，或在解压目录的 PowerShell 中运行 `.\nmr-read.exe --help`。
 - 在 **macOS** 上用访达打开 `NMR-READ.app`，或在解压目录的终端中运行 `./nmr-read --help`。
-- 在 **Linux** 上进入解压目录，运行 `./nmr-read-gui` 或 `./nmr-read --help`。发行包在 Ubuntu 24.04 上构建，桌面工作台需要支持 OpenGL 的图形会话。
+- 在 **Linux** 上进入解压目录，运行 `./nmr-read-gui` 或 `./nmr-read --help`。发行包在 Ubuntu 24.04 上构建，桌面工作台需要支持 OpenGL 的图形会话。在最小化的 Ubuntu X11 桌面上，用 `sudo apt install libxkbcommon-x11-0` 安装键盘运行库。
 
 macOS 应用采用临时签名（ad hoc），未使用 Developer ID 签名，也未经 Apple 公证。Windows 可执行文件没有 Authenticode 签名。
 
