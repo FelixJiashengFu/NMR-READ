@@ -2,7 +2,7 @@
 
 [English](MATH_AND_PHYSICS.md) · **简体中文** · [系统架构](ARCHITECTURE.md) · [← 返回 README](../README.zh-CN.md)
 
-> **专著范围**：本专著完整推演 `NMR-READ` 在 `crates/nmr-core`、`crates/nmr-io` 与 `crates/nmr-dsp` 中实现的每一项量子自旋哈密顿量、脉冲傅里叶–拉普拉斯变换、匹配滤波变分最优性、五对角 Cholesky 基线求解、无下采样正交小波滤波器组、Hankel 低秩子空间投影及统计评价指标。文中所有定理与误差上界均由 **24 项 Python 独立数值检验**（[`scripts/verify_math.py`](../scripts/verify_math.py)）和 **29 项 Rust 测试**（`cargo test --workspace`）逐条核验。
+> 本文推导 `nmr-core`、`nmr-io` 和 `nmr-dsp` 所采用的物理与数值模型。[24 项 Python 数值检验](../scripts/verify_math.py) 覆盖其中的关键不变量，`cargo test --workspace` 则运行 Rust 实现的测试。可用 `--cli` 指定编译后的可执行文件，对比乙醇基准结果。CI 也按此方式运行。
 
 <p align="center">
   <img src="assets/nmr-physics-panels.zh.svg" width="96%" alt="NMR-READ 核心核磁共振物理与数值原理图解：Kramers-Kronig 半采样首点规则、乙醇 Hankel 奇异值断崖与 arPLS 四阶巴特沃斯传递函数">
@@ -49,12 +49,19 @@ M_+(t) = M_+(0)\,e^{-t/T_2^*}\,e^{i\Omega t}.
 [`verify_math.py`](../scripts/verify_math.py) 第 1 项通过高阶 Dormand–Prince `RK45` 数值积分实耦合 $`(M_x, M_y)`$ 方程组，与复指数解析解残差仅 **`1.99e-11`**。以采样间隔 $`\Delta t = 1/\mathrm{SW}_{\mathrm{Hz}}`$ 离散采集得到谱宽 $`\mathrm{SW}_{\mathrm{ppm}} = \mathrm{SW}_{\mathrm{Hz}} / \nu_{\mathrm{SF}}`$ 及标准高场在右、低场在左的化学位移轴：
 
 ```math
-\delta[i] = \delta_{\mathrm{left}} - \frac{i}{N - 1}\,\mathrm{SW}_{\mathrm{ppm}},
-\qquad
-\delta_{\mathrm{left}} = \delta_{\mathrm{offset}}
-\;\text{或}\;
-\delta_{\mathrm{carrier}} + \frac{1}{2}\mathrm{SW}_{\mathrm{ppm}}.
+\begin{aligned}
+\Delta\delta &= \frac{\mathrm{SW}_{\mathrm{ppm}}}{N},
+\qquad \delta[i] = \delta_{\mathrm{left}} - i\Delta\delta,
+\qquad 0 \le i < N
+\\
+\delta_{\mathrm{left}} &= \begin{cases}
+\delta_{\mathrm{offset}}, & \text{OFFSET} \\
+\delta_{\mathrm{carrier}} + \lfloor N/2 \rfloor \Delta\delta, & \text{default}
+\end{cases}.
+\end{aligned}
 ```
+
+有显式 `OFFSET` 时，第一个采样点取该偏移值。否则，索引 $`\lfloor N/2 \rfloor`$ 对应零频和载波位置，奇数点数也遵循同一规则。谱宽覆盖 $`N`$ 个频率格间距，首末两个采样点相距 $`N-1`$ 个间距。
 
 ### 1.2 弱耦合 $`AX_n`$ 自旋哈密顿量与 Pascal 简并分裂
 
@@ -406,7 +413,7 @@ c_k = \min\big(k+1,\; \min(L, K),\; N-k\big).
 
 ### 8.3 无矩阵 `FftHankelOperator`、Lanczos 双对角化与单 IFFT 反对角重构
 
-显式构造稠密矩阵 $`\mathbf{H}`$ 需 $`\mathcal{O}(N^2)`$ 内存与 $`\mathcal{O}(N^3)`$ 计算量，在浏览器 Wasm 中完全不可行。[`crates/nmr-dsp/src/cadzow.rs`](../crates/nmr-dsp/src/cadzow.rs) 将全链路降至 **$`\mathcal{O}(r N \log N)`$**：
+显式构造稠密矩阵 $`\mathbf{H}`$ 需 $`\mathcal{O}(N^2)`$ 内存与 $`\mathcal{O}(N^3)`$ 计算量，在浏览器 Wasm 中完全不可行。[`crates/nmr-dsp/src/cadzow.rs`](../crates/nmr-dsp/src/cadzow.rs) 用 FFT 计算 Hankel 矩阵向量积，省去完整矩阵的分配。设 Lanczos 迭代 $`m`$ 步，每轮 Cadzow 的时间开销为 $`O(mN \log N + m^2N + m^3)`$，内存为 $`O(mN)`$。三个时间项分别对应 FFT 乘积、完全重正交、小矩阵 SVD 的稠密计算上界。
 
 1. **反转卷积矩阵向量乘（`FftHankelOperator`）**：补零至 $`N_{\mathrm{fft}} = 2^{\lceil\log_2(N + \max(L,K))\rceil}`$，把 $`\mathbf{H}\mathbf{v}`$ 与 $`\mathbf{H}^H\mathbf{u}`$ 精确转化为单次线性卷积切片：
 
@@ -425,7 +432,7 @@ c_k = \min\big(k+1,\; \min(L, K),\; N-k\big).
   <img src="figures/fig1_denoising_ethanol.png" width="96%" alt="图 1：¹H 乙醇去噪全谱对比、CH2 四重峰与 CH3 三重峰放大、Hankel 奇异值断崖与噪声扫描基准">
 </p>
 
-> **图 1**：**(a)** ¹H 乙醇（`N = 2048, σ = 0.25`）全谱去噪对比：含噪（`39.56 dB`）、Sym4 小波（`73.28 dB`）与 Cadzow SVD（`102.90 dB`, `SSIM = 0.9956`）。**(b)** CH₂ 四重峰（`1:3:3:1`）与 CH₃ 三重峰（`1:2:1`）细节放大，证实 $`J`$-耦合多重峰裂分无畸变。**(c)** 乙醇（$`r=9`$）与乙苯（$`r=13`$）奇异值断崖及 Marchenko–Pastur 噪声本底。**(d)** 不同噪声强度 $`\sigma \in [0.05, 0.60]`$ 下的鲁棒性曲线。
+> **图 1**：**(a)** ¹H 乙醇（`N = 2048, σ = 0.25`）由 Python 参考实现生成的全谱去噪对比：含噪（`39.56 dB`）、Sym4 小波（`73.28 dB`）与 Cadzow SVD（`102.90 dB`, `SSIM = 0.9956`）。**(b)** CH₂ 四重峰（`1:3:3:1`）与 CH₃ 三重峰（`1:2:1`）细节放大，显示 $`J`$ 耦合的多重峰裂分。**(c)** 乙醇（$`r=9`$）与乙苯（$`r=13`$）奇异值断崖及 Marchenko–Pastur 噪声本底。**(d)** 不同噪声强度 $`\sigma \in [0.05, 0.60]`$ 下的 MAD 信噪比估计与 SSIM。
 
 ---
 

@@ -475,7 +475,7 @@ fn test_multiscan_sqrt_m_snr_scaling_and_parabolic_peak_subbin() {
     let peaks = pick_peaks(&sig, 5.0, 4, false);
     assert_eq!(peaks.peaks.len(), 1);
     let meta = &sig.meta.axis;
-    let est_idx = ((meta.left_ppm() - peaks.peaks[0].ppm) / meta.sw_ppm()) * ((n - 1) as f64);
+    let est_idx = (meta.index_to_ppm(0, n) - peaks.peaks[0].ppm) / (meta.sw_ppm() / n as f64);
     assert!(
         (est_idx - true_center).abs() < 0.03,
         "Sub-bin peak center {est_idx:.4} vs {true_center}"

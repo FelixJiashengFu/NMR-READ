@@ -155,7 +155,28 @@ pub fn lookup_bruker_group_delay(dspfvs: i32, decim: i32) -> Option<f64> {
     Some(val)
 }
 
+fn bruker_malformed(detail: String) -> NmrIoError {
+    NmrIoError::Malformed { format: "Bruker", detail }
+}
+
+/// Bytes per stored Bruker value for a `DTYPA` code (0 = `i32`, 1 = `f32`, 2 = `f64`).
+fn bruker_word_size(dtypa: i32) -> usize {
+    match dtypa { 2 => 8, _ => 4 }
+}
+
+fn parse_bruker_usize(map: &BTreeMap<String, String>, key: &str) -> Option<usize> {
+    map.get(key).and_then(|s| s.parse::<usize>().ok())
+}
+
 /// Load a Bruker TopSpin dataset (1D `fid`, 2D `ser`, or processed `pdata/1/1r`+`1i`).
+///
+/// Raw files (`fid`/`ser`) are decoded with acquisition parameters: byte order
+/// from `BYTORDA` and type from `acqus.DTYPA`, and their axis metadata comes
+/// from `acqus`/`acqu2s` only. Processed `1r`/`1i` files use `BYTORDP` and
+/// `procs.DTYPA`/`NC_proc` from `procs`. `TD` counts stored real values
+/// (real+imaginary), so a 1D FID has `TD/2` complex points; bytes beyond the
+/// declared `TD` words are disk padding, not samples. A declared shape whose
+/// bytes are missing is an error, never zero-filled.
 pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     let acqus = tree
         .get("acqus")
@@ -171,10 +192,13 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tree.root_name.clone());
 
-    let axis = build_bruker_axis(&acqus, procs.as_ref());
+    // Raw axes come from acquisition parameters only; the processed axis is
+    // built inside the `1r` branch from `procs`. Passing `procs` for raw data
+    // would leak processed `SW_p`/`OFFSET`/`SF` into a time-domain dataset.
+    let raw_axis = build_bruker_axis(&acqus, None);
     let indirect_axis = acqu2s
         .as_ref()
-        .map(|a2| build_bruker_axis(a2, proc2s.as_ref()));
+        .map(|a2| build_bruker_axis(a2, None));
 
     let group_delay = acqus
         .get("GRPDLY")
@@ -198,35 +222,108 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         }
     }
 
-    let meta = AcquisitionParams {
-        title,
-        format: NmrFormat::Bruker,
-        axis,
-        indirect_axis,
-        group_delay,
-        num_scans,
-        vendor_params,
+    // `proc2s` is intentionally unused: `ser` is raw, so its axis comes from
+    // `acqu2s`, never from processed parameters.
+    let _ = proc2s;
+    let make_meta = |axis: AxisMeta,
+                     indirect_axis: Option<AxisMeta>,
+                     group_delay: Option<f64>|
+     -> AcquisitionParams {
+        AcquisitionParams {
+            title: title.clone(),
+            format: NmrFormat::Bruker,
+            axis,
+            indirect_axis,
+            group_delay,
+            num_scans,
+            vendor_params: vendor_params.clone(),
+        }
     };
 
-    // Prefer 2D `ser` when acqu2s exists with > 1 row
+    // 2D raw `ser`. TopSpin pads each FID row to a whole number of 1024-byte
+    // blocks; some producers write rows contiguously instead. When `acqu2s.TD`
+    // declares the row count, the file length disambiguates the stride: an
+    // exact contiguous size means contiguous, otherwise a size covering the
+    // padded layout means padded. Anything shorter is incomplete.
     if let Some(ser_bytes) = tree.get("ser") {
-        let td_direct = acqus
-            .get("TD")
-            .and_then(|s| s.parse::<usize>().ok())
+        let td_direct = parse_bruker_usize(&acqus, "TD")
             .ok_or_else(|| NmrIoError::MissingParameter("TD in acqus".into()))?;
-        let td_indirect = acqu2s
-            .as_ref()
-            .and_then(|m| m.get("TD"))
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(1);
-        let endian = bruker_endian(&acqus, "BYTORDP");
+        if td_direct == 0 || td_direct % 2 != 0 {
+            return Err(bruker_malformed(format!(
+                "acqus TD={td_direct} is not a positive even real-value count"
+            )));
+        }
+        let cols = td_direct / 2;
+        // Raw data: BYTORDA from acqus, never the processed BYTORDP.
+        let endian = bruker_endian(&acqus, "BYTORDA");
         let dtypa = bruker_dtypa(&acqus, "DTYPA");
-        let reals = read_bruker_numbers(ser_bytes, endian, dtypa, 0)?;
-        let cols = (td_direct / 2).max(1);
-        let rows = td_indirect.min(reals.len() / (2 * cols)).max(1);
+        let word = bruker_word_size(dtypa);
+        let row_bytes = td_direct.checked_mul(word).ok_or_else(|| {
+            bruker_malformed("TD * word size overflows".to_string())
+        })?;
+        let padded_stride = row_bytes.div_ceil(1024) * 1024;
+        let declared_rows = acqu2s
+            .as_ref()
+            .and_then(|m| parse_bruker_usize(m, "TD"))
+            .filter(|&n| n > 0);
+        let (rows, stride) = match declared_rows {
+            Some(rows) => {
+                let contig = rows.checked_mul(row_bytes).ok_or_else(|| {
+                    bruker_malformed("declared ser shape overflows".to_string())
+                })?;
+                // Last row may omit its trailing block padding.
+                let padded_min = (rows - 1)
+                    .checked_mul(padded_stride)
+                    .and_then(|v| v.checked_add(row_bytes))
+                    .ok_or_else(|| bruker_malformed("declared ser shape overflows".to_string()))?;
+                let stride = if padded_stride == row_bytes {
+                    if ser_bytes.len() < contig {
+                        return Err(bruker_malformed(format!(
+                            "ser truncated: declared {rows} rows x {cols} complex points \
+                             needs {contig} bytes, have {}",
+                            ser_bytes.len()
+                        )));
+                    }
+                    row_bytes
+                } else if ser_bytes.len() == contig {
+                    row_bytes
+                } else if ser_bytes.len() >= padded_min {
+                    padded_stride
+                } else {
+                    return Err(bruker_malformed(format!(
+                        "ser incomplete for declared {rows} rows x {cols} complex points: \
+                         have {} bytes, contiguous needs {contig}, padded needs at least {padded_min}",
+                        ser_bytes.len()
+                    )));
+                };
+                (rows, stride)
+            }
+            None => {
+                // No indirect TD declared: infer only when the size fits one
+                // layout exactly. TopSpin's padded layout wins when both fit.
+                if !ser_bytes.is_empty() && ser_bytes.len() % padded_stride == 0 {
+                    (ser_bytes.len() / padded_stride, padded_stride)
+                } else if !ser_bytes.is_empty() && ser_bytes.len() % row_bytes == 0 {
+                    (ser_bytes.len() / row_bytes, row_bytes)
+                } else {
+                    return Err(bruker_malformed(format!(
+                        "ser size {} fits neither padded ({padded_stride}-byte) nor \
+                         contiguous ({row_bytes}-byte) rows of TD={td_direct}",
+                        ser_bytes.len()
+                    )));
+                }
+            }
+        };
+        let meta = make_meta(raw_axis, indirect_axis, group_delay);
         let mut data = Vec::with_capacity(rows * cols);
-        for idx in 0..(rows * cols) {
-            data.push(Complex64::new(reals[2 * idx], reals[2 * idx + 1]));
+        for r in 0..rows {
+            let start = r * stride;
+            let row_slice = &ser_bytes[start..start + row_bytes];
+            let reals = read_bruker_numbers(row_slice, endian, dtypa, 0)?;
+            debug_assert_eq!(reals.len(), td_direct);
+            for i in 0..cols {
+                data.push(Complex64::new(reals[2 * i], reals[2 * i + 1]));
+            }
         }
         return Ok(LoadedDataset::D2(Signal2D::new(
             rows,
@@ -238,23 +335,55 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         )));
     }
 
-    // 1D raw FID
+    // 1D raw FID. Only the first TD stored values are samples; trailing
+    // bytes are 1024-byte-block disk padding and must not be read as data.
     if let Some(fid_bytes) = tree.get("fid") {
-        let endian = bruker_endian(&acqus, "BYTORDP");
+        // Raw data: BYTORDA from acqus, never the processed BYTORDP.
+        let endian = bruker_endian(&acqus, "BYTORDA");
         let dtypa = bruker_dtypa(&acqus, "DTYPA");
-        let reals = read_bruker_numbers(fid_bytes, endian, dtypa, 0)?;
-        let td = acqus
-            .get("TD")
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(reals.len());
-        let complex_len = (td / 2).min(reals.len() / 2);
-        let data: Vec<Complex64> = (0..complex_len)
-            .map(|i| Complex64::new(reals[2 * i], reals[2 * i + 1]))
+        let word = bruker_word_size(dtypa);
+        let sample_bytes = match parse_bruker_usize(&acqus, "TD") {
+            Some(td) => {
+                if td == 0 || td % 2 != 0 {
+                    return Err(bruker_malformed(format!(
+                        "acqus TD={td} is not a positive even real-value count"
+                    )));
+                }
+                let needed = td.checked_mul(word).ok_or_else(|| {
+                    bruker_malformed("TD * word size overflows".to_string())
+                })?;
+                if fid_bytes.len() < needed {
+                    return Err(bruker_malformed(format!(
+                        "fid truncated: TD={td} needs {needed} bytes, have {}",
+                        fid_bytes.len()
+                    )));
+                }
+                needed
+            }
+            None => fid_bytes.len(),
+        };
+        let reals = read_bruker_numbers(&fid_bytes[..sample_bytes], endian, dtypa, 0)?;
+        if reals.len() % 2 != 0 {
+            return Err(bruker_malformed(format!(
+                "fid has odd real-value count {} (unpaired last value)",
+                reals.len()
+            )));
+        }
+        let meta = make_meta(raw_axis, None, group_delay);
+        let data: Vec<Complex64> = reals
+            .chunks_exact(2)
+            .map(|p| Complex64::new(p[0], p[1]))
             .collect();
         return Ok(LoadedDataset::D1(Signal1D::new(data, Domain::Time, meta)));
     }
 
-    // 1D processed spectrum (`pdata/1/1r` + optional `1i`)
+    // 1D processed spectrum (`pdata/1/1r` + optional `1i`). Processed files
+    // use BYTORDP/DTYPA/NC_proc from procs and the procs axis (SW_p, SF,
+    // OFFSET = ppm of the first processed point; bin spacing is SW/SI,
+    // applied by the core axis code). `SI` (when declared) is the number of
+    // stored points: trailing words beyond SI are padding, and a short
+    // 1r/1i is an error rather than zero-filled. A wholly absent 1i is a
+    // legitimately real-only spectrum, so its imaginary part is zero.
     if let Some(r_bytes) = tree.get("pdata/1/1r") {
         let p = procs.as_ref().ok_or_else(|| NmrIoError::MissingFile("pdata/1/procs".into()))?;
         let endian = bruker_endian(p, "BYTORDP");
@@ -263,15 +392,36 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
             .get("NC_proc")
             .and_then(|s| s.parse::<i32>().ok())
             .unwrap_or(0);
-        let real_vals = read_bruker_numbers(r_bytes, endian, dtypa, nc_proc)?;
+        let si = parse_bruker_usize(p, "SI").filter(|&n| n > 0);
+        let mut real_vals = read_bruker_numbers(r_bytes, endian, dtypa, nc_proc)?;
+        if let Some(n) = si {
+            if real_vals.len() < n {
+                return Err(bruker_malformed(format!(
+                    "1r truncated: SI={n} needs {n} values, have {}",
+                    real_vals.len()
+                )));
+            }
+            real_vals.truncate(n);
+        }
+        let npts = real_vals.len();
         let imag_vals = if let Some(i_bytes) = tree.get("pdata/1/1i") {
-            read_bruker_numbers(i_bytes, endian, dtypa, nc_proc)?
+            let mut v = read_bruker_numbers(i_bytes, endian, dtypa, nc_proc)?;
+            if v.len() < npts {
+                return Err(bruker_malformed(format!(
+                    "1i truncated: {} values for {npts} processed points",
+                    v.len()
+                )));
+            }
+            v.truncate(npts);
+            v
         } else {
-            vec![0.0; real_vals.len()]
+            vec![0.0; npts]
         };
+        let proc_axis = build_bruker_axis(&acqus, procs.as_ref());
+        let meta = make_meta(proc_axis, None, None);
         let data: Vec<Complex64> = real_vals
             .into_iter()
-            .zip(imag_vals.into_iter().chain(std::iter::repeat(0.0)))
+            .zip(imag_vals)
             .map(|(r, im)| Complex64::new(r, im))
             .collect();
         let mut sig = Signal1D::new(data, Domain::Frequency, meta);
@@ -282,6 +432,9 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     Err(NmrIoError::MissingFile("fid, ser, or pdata/1/1r".into()))
 }
 
+/// `offset_ppm` is procs `OFFSET` verbatim: the ppm of the first processed
+/// point. Consumers derive the remaining points with the physical bin
+/// spacing `SW/N` (core `AxisMeta`), not `SW/(N-1)`.
 fn build_bruker_axis(acqu: &BTreeMap<String, String>, procs: Option<&BTreeMap<String, String>>) -> AxisMeta {
     let nucleus = acqu
         .get("NUC1")
@@ -329,6 +482,13 @@ fn bruker_dtypa(map: &BTreeMap<String, String>, key: &str) -> i32 {
 }
 
 fn read_bruker_numbers(bytes: &[u8], endian: Endian, dtypa: i32, nc_proc: i32) -> Result<Vec<f64>> {
+    let word = bruker_word_size(dtypa);
+    if bytes.len() % word != 0 {
+        return Err(bruker_malformed(format!(
+            "{} bytes is not a multiple of the {word}-byte DTYPA word",
+            bytes.len()
+        )));
+    }
     let scale = 2.0_f64.powi(nc_proc);
     let mut reader = BinReader::new(bytes, endian, "Bruker");
     let mut out = Vec::new();
@@ -394,5 +554,111 @@ mod tests {
         assert!((ds.meta.group_delay.unwrap() - 67.98).abs() < 1e-6);
         assert!((ds.data[0].re - 100.0).abs() < 1e-9);
         assert!((ds.data[0].im + 50.0).abs() < 1e-9);
+    }
+
+    fn acqus(td: usize, bytorda: i32, bytordp: i32) -> Vec<u8> {
+        format!(
+            "##$TD= {td}\n##$BYTORDA= {bytorda}\n##$BYTORDP= {bytordp}\n\
+             ##$DTYPA= 0\n##$BF1= 500.0\n##$SW_h= 6000.0\n##$NS= 1\n##END=\n"
+        )
+        .into_bytes()
+    }
+
+    fn i32s_be(vals: &[i32]) -> Vec<u8> {
+        vals.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    fn i32s_le(vals: &[i32]) -> Vec<u8> {
+        vals.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn raw_fid_uses_bytorda_and_ignores_padding_beyond_td() {
+        // BYTORDP says little-endian (0) but raw BYTORDA=1 means big-endian.
+        let mut tree = VirtualTree::new("exp");
+        tree.insert("acqus", acqus(4, 1, 0));
+        // TD=4 real values = 2 complex points; extra words are disk padding.
+        let mut fid = i32s_be(&[10, -20, 30, -40]);
+        fid.extend_from_slice(&i32s_le(&[9999, 9999]));
+        tree.insert("fid", fid);
+        let ds = load_bruker_tree(&tree).unwrap().into_1d().unwrap();
+        assert_eq!(ds.len(), 2);
+        assert_eq!(ds.data[0], Complex64::new(10.0, -20.0));
+        assert_eq!(ds.data[1], Complex64::new(30.0, -40.0));
+    }
+
+    #[test]
+    fn raw_fid_shorter_than_td_is_error_not_truncated() {
+        let mut tree = VirtualTree::new("exp");
+        tree.insert("acqus", acqus(16, 0, 0));
+        tree.insert("fid", i32s_le(&[1, 2, 3, 4]));
+        assert!(load_bruker_tree(&tree).is_err());
+    }
+
+    fn ser_tree(ser: Vec<u8>, rows: usize) -> VirtualTree {
+        let mut tree = VirtualTree::new("exp2d");
+        tree.insert("acqus", acqus(4, 0, 1));
+        tree.insert(
+            "acqu2s",
+            format!("##$TD= {rows}\n##$SW_h= 3000.0\n##END=\n").into_bytes(),
+        );
+        tree.insert("ser", ser);
+        tree
+    }
+
+    #[test]
+    fn ser_padded_to_1024_byte_blocks() {
+        // Each row: TD=4 values (16 bytes) + padding with sentinel 777.
+        let mut ser = Vec::new();
+        for row in [1i32, 2i32] {
+            ser.extend_from_slice(&i32s_le(&[row * 10, row * 20, row * 30, row * 40]));
+            ser.resize(ser.len() + (1024 - 16), 0);
+            // Overwrite first padding word with a sentinel that must be skipped.
+            let p = ser.len() - (1024 - 16);
+            ser[p..p + 4].copy_from_slice(&777i32.to_le_bytes());
+        }
+        let ds = match load_bruker_tree(&ser_tree(ser, 2)).unwrap() {
+            LoadedDataset::D2(s) => s,
+            LoadedDataset::D1(_) => panic!("expected 2D"),
+        };
+        assert_eq!((ds.rows, ds.cols), (2, 2));
+        assert_eq!(ds.data[2], Complex64::new(20.0, 40.0));
+    }
+
+    #[test]
+    fn ser_contiguous_when_size_is_exact() {
+        let ser = i32s_le(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let ds = match load_bruker_tree(&ser_tree(ser, 2)).unwrap() {
+            LoadedDataset::D2(s) => s,
+            LoadedDataset::D1(_) => panic!("expected 2D"),
+        };
+        assert_eq!((ds.rows, ds.cols), (2, 2));
+        assert_eq!(ds.data[3], Complex64::new(7.0, 8.0));
+    }
+
+    #[test]
+    fn ser_with_declared_rows_missing_is_error() {
+        // Declares 3 rows but carries only 2 contiguous rows of bytes.
+        let ser = i32s_le(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(load_bruker_tree(&ser_tree(ser, 3)).is_err());
+    }
+
+    #[test]
+    fn processed_1r_uses_bytordp_and_short_1i_is_error() {
+        let procs = "##$BYTORDP= 1\n##$DTYPA= 0\n##$NC_proc= 0\n\
+                     ##$SI= 4\n##$SF= 500.0\n##$SW_p= 6000.0\n##$OFFSET= 12.0\n##END=\n";
+        let mut tree = VirtualTree::new("exp");
+        tree.insert("acqus", acqus(8, 0, 1));
+        tree.insert("pdata/1/procs", procs.as_bytes().to_vec());
+        tree.insert("pdata/1/1r", i32s_be(&[1, 2, 3, 4, 999])); // SI=4, extra is padding
+        tree.insert("pdata/1/1i", i32s_be(&[10, 20])); // short: must error
+        assert!(load_bruker_tree(&tree).is_err());
+
+        tree.insert("pdata/1/1i", i32s_be(&[10, 20, 30, 40]));
+        let ds = load_bruker_tree(&tree).unwrap().into_1d().unwrap();
+        assert_eq!(ds.len(), 4);
+        assert_eq!(ds.data[2], Complex64::new(3.0, 30.0));
+        assert_eq!(ds.meta.axis.offset_ppm, Some(12.0));
+        assert_eq!(ds.meta.group_delay, None);
     }
 }

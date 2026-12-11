@@ -49,13 +49,23 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
         xmtr_ppm: f64,
     }
 
+    let malformed = |detail: String| NmrIoError::Malformed {
+        format: "Sparky UCSF",
+        detail,
+    };
+
     let mut axes = Vec::with_capacity(naxis);
     for _ in 0..naxis {
         let nucleus = r.read_ascii_trimmed(6)?;
         let _spectral_shift = r.read_i16()?;
         let npoints = r.read_u32()? as usize;
         let _size = r.read_u32()? as usize;
-        let bsize = (r.read_u32()? as usize).max(1);
+        let bsize = r.read_u32()? as usize;
+        if npoints == 0 || bsize == 0 {
+            return Err(malformed(format!(
+                "axis declares npoints={npoints} bsize={bsize}; both must be positive"
+            )));
+        }
         let sf = r.read_f32()? as f64;
         let sw = r.read_f32()? as f64;
         let xmtr = r.read_f32()? as f64;
@@ -73,21 +83,45 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
         });
     }
 
-    let rows = axes[0].npoints.max(1);
-    let cols = axes[1].npoints.max(1);
+    let rows = axes[0].npoints;
+    let cols = axes[1].npoints;
     let brow = axes[0].bsize;
     let bcol = axes[1].bsize;
     let trows = rows.div_ceil(brow);
     let tcols = cols.div_ceil(bcol);
 
-    let mut matrix = vec![Complex64::new(0.0, 0.0); rows * cols];
+    // The file stores full tiles, including padding points past the edges
+    // of incomplete border tiles, as big-endian f32. Require every stored
+    // tile word up front: a truncated file is an error, never a zero-filled
+    // matrix. (Padding words inside complete edge tiles are consumed and
+    // discarded below; that is layout, not missing data.)
+    let stored_values = trows
+        .checked_mul(brow)
+        .and_then(|v| v.checked_mul(tcols))
+        .and_then(|v| v.checked_mul(bcol))
+        .ok_or_else(|| malformed("tiled data size overflows".to_string()))?;
+    let required_bytes = stored_values
+        .checked_mul(4)
+        .ok_or_else(|| malformed("tiled data size overflows".to_string()))?;
+    let data_start = r.pos();
+    let required_total = data_start
+        .checked_add(required_bytes)
+        .ok_or_else(|| malformed("tiled data size overflows".to_string()))?;
+    if bytes.len() < required_total {
+        return Err(malformed(format!(
+            "truncated UCSF tile data: {rows}x{cols} matrix in {brow}x{bcol} tiles \
+             needs {required_bytes} data bytes at offset {data_start}, have {}",
+            bytes.len() - data_start
+        )));
+    }
+    let matrix_len = rows
+        .checked_mul(cols)
+        .ok_or_else(|| malformed("matrix size overflows".to_string()))?;
+    let mut matrix = vec![Complex64::new(0.0, 0.0); matrix_len];
     for tr in 0..trows {
         for tc in 0..tcols {
             for r_in_tile in 0..brow {
                 for c_in_tile in 0..bcol {
-                    if r.pos() + 4 > bytes.len() {
-                        break;
-                    }
                     let val = r.read_f32()? as f64;
                     let gr = tr * brow + r_in_tile;
                     let gc = tc * bcol + c_in_tile;
@@ -170,5 +204,47 @@ mod tests {
         assert_eq!(s2.rows, 2);
         assert_eq!(s2.cols, 2);
         assert!((s2.data[3].re - 4.0).abs() < 1e-6);
+    }
+
+    fn make_ucsf(rows: u32, cols: u32, brow: u32, bcol: u32, vals: &[f32]) -> Vec<u8> {
+        let mut buf = vec![0u8; 180 + 2 * 128 + vals.len() * 4];
+        buf[0..8].copy_from_slice(b"UCSF NMR");
+        buf[10] = 2;
+        buf[11] = 1;
+        for (base, npts, bs) in [(180usize, rows, brow), (308usize, cols, bcol)] {
+            buf[base..base + 2].copy_from_slice(b"1H");
+            buf[base + 8..base + 12].copy_from_slice(&npts.to_be_bytes());
+            buf[base + 12..base + 16].copy_from_slice(&npts.to_be_bytes());
+            buf[base + 16..base + 20].copy_from_slice(&bs.to_be_bytes());
+            buf[base + 20..base + 24].copy_from_slice(&500.0f32.to_be_bytes());
+            buf[base + 24..base + 28].copy_from_slice(&5000.0f32.to_be_bytes());
+        }
+        for (i, v) in vals.iter().enumerate() {
+            let p = 436 + i * 4;
+            buf[p..p + 4].copy_from_slice(&v.to_be_bytes());
+        }
+        buf
+    }
+
+    #[test]
+    fn sparky_truncated_tile_data_is_error_not_zero_filled() {
+        // 2x2 matrix in one 2x2 tile needs 4 floats; only 3 are present.
+        let buf = make_ucsf(2, 2, 2, 2, &[1.0, 2.0, 3.0]);
+        assert!(load_ucsf_bytes("cosy.ucsf", &buf).is_err());
+    }
+
+    #[test]
+    fn sparky_edge_tiles_consume_padding_words() {
+        // 3x3 matrix in 2x2 tiles stores 16 floats (border padding included).
+        let vals: Vec<f32> = (1..=16).map(|v| v as f32).collect();
+        let s2 = load_ucsf_bytes("cosy.ucsf", &make_ucsf(3, 3, 2, 2, &vals)).unwrap();
+        assert_eq!((s2.rows, s2.cols), (3, 3));
+        // (2,2) is the first word of tile (1,1): stored index 12 -> value 13.
+        assert!((s2.data[2 * 3 + 2].re - 13.0).abs() < 1e-6);
+        // (0,2) is the first word of tile (0,1): stored index 4 -> value 5.
+        assert!((s2.data[2].re - 5.0).abs() < 1e-6);
+        // Dropping the final padding word truncates the stored tiles.
+        let buf = make_ucsf(3, 3, 2, 2, &vals[..15]);
+        assert!(load_ucsf_bytes("cosy.ucsf", &buf).is_err());
     }
 }

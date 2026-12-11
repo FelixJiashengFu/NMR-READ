@@ -85,12 +85,74 @@ impl VirtualTree {
             if raw_name.contains("__MACOSX") || raw_name.rsplit('/').next().is_some_and(|f| f.starts_with("._")) {
                 continue;
             }
+            const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+            if file.size() > MAX_ZIP_ENTRY_BYTES {
+                return Err(NmrIoError::Malformed {
+                    format: "ZIP archive",
+                    detail: format!(
+                        "Entry '{raw_name}' declares {} bytes, over the {MAX_ZIP_ENTRY_BYTES}-byte in-memory limit; refusing to load a partial entry",
+                        file.size()
+                    ),
+                });
+            }
+            let norm = normalize_rel_path(&raw_name);
+            if !norm.is_empty() && tree.files.contains_key(&norm) {
+                return Err(NmrIoError::Malformed {
+                    format: "ZIP archive",
+                    detail: format!("Duplicate entry '{raw_name}'; refusing to silently keep only one copy"),
+                });
+            }
             let mut buf = Vec::with_capacity(file.size() as usize);
             file.read_to_end(&mut buf)?;
             tree.insert(&raw_name, buf);
         }
         Ok(tree)
     }
+}
+
+/// Deterministically pick the single data file from a tree that matched no
+/// vendor directory profile: metadata noise is skipped, known NMR data
+/// names/magic outrank other files, ties break by sorted path (BTreeMap
+/// order). Falls back to the first non-noise entry to preserve legacy
+/// behaviour for unrecognised single files.
+fn pick_single_file(tree: &VirtualTree) -> Option<(&String, &Vec<u8>)> {
+    fn is_noise(path: &str) -> bool {
+        path.contains("__MACOSX")
+            || path.rsplit('/').next().is_some_and(|f| f.starts_with("._") || f.eq_ignore_ascii_case("Thumbs.db"))
+    }
+    fn score(name: &str, bytes: &[u8]) -> i32 {
+        let lower = name.to_ascii_lowercase();
+        let mut s = 0;
+        for ext in [".jdx", ".dx", ".ft1", ".ft2", ".ft3", ".fid", ".ser", ".ucsf", ".jdf", ".nmrml", ".csv", ".tsv"] {
+            if lower.ends_with(ext) {
+                s = s.max(2);
+            }
+        }
+        if bytes.starts_with(b"PK\x03\x04")
+            || (bytes.len() >= 8 && (&bytes[0..8] == b"JEOL.NMR" || &bytes[0..8] == b"RMN.LOEJ" || &bytes[0..8] == b"UCSF NMR"))
+            || pipe::looks_like_nmrpipe(bytes)
+        {
+            s = s.max(3);
+        } else {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+            if head.contains("##XYDATA") || head.contains("<nmrML") {
+                s = s.max(3);
+            }
+        }
+        s
+    }
+    let mut best: Option<(&String, &Vec<u8>, i32)> = None;
+    for (name, bytes) in tree.files.iter() {
+        if is_noise(name) {
+            continue;
+        }
+        let s = score(name, bytes);
+        if best.as_ref().is_none_or(|(_, _, bs)| s > *bs) {
+            best = Some((name, bytes, s));
+        }
+    }
+    // No non-noise entry: keep legacy first-entry behaviour.
+    best.map(|(n, b, _)| (n, b)).or_else(|| tree.files.iter().next())
 }
 
 fn normalize_rel_path(p: &str) -> String {
@@ -118,8 +180,11 @@ pub fn load_from_virtual_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     {
         return spinsolve::load_spinsolve_tree(tree);
     }
-    // 4. Single-file inside tree fallback
-    if let Some((name, bytes)) = tree.files.iter().next() {
+    // 4. Single-file inside tree fallback. Selection must be deterministic
+    // and content-aware: BTreeMap iteration is sorted by path, and known
+    // data-file candidates outrank filler entries (README, metadata noise)
+    // regardless of insertion or archive entry order.
+    if let Some((name, bytes)) = pick_single_file(tree) {
         return load_from_bytes(name, bytes);
     }
     Err(NmrIoError::UnsupportedFormat(tree.root_name.clone()))
@@ -155,7 +220,13 @@ pub fn load_from_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
 
     // Text-based formats: JCAMP-DX, nmrML, CSV/TSV
     if let Ok(text) = std::str::from_utf8(bytes) {
-        let head = &text[..text.len().min(4096)];
+        // Floor to a char boundary: slicing at byte 4096 panics when a
+        // multi-byte character straddles the cut.
+        let mut head_end = text.len().min(4096);
+        while head_end > 0 && !text.is_char_boundary(head_end) {
+            head_end -= 1;
+        }
+        let head = &text[..head_end];
         if head.contains("<nmrML") || lower.ends_with(".nmrml") {
             return nmrml::load_nmrml_str(filename, text).map(LoadedDataset::D1);
         }
@@ -220,4 +291,50 @@ fn collect_dir_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_jcamp() -> Vec<u8> {
+        b"##TITLE= T\n##DATA TYPE= NMR SPECTRUM\n##XUNITS= PPM\n##FIRSTX= 10.0\n##LASTX= 0.0\n\
+          ##XYDATA= (X++(Y..Y))\n10.0 1.0 2.0 3.0\n##END=\n"
+            .to_vec()
+    }
+
+    #[test]
+    fn utf8_multibyte_char_straddling_head_cut_does_not_panic() {
+        // 3-byte '€' repeated so byte 4096 falls inside a character:
+        // previously `&text[..4096]` panicked on the non-boundary slice.
+        let mut text = String::from("##TITLE= ");
+        text.push_str(&"€".repeat(2000));
+        text.push_str(
+            "\n##DATA TYPE= NMR SPECTRUM\n##XUNITS= PPM\n##FIRSTX= 10.0\n##LASTX= 0.0\n\
+             ##XYDATA= (X++(Y..Y))\n10.0 1.0 2.0 3.0\n##END=\n",
+        );
+        assert!(!text.is_char_boundary(4096));
+        let ds = load_from_bytes("t.jdx", text.as_bytes()).unwrap();
+        assert_eq!(ds.into_1d().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn archive_single_file_selection_is_deterministic_and_content_aware() {
+        for reverse in [false, true] {
+            let mut tree = VirtualTree::new("exp");
+            let entries: Vec<(&str, Vec<u8>)> = vec![
+                ("exp/README", b"not a spectrum".to_vec()),
+                ("exp/._spec.jdx", b"AppleDouble noise".to_vec()),
+                ("exp/spec.jdx", minimal_jcamp()),
+            ];
+            let ordered: Vec<_> = if reverse { entries.iter().rev().cloned().collect() } else { entries };
+            for (name, bytes) in ordered {
+                tree.insert(name, bytes);
+            }
+            let ds = load_from_virtual_tree(&tree).unwrap();
+            let sig = ds.into_1d().unwrap();
+            assert_eq!(sig.len(), 3, "reverse={reverse}");
+            assert!((sig.data[1].re - 2.0).abs() < 1e-9);
+        }
+    }
 }

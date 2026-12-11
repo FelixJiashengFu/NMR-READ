@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate deterministic vector SVGs (docs/assets/) and 300-DPI Matplotlib figures (docs/figures/)
-directly from real NMR-READ signal models, verify_math.py kernels, and benchmark parameters.
+using Python reference implementations and benchmark parameters from NMR-READ.
 
 Usage:
     python scripts/generate_visuals.py              # generate both SVGs and 300-DPI PNG figures
@@ -165,7 +165,7 @@ def build_hero_showcase_svg(zh: bool = False) -> str:
     fid_cad = vm.lanczos_cadzow_py(fid_noisy, rank=16, iters=2, pencil_frac=0.4)
     spec_cad = vm.fft_1d_py(fid_cad, True).real
 
-    ppm_full = (carrier + 0.5 * sw_ppm) - (np.arange(n) / (n - 1)) * sw_ppm
+    ppm_full = vm.ppm_axis_py(n, sw_ppm, carrier)
     # Focus plotting window on [5.5 .. -0.5 ppm] where all Ethanol peaks live
     mask = (ppm_full <= 5.5) & (ppm_full >= -0.5)
     ppm = ppm_full[mask]
@@ -243,16 +243,16 @@ def build_hero_showcase_svg(zh: bool = False) -> str:
             f'<text x="{cx + 12:.1f}" y="{cy + 64:.1f}" font-size="10" fill="#7c93ad">{esc(sub)}</text>'
         )
 
-    badge_txt = "29 Rust + 24 数学核验 ✓" if zh else "29 Rust + 24 Math ✓"
+    badge_txt = "24 项数学核验 ✓" if zh else "24 Math Checks ✓"
     main_title = "¹H 乙醇去噪与谱重构对比 (500 MHz, N=2048)" if zh else "¹H Ethanol Denoising & Multiplet Recovery (500 MHz)"
-    main_sub = "右→左化学位移 ppm · σ=0.25 复高斯噪声 · 实测 SNR / RMSE / SSIM" if zh else "IUPAC high-to-low ppm axis · σ=0.25 complex Gaussian noise · Live kernel trace"
+    main_sub = "化学位移 ppm 从左向右递减 · σ=0.25 复高斯噪声 · Python 参考曲线" if zh else "Descending ppm · σ=0.25 complex Gaussian noise · Python reference traces"
     leg_noisy = "含噪 FFT (39.56 dB)" if zh else "Noisy (39.56 dB)"
     leg_swt = "Sym4 SWT (73.28 dB)"
     leg_cad = "Cadzow SVD (102.90 dB)"
     q_lbl = "CH₂ 四重峰 1:3:3:1 (3.65 ppm)" if zh else "CH₂ Quartet 1:3:3:1 (3.65 ppm)"
     t_lbl = "CH₃ 三重峰 1:2:1 (1.18 ppm)" if zh else "CH₃ Triplet 1:2:1 (1.18 ppm)"
     fid_title = "复数正交自由感应衰减 FID（实部 Re / 虚部 Im / T₂* 包络）" if zh else "Complex Quadrature FID (Re / Im / T₂* Envelope, 0–64 ms)"
-    bench_title = "纯 Rust 去噪实测增益" if zh else "Pure-Rust Denoising Benchmarks"
+    bench_title = "CLI 基准的 MAD 信噪比估计" if zh else "CLI Benchmark · MAD-based SNR"
     bench_sub = "nmr-read-cli benchmark · N=2048, σ=0.25"
     inv_title = "已核验的数学与物理不变量" if zh else "Verified Mathematical Invariants"
 
@@ -370,9 +370,9 @@ def build_architecture_svg(zh: bool = False) -> str:
         else "1 · Pure-Rust Zero-FFI Workspace & Typed Node-Graph Pipeline (Desktop + Wasm)"
     )
     b2_title = (
-        "2 · 无矩阵 O(N log N) Cadzow Hankel 低秩奇异值去噪（零 L×K 稠密矩阵分配）"
+        "2 · 无矩阵 Cadzow Hankel 低秩奇异值去噪（FFT 矩阵向量积）"
         if zh
-        else "2 · Matrix-Free O(N log N) Cadzow Hankel SVD (Zero L×K Allocation · Wasm-Safe)"
+        else "2 · Matrix-Free Cadzow Hankel SVD with FFT Products"
     )
     boxes1 = [
         ("9 类厂商格式 (nmr-io)" if zh else "9 Formats (nmr-io)", "Bruker · Varian · JEOL", "Pipe · Sparky · JCAMP · nmrML", "#38bdf8"),
@@ -615,7 +615,7 @@ def generate_figures() -> None:
     spec_noisy = vm.fft_1d_py(fid_noisy, True).real
     spec_swt = complex_wavelet_denoise_py(vm.fft_1d_py(fid_noisy, True), "Sym4", 4).real
     spec_cad = vm.fft_1d_py(vm.lanczos_cadzow_py(fid_noisy, rank=16, iters=2, pencil_frac=0.4), True).real
-    ppm = (5.0 + 5.0) - (np.arange(n) / (n - 1)) * 10.0
+    ppm = vm.ppm_axis_py(n, 10.0, 5.0)
 
     fig, axes = plt.subplots(2, 2, figsize=(13.2, 8.8), dpi=300)
     fig.subplots_adjust(hspace=0.34, wspace=0.26)
@@ -646,9 +646,9 @@ def generate_figures() -> None:
     ax = axes[0, 1]
     mq = (ppm <= 3.82) & (ppm >= 3.48)
     mt = (ppm <= 1.35) & (ppm >= 1.01)
-    # Plot both side-by-side in normalized window coords with break gap
-    xq = np.linspace(0.0, 0.45, int(np.sum(mq)))
-    xt = np.linspace(0.55, 1.0, int(np.sum(mt)))
+    # Use the physical coordinates within each zoom window, leaving a gap between windows.
+    xq = 0.45 * (3.82 - ppm[mq]) / (3.82 - 3.48)
+    xt = 0.55 + 0.45 * (1.35 - ppm[mt]) / (1.35 - 1.01)
     for arr_x, m_sl, show_lbl in [(xq, mq, True), (xt, mt, False)]:
         ax.plot(arr_x, spec_noisy[m_sl] / scale, color="#e11d48", alpha=0.45, lw=1.0, label="Noisy" if show_lbl else None)
         ax.plot(arr_x, spec_swt[m_sl] / scale, color="#d97706", lw=1.3, ls="--", label="Sym4 SWT" if show_lbl else None)
@@ -657,7 +657,8 @@ def generate_figures() -> None:
     ax.axvline(0.5, color="#94a3b8", ls=":", lw=1.0)
     ax.text(0.225, 0.96, "CH$_2$ Quartet (1:3:3:1)\n3.65 ppm, $J=7.0$ Hz", transform=ax.transAxes, ha="center", va="top", fontsize=8.3, fontweight="bold", color="#0f172a")
     ax.text(0.775, 0.96, "CH$_3$ Triplet (1:2:1)\n1.18 ppm, $J=7.0$ Hz", transform=ax.transAxes, ha="center", va="top", fontsize=8.3, fontweight="bold", color="#0f172a")
-    ax.set_xticks([0.05, 0.225, 0.40, 0.60, 0.775, 0.95])
+    ax.set_xticks([0.45 * (3.82 - p) / 0.34 for p in (3.80, 3.65, 3.50)] +
+                  [0.55 + 0.45 * (1.35 - p) / 0.34 for p in (1.32, 1.18, 1.04)])
     ax.set_xticklabels(["3.80", "3.65", "3.50", "1.32", "1.18", "1.04"])
     ax.set_xlabel("Multiplet Regions $\\delta$ (ppm)")
     ax.set_ylabel("Normalized Intensity")
@@ -711,7 +712,7 @@ def generate_figures() -> None:
         ax.annotate(f"SSIM {ss:.3f}", (x_s, y_s), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=7.5, color="#0369a1")
     ax.set_ylim(25, 126)
     ax.set_xlabel("Time-Domain Noise $\\sigma$")
-    ax.set_ylabel("Spectral SNR (dB)")
+    ax.set_ylabel("MAD-based SNR estimate (dB)")
     ax.set_title("(d) Denoising Robustness Sweep ($^1$H Ethanol, $N=1024$)")
     ax.legend(loc="lower left", fontsize=8, frameon=True)
     ax.grid(True)
@@ -859,7 +860,7 @@ def generate_figures() -> None:
     f2_spec[0, :] *= 0.5
     cosy = np.abs(np.fft.fft(f2_spec, axis=0)[(r2 // 2 + r2 - np.arange(r2)) % r2, :] / math.sqrt(r2))
     # Exact FFT frequency bin shift mapping (bin k=0 at index r2//2 -> carrier 5.0 ppm)
-    ppm2 = (carrier + 0.5 * sw_ppm) - (np.arange(r2) / r2) * sw_ppm
+    ppm2 = vm.ppm_axis_py(r2, sw_ppm, carrier)
     m2 = (ppm2 <= 4.8) & (ppm2 >= 0.2)
     sub_ppm = ppm2[m2]
     sub_cosy = cosy[np.ix_(m2, m2)]

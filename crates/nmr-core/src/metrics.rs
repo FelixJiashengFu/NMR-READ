@@ -23,7 +23,16 @@ pub fn estimate_noise_sigma(values: &[f64]) -> f64 {
     if values.len() < 4 {
         return 0.0;
     }
-    let mut diffs: Vec<f64> = values.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+    // Non-finite samples (NaN/Inf from a corrupt acquisition) must not poison
+    // the median: only finite first differences participate.
+    let mut diffs: Vec<f64> = values
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .filter(|d| d.is_finite())
+        .collect();
+    if diffs.len() < 3 {
+        return 0.0;
+    }
     diffs.sort_by(|a, b| a.total_cmp(b));
     let median_abs_diff = diffs[diffs.len() / 2];
     // For i.i.d. N(0, sigma^2), y[i+1] - y[i] ~ N(0, 2*sigma^2),
@@ -90,16 +99,16 @@ pub fn ssim_1d(test: &[f64], reference: &[f64], window_size: usize) -> Option<f6
 pub fn compute_metrics(signal: &[f64], reference: Option<&[f64]>) -> QualityMetrics {
     let noise_sigma = estimate_noise_sigma(signal);
     let peak_amp = signal.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
+    // Noiseless non-zero signal -> infinite SNR; zero signal -> 0 (not inf).
     let snr_linear = if noise_sigma > 1e-15 {
         peak_amp / noise_sigma
-    } else {
+    } else if peak_amp > 0.0 {
         f64::INFINITY
-    };
-    let snr_db = if snr_linear.is_finite() && snr_linear > 0.0 {
-        20.0 * snr_linear.log10()
     } else {
-        f64::INFINITY
+        0.0
     };
+    // 20*log10 already maps 0 -> -inf (zero signal) and inf -> inf (noiseless).
+    let snr_db = 20.0 * snr_linear.log10();
 
     let (rmse, psnr_db, ssim) = if let Some(ref_sig) = reference {
         if ref_sig.len() == signal.len() && !signal.is_empty() {
@@ -111,8 +120,13 @@ pub fn compute_metrics(signal: &[f64], reference: Option<&[f64]>) -> QualityMetr
                 / signal.len() as f64;
             let r = mse.sqrt();
             let ref_max = ref_sig.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
-            let psnr = if r > 1e-15 && ref_max > 0.0 {
-                Some(20.0 * (ref_max / r).log10())
+            // Identical signals (r == 0) have infinite PSNR, not a missing value.
+            let psnr = if ref_max > 0.0 {
+                if r > 1e-15 {
+                    Some(20.0 * (ref_max / r).log10())
+                } else {
+                    Some(f64::INFINITY)
+                }
             } else {
                 None
             };
@@ -145,6 +159,27 @@ mod tests {
         let m = compute_metrics(&a, Some(&a));
         assert!((m.rmse.unwrap() - 0.0).abs() < 1e-12);
         assert!((m.ssim.unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn zero_signal_has_zero_snr_and_identical_psnr_is_inf() {
+        let zero = vec![0.0; 64];
+        let mz = compute_metrics(&zero, None);
+        assert_eq!(mz.snr_linear, 0.0);
+        assert_eq!(mz.snr_db, f64::NEG_INFINITY);
+
+        let a: Vec<f64> = (0..128).map(|i| (i as f64 * 0.1).sin()).collect();
+        let m = compute_metrics(&a, Some(&a));
+        assert_eq!(m.psnr_db, Some(f64::INFINITY));
+    }
+
+    #[test]
+    fn mad_noise_estimator_ignores_nonfinite_samples() {
+        let mut sig: Vec<f64> = (0..200).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        sig[10] = f64::NAN;
+        sig[50] = f64::INFINITY;
+        let sigma = estimate_noise_sigma(&sig);
+        assert!(sigma.is_finite() && sigma > 0.5 && sigma < 1.5);
     }
 
     #[test]

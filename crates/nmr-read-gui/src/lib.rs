@@ -27,15 +27,25 @@ pub fn start_wasm() -> Result<(), wasm_bindgen::JsValue> {
                 Box::new(|cc| Ok(Box::new(NmrReadApp::new(cc)))),
             )
             .await;
-        if res.is_ok() {
-            if let Some(win) = web_sys::window() {
-                if let Some(doc) = win.document() {
-                    if let Some(el) = doc.get_element_by_id("loading") {
-                        el.remove();
-                    }
+        match res {
+            Ok(()) => {
+                if let Some(el) = document.get_element_by_id("loading") {
+                    el.remove();
                 }
             }
+            Err(error) => show_startup_error(error),
         }
     });
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn show_startup_error(error: wasm_bindgen::JsValue) {
+    if let Some(el) = web_sys::window()
+        .and_then(|win| win.document())
+        .and_then(|doc| doc.get_element_by_id("loading"))
+    {
+        let detail = error.as_string().unwrap_or_else(|| format!("{error:?}"));
+        el.set_text_content(Some(&format!("NMR-READ could not start: {detail}")));
+    }
 }

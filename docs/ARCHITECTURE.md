@@ -9,14 +9,14 @@
 ---
 
 <p align="center">
-  <img src="assets/architecture-pipeline.svg" width="96%" alt="NMR-READ pure-Rust zero-FFI workspace pipeline and matrix-free O(N log N) Cadzow Hankel SVD architecture">
+  <img src="assets/architecture-pipeline.svg" width="96%" alt="NMR-READ pure-Rust zero-FFI workspace pipeline and matrix-free Cadzow Hankel SVD architecture">
 </p>
 
 ---
 
 ## 1. 工作区模块拓扑 · Workspace Crate Topology
 
-`NMR-READ` 使用 Rust 2024 edition 单一工作区（[`Cargo.toml`](../Cargo.toml)），完全消除 `FFTW3`、`OpenBLAS`、`PROPACK` 与 `wavelib` 等外部动态库依赖，确保桌面端与 `wasm32-unknown-unknown` 产出比特一致的数值结果：
+`NMR-READ` 使用 Rust 2024 edition 单一工作区（[`Cargo.toml`](../Cargo.toml)），完全消除 `FFTW3`、`OpenBLAS`、`PROPACK` 与 `wavelib` 等外部动态库依赖，桌面端与 `wasm32-unknown-unknown` 共用 DSP 源码：
 
 ```mermaid
 flowchart LR
@@ -72,12 +72,12 @@ flowchart LR
 | **Bruker TopSpin** | [`bruker.rs`](../crates/nmr-io/src/bruker.rs) | `acqus`/`acqu2s`/`procs`/`proc2s` + `fid`/`ser`/`pdata/1/1r`+`1i` | 解析 `BYTORDP`（0=LE, 1=BE）、`DTYPA`（0=`i32`, 1=`f32`, 2=`f64`）、`NC_proc` 幂缩放 $`2^{\mathrm{NC\_proc}}`$；优先读取 `GRPDLY`，缺失时查 75 组 `DSPFVS`/`DECIM` 固件延迟表 |
 | **JCAMP-DX** | [`jcamp.rs`](../crates/nmr-io/src/jcamp.rs) | ASCII `##KEY=VAL` 头 + `##XYDATA=` + `NTUPLES`/`PAGE` | 完整解码 AFFN 与 **ASDF** 压缩格式：`SQZ`（`@`, `A–I`, `a–i`）、`DIF`（`%`, `J–R`, `j–r`）及 `DUP`（`S–Z`, `s`）差分游程编码；支持 Real/Imag 双页复数读取与 AFFN 导出 |
 | **Varian / Agilent** | [`varian.rs`](../crates/nmr-io/src/varian.rs) | `procpar` + 大端 `fid`（32B 文件头 + 28B 块头） | 解析 `S_32` (`0x04`)、`S_FLOAT` (`0x08`)、`S_SPEC` (`0x02`) 状态位，按 `nblocks × ntraces` 重建 1D FID 或 2D 矩阵，依据 `sw`, `sfrq`, `tof`, `reffrq` 定标 |
-| **JEOL Delta** | [`jeol.rs`](../crates/nmr-io/src/jeol.rs) | `.jdf` 头魔数 `JEOL.NMR`（大端）或 `RMN.LOEJ`（小端） | 自适应头端序，解码 `data_type_code`（`f64`/`f32`）、1D/2D 分块子矩阵（submatrix）重排及内置参数块 |
+| **JEOL Delta** | [`jeol.rs`](../crates/nmr-io/src/jeol.rs) | `.jdf` 固定头为大端，接受 `JEOL.NMR` 和 `RMN.LOEJ` 标识。端序标志控制参数与样本读取。 | 支持 `f64`/`f32` 的 1D 实数或复数、2D 实数或双分量完整瓦片。2D 普通格式使用 32×32 瓦片，small 2D 使用 4×4。超复数、超过 2D 的布局，以及裁剪的 2D 或频域轴会返回错误。 |
 | **NMRPipe** | [`pipe.rs`](../crates/nmr-io/src/pipe.rs) | 2048 字节 `fdata`（`512 × f32`）头 + 实虚分离或交错载荷 | 通过 `FDMAGIC == 0.0` 与 `FDFLTFORMAT`/`FDFLTORDER ≈ 2.345` 自动识别端序，支持 1D/2D 读取与 `.ft1`/`.fid` 导出 |
 | **Magritek Spinsolve** | [`spinsolve.rs`](../crates/nmr-io/src/spinsolve.rs) | `acqu.par` + `nmr_fid.dx` 或 32B 小端头的 `.1d` 二进制 | `.1d` 前 1/3 浮点为横轴（秒或 ppm），后 2/3 为交错 `[Re, Im]` 复数采样；若存在 `nmr_fid.dx` 则转交 JCAMP-DX 解析器并融合参数 |
 | **Sparky UCSF** | [`sparky.rs`](../crates/nmr-io/src/sparky.rs) | 180B 大端全局头 + `naxis × 128B` 轴头 + 分块 `f32` 矩阵 | 识别 `UCSF NMR` 魔数，按 `bsize` 分块瓦片步长重组二维光谱矩阵 |
-| **nmrML** | [`nmrml.rs`](../crates/nmr-io/src/nmrml.rs) | 开放 XML Schema + Base64 编码 `<fidData>` / `<spectrumDataArray>` | 由 `quick-xml` 流式扫描激发频率、谱宽、核素及 `complex128` / `complex64` / `float64` Base64 数组 |
-| **CSV / TSV / ZIP** | [`export.rs`](../crates/nmr-io/src/export.rs) | 表格式（`ppm,real,imag` / 峰表）及完整实验目录 `.zip` 归档 | 使用纯 Rust `zip` + `zlib-rs` 在内存中展开目录树，无需本地临时解压目录 |
+| **nmrML** | [`nmrml.rs`](../crates/nmr-io/src/nmrml.rs) | 一维 `<fidData>` / `<spectrumDataArray>`，Base64 载荷可直接存储或经 zlib 压缩 | 标准小端 `Float32` / `Float64` / `Integer32` / `Integer64` 实数和 `Complex64` / `Complex128` 交错复数。兼容旧版 `class java.lang.Integer` FID 的大端交错 `i32` 实虚部。 |
+| **CSV / TSV / ZIP** | [`export.rs`](../crates/nmr-io/src/export.rs) | 表格式（`ppm,real,imag` / `time_s,real,imag` / 峰表）及完整实验目录 `.zip` 归档 | 表头识别频域与时域，支持 `baseline` 列。使用 `zip` + `zlib-rs` 在内存中展开目录树。 |
 
 ---
 
@@ -104,7 +104,7 @@ flowchart LR
 
 | 内核 · Kernel | 源码位置 · Source | 朴素实现复杂度 · Naive Cost | `NMR-READ` 实现与复杂度 · Implementation |
 | :--- | :--- | :--- | :--- |
-| **Cadzow Hankel SVD** | [`cadzow.rs`](../crates/nmr-dsp/src/cadzow.rs) | $`O(N^3)`$ 时间 / $`O(N^2)`$ 内存 | `FftHankelOperator` + Golub–Kahan–Lanczos + `faer` 缩减 SVD + 单 IFFT 反对角平均：**$`O(r N \log N)`$** 时间 / **$`O(r N)`$** 内存 |
+| **Cadzow Hankel SVD** | [`cadzow.rs`](../crates/nmr-dsp/src/cadzow.rs) | $`O(N^3)`$ 时间 / $`O(N^2)`$ 内存 | `FftHankelOperator` + Golub–Kahan–Lanczos + `faer` 缩减 SVD + 单 IFFT 反对角平均：单次迭代时间 $`O(mN \log N + m^2N + m^3)`$，内存 $`O(mN)`$，其中 $`m`$ 为 Lanczos 步数 |
 | **arPLS 基线求解** | [`baseline.rs`](../crates/nmr-dsp/src/baseline.rs) | $`O(N^3)`$ 稠密矩阵求逆 / $`O(N^2)`$ 内存 | 带宽 2 五对角对称正定 Cholesky $`\mathbf{L}\mathbf{D}\mathbf{L}^\top`$ 分解：**$`O(N)`$** 时间 / **$`O(N)`$** 内存 |
 | **1D à trous 小波** | [`wavelet.rs`](../crates/nmr-dsp/src/wavelet.rs) | 边界卷积伪影 + 下采样偏移失真 | $`2N`$ 对称镜像延拓 + 孔洞扩张滤波器 + 对偶陪集平均逆变换：**$`O(L \cdot J \cdot N)`$** |
 | **Savitzky–Golay FIR** | [`apodization.rs`](../crates/nmr-dsp/src/apodization.rs) | 逐点多项式最小二乘拟合 $`O(N \cdot m^2)`$ | 预求解一次法方程 $`(\mathbf{A}^\top\mathbf{A})\mathbf{s} = \mathbf{e}_0`$（`faer` QR）后卷积：**$`O(m N)`$** |

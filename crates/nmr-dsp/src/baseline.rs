@@ -1,5 +1,5 @@
 use faer::linalg::solvers::SolveLstsq;
-use nmr_core::Signal1D;
+use nmr_core::{Domain, Signal1D};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,9 +199,12 @@ pub fn polynomial_baseline(y: &[f64], degree: usize, iters: usize) -> Vec<f64> {
     baseline
 }
 
-/// Subtract estimated baseline from the real part of a [`Signal1D`] and attach the baseline curve.
+/// Subtract estimated baseline from the real part of a frequency-domain
+/// [`Signal1D`] and attach the baseline curve. Time-domain input is returned
+/// unchanged: a spectral baseline model (and subtracting from the real
+/// channel only) has no meaning for an FID.
 pub fn subtract_baseline(sig: &Signal1D, method: BaselineMethod, param: f64) -> Signal1D {
-    if sig.is_empty() {
+    if sig.is_empty() || sig.domain != Domain::Frequency {
         return sig.clone();
     }
     let y = sig.real();
@@ -242,5 +245,24 @@ mod tests {
         let err_under_peak = (est[120] - true_bl[120]).abs();
         assert!(err_edge < 0.05, "edge err={err_edge}");
         assert!(err_under_peak < 0.25, "under-peak err={err_under_peak}");
+    }
+
+    #[test]
+    fn subtract_baseline_is_noop_in_time_domain_and_attaches_in_frequency() {
+        use nmr_core::AcquisitionParams;
+        use num_complex::Complex64;
+        let data: Vec<Complex64> = (0..64)
+            .map(|i| Complex64::new(1.0 + (i as f64 * 0.1).sin(), 0.25))
+            .collect();
+        let fid = Signal1D::new(data.clone(), Domain::Time, AcquisitionParams::default());
+        let out_time = subtract_baseline(&fid, BaselineMethod::ArPls, 1e5);
+        assert_eq!(out_time.data, fid.data);
+        assert_eq!(out_time.baseline, None);
+
+        let spec = Signal1D::new(data, Domain::Frequency, AcquisitionParams::default());
+        let out_freq = subtract_baseline(&spec, BaselineMethod::Polynomial, 2.0);
+        let bl = out_freq.baseline.expect("baseline must be attached");
+        assert_eq!(bl.len(), spec.len());
+        assert_eq!(out_freq.domain, Domain::Frequency);
     }
 }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NMR-READ — Pure-Rust NMR Node Graph & Denoising Studio</title>
   <link data-trunk rel="rust" href="crates/nmr-read-gui/Cargo.toml" data-bin="nmr-read-gui" data-wasm-opt="z" />
   <style>
@@ -45,16 +45,10 @@
   </style>
 </head>
 <body>
-  <div id="loading">
+  <div id="loading" role="status">
     <div class="spinner"></div>
     <div>Loading <strong>NMR-READ</strong> WebAssembly Studio...</div>
   </div>
   <canvas id="nmr_read_canvas"></canvas>
-  <script>
-    window.addEventListener("TrunkApplicationStarted", () => {
-      const el = document.getElementById("loading");
-      if (el) el.remove();
-    });
-  </script>
 </body>
 </html>

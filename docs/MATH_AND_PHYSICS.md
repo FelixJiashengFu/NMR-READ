@@ -2,7 +2,7 @@
 
 **English** · [简体中文](MATH_AND_PHYSICS.zh-CN.md) · [Architecture](ARCHITECTURE.md) · [← Back to README](../README.md)
 
-> **Monograph Scope**: This treatise derives every physical law, quantum-spin Hamiltonian, Fourier/Laplace theorem, matched-filter variational optimum, banded linear-algebra solver, undecimated wavelet filter bank, Hankel subspace decomposition, and statistical quality metric implemented across `crates/nmr-core`, `crates/nmr-io`, and `crates/nmr-dsp`. Every equation and numerical bound is independently checked by **24 Python proofs** ([`scripts/verify_math.py`](../scripts/verify_math.py)) and **29 Rust tests** (`cargo test --workspace`).
+> The monograph derives the physical and numerical models used in `nmr-core`, `nmr-io`, and `nmr-dsp`. The [24 Python numerical checks](../scripts/verify_math.py) exercise selected invariants, and `cargo test --workspace` tests the Rust implementations. For a compiled CLI comparison of the ethanol benchmark, pass `--cli` to the Python script, as CI does.
 
 <p align="center">
   <img src="assets/nmr-physics-panels.svg" width="96%" alt="Computed NMR Physics and Numerical Principles: Kramers-Kronig half-dwell rule, Hankel singular value cliff, and Whittaker 4th-order Butterworth transfer">
@@ -49,12 +49,19 @@ M_+(t) = M_+(0)\,e^{-t/T_2^*}\,e^{i\Omega t}.
 Check 1 of [`verify_math.py`](../scripts/verify_math.py) integrates the real $`(M_x, M_y)`$ coupled Bloch system via high-order Dormand–Prince `RK45` and matches the exact complex exponential to **`1.99e-11`**. Discrete sampling at dwell interval $`\Delta t = 1/\mathrm{SW}_{\mathrm{Hz}}`$ yields Nyquist bandwidth $`\mathrm{SW}_{\mathrm{ppm}} = \mathrm{SW}_{\mathrm{Hz}} / \nu_{\mathrm{SF}}`$ and standard downfield-left to upfield-right axis mapping:
 
 ```math
-\delta[i] = \delta_{\mathrm{left}} - \frac{i}{N - 1}\,\mathrm{SW}_{\mathrm{ppm}},
-\qquad
-\delta_{\mathrm{left}} = \delta_{\mathrm{offset}}
-\;\text{or}\;
-\delta_{\mathrm{carrier}} + \frac{1}{2}\mathrm{SW}_{\mathrm{ppm}}.
+\begin{aligned}
+\Delta\delta &= \frac{\mathrm{SW}_{\mathrm{ppm}}}{N},
+\qquad \delta[i] = \delta_{\mathrm{left}} - i\Delta\delta,
+\qquad 0 \le i < N
+\\
+\delta_{\mathrm{left}} &= \begin{cases}
+\delta_{\mathrm{offset}}, & \text{when supplied} \\
+\delta_{\mathrm{carrier}} + \lfloor N/2 \rfloor \Delta\delta, & \text{otherwise}
+\end{cases}.
+\end{aligned}
 ```
+
+An explicit `OFFSET` sets the first sampled point. Otherwise, index $`\lfloor N/2 \rfloor`$ is the zero-frequency bin at the carrier, including for odd lengths. The spectral width spans $`N`$ bin intervals and the first and last samples are $`N-1`$ intervals apart.
 
 ### 1.2 Weak-Coupling $`AX_n`$ Spin Hamiltonian & Pascal Degeneracy
 
@@ -410,7 +417,7 @@ Check 21 confirms the orthogonal projection identity $`\langle \mathbf{H}_r - \m
 
 ### 8.3 Matrix-Free `FftHankelOperator`, Lanczos Bidiagonalization & Single-IFFT Reconstruction
 
-Forming dense $`\mathbf{H} \in \mathbb{C}^{L\times K}`$ requires $`\mathcal{O}(N^2)`$ memory and $`\mathcal{O}(N^3)`$ SVD cost — prohibitive in browser Wasm. [`crates/nmr-dsp/src/cadzow.rs`](../crates/nmr-dsp/src/cadzow.rs) makes every stage **matrix-free** in $`\mathcal{O}(r N \log N)`$:
+Forming dense $`\mathbf{H} \in \mathbb{C}^{L\times K}`$ requires $`\mathcal{O}(N^2)`$ memory and $`\mathcal{O}(N^3)`$ SVD cost — prohibitive in browser Wasm. [`crates/nmr-dsp/src/cadzow.rs`](../crates/nmr-dsp/src/cadzow.rs) uses FFT Hankel products without allocating the full matrix. For $`m`$ Lanczos steps, each Cadzow iteration takes $`O(mN \log N + m^2N + m^3)`$ time and $`O(mN)`$ memory. The terms account for the FFT products, full reorthogonalization, and a dense upper bound for the reduced SVD.
 
 1. **Reversed-Convolution Matvecs (`FftHankelOperator`)**: Zero-padding to $`N_{\mathrm{fft}} = 2^{\lceil\log_2(N + \max(L,K))\rceil}`$ expresses both $`\mathbf{H}\mathbf{v}`$ and $`\mathbf{H}^H\mathbf{u}`$ as linear convolutions extracted from a single FFT product:
 
@@ -429,7 +436,7 @@ verified against dense multiplication to **`1.83e-14`** (forward), **`1.42e-14`*
   <img src="figures/fig1_denoising_ethanol.png" width="96%" alt="Figure 1: 1H Ethanol denoising comparison, multiplet splitting zooms, Hankel singular value cliff, and noise-level sweep">
 </p>
 
-> **Figure 1**: **(a)** ¹H Ethanol (`N = 2048, σ = 0.25`) stacked spectra comparing Noisy FFT (`39.56 dB`), Sym4 SWT (`73.28 dB`), and Cadzow SVD (`102.90 dB`, `SSIM = 0.9956`). **(b)** Magnified CH₂ quartet (`1:3:3:1`) and CH₃ triplet (`1:2:1`) showing complete preservation of $`J`$-splitting. **(c)** Hankel singular values separating exact ranks $`r=9`$ (Ethanol) and $`r=13`$ (Ethylbenzene) from the Marchenko–Pastur bulk. **(d)** SNR and SSIM scaling across $`\sigma \in [0.05, 0.60]`$.
+> **Figure 1**: **(a)** ¹H Ethanol (`N = 2048, σ = 0.25`) stacked spectra from the Python reference implementation comparing Noisy FFT (`39.56 dB`), Sym4 SWT (`73.28 dB`), and Cadzow SVD (`102.90 dB`, `SSIM = 0.9956`). **(b)** Magnified CH₂ quartet (`1:3:3:1`) and CH₃ triplet (`1:2:1`) showing the resolved $`J`$-splitting. **(c)** Hankel singular values separating exact ranks $`r=9`$ (Ethanol) and $`r=13`$ (Ethylbenzene) from the Marchenko–Pastur bulk. **(d)** MAD-based SNR estimates and SSIM across $`\sigma \in [0.05, 0.60]`$.
 
 ---
 

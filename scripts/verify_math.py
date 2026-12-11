@@ -3,13 +3,15 @@
 
 Run:
     python scripts/verify_math.py
+    python scripts/verify_math.py --cli target/release/nmr-read
 
-Independently verifies all 24 mathematical, quantum-mechanical, signal-processing,
-and numerical-linear-algebra derivations behind NMR-READ directly against the
-live Rust source constants and implementations in `crates/`.
+Checks 24 mathematical, physical, and numerical properties with Python
+reference implementations and constants from the Rust source. An explicitly
+provided `nmr-read` executable is required to pass the live CLI comparison.
 """
 from __future__ import annotations
 
+import argparse
 import math
 import re
 import subprocess
@@ -137,6 +139,12 @@ def ifft_1d_py(spec: np.ndarray) -> np.ndarray:
     return np.fft.ifft(buf) * math.sqrt(n)
 
 
+def ppm_axis_py(n: int, sw_ppm: float, carrier_ppm: float, offset_ppm: float | None = None) -> np.ndarray:
+    bin_ppm = sw_ppm / n
+    left = offset_ppm if offset_ppm is not None else carrier_ppm + (n // 2) * bin_ppm
+    return left - np.arange(n, dtype=np.float64) * bin_ppm
+
+
 def estimate_noise_sigma_py(values: np.ndarray) -> float:
     diffs = np.sort(np.abs(np.diff(values)))
     med = float(diffs[len(diffs) // 2])
@@ -200,14 +208,19 @@ def verify_01_bloch_and_axis() -> None:
     # AxisMeta calibration check
     sf_mhz, sw_hz, carrier_ppm, n = 500.0, 6000.0, 5.0, 1024
     sw_ppm = sw_hz / sf_mhz
-    left_ppm = carrier_ppm + 0.5 * sw_ppm
-    right_ppm = left_ppm - sw_ppm
-    center_ppm = left_ppm - (n // 2) / (n - 1) * sw_ppm
+    axis = ppm_axis_py(n, sw_ppm, carrier_ppm)
+    odd_axis = ppm_axis_py(5, 10.0, 5.0)
+    offset_axis = ppm_axis_py(5, 10.0, 5.0, offset_ppm=8.0)
     check(
         1,
         "Bloch rotating-frame ODE & chemical-shift axis",
-        err < 1e-10 and abs(left_ppm - 11.0) < 1e-12 and abs(right_ppm - (-1.0)) < 1e-12 and abs(center_ppm - 5.0) < 0.02,
-        f"ODE err={err:.2e}, axis=[{left_ppm:.1f}..{right_ppm:.1f}] ppm",
+        err < 1e-10
+        and np.allclose(np.diff(axis), -sw_ppm / n, rtol=0, atol=1e-12)
+        and abs(axis[0] - 11.0) < 1e-12
+        and abs(axis[n // 2] - carrier_ppm) < 1e-12
+        and np.array_equal(odd_axis, [9.0, 7.0, 5.0, 3.0, 1.0])
+        and np.array_equal(offset_axis, [8.0, 6.0, 4.0, 2.0, 0.0]),
+        f"ODE err={err:.2e}, endpoints={axis[0]:.6f} and {axis[-1]:.6f} ppm",
     )
 
 
@@ -303,22 +316,23 @@ def verify_03_cosy_2d_fft() -> None:
     spec2d = spec2d[idx_r, :]
 
     mag = np.abs(spec2d)
-    ppm_axis = (carrier + 0.5 * sw_ppm) - (np.arange(rows) / (rows - 1)) * sw_ppm
+    row_ppm = ppm_axis_py(rows, sw_ppm, carrier)
+    col_ppm = ppm_axis_py(cols, sw_ppm, carrier)
     # Check local maxima at (1.18, 1.18), (3.65, 3.65), (1.18, 3.65), (3.65, 1.18)
     max_shift_err = 0.0
     for p1, p2 in [(1.18, 1.18), (3.65, 3.65), (1.18, 3.65), (3.65, 1.18)]:
-        r0 = int(np.argmin(np.abs(ppm_axis - p1)))
-        c0 = int(np.argmin(np.abs(ppm_axis - p2)))
+        r0 = int(np.argmin(np.abs(row_ppm - p1)))
+        c0 = int(np.argmin(np.abs(col_ppm - p2)))
         patch = mag[max(0, r0 - 3) : r0 + 4, max(0, c0 - 3) : c0 + 4]
         pr, pc = np.unravel_index(np.argmax(patch), patch.shape)
         r_peak = max(0, r0 - 3) + pr
         c_peak = max(0, c0 - 3) + pc
-        max_shift_err = max(max_shift_err, abs(ppm_axis[r_peak] - p1), abs(ppm_axis[c_peak] - p2))
+        max_shift_err = max(max_shift_err, abs(row_ppm[r_peak] - p1), abs(col_ppm[c_peak] - p2))
 
     check(
         3,
         "2D COSY diagonal & cross-peak FFT coordinates",
-        max_shift_err < 0.08,
+        max_shift_err < min(sw_ppm / rows, sw_ppm / cols),
         f"max 2D peak shift err={max_shift_err:.4f} ppm (< 1 bin)",
     )
 
@@ -1043,7 +1057,7 @@ def lanczos_cadzow_py(sig: np.ndarray, rank: int, iters: int = 2, pencil_frac: f
 
         m = min(rank * 2 + 12, min_rc)
         idx_c = np.arange(cols, dtype=np.float64)
-        v0 = np.exp(1j * idx_c * 1.61803398875) / np.sqrt(idx_c + 1.0)
+        v0 = np.exp(1j * idx_c * ((1.0 + np.sqrt(5.0)) / 2.0)) / np.sqrt(idx_c + 1.0)
         v0 /= np.linalg.norm(v0)
 
         v_basis = [v0]
@@ -1217,9 +1231,9 @@ def verify_23_parabolic_peak_and_ssim() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 24. Live Rust CLI Parity Check (Ethanol & Ethylbenzene Benchmarks)
+# 24. Ethanol benchmark reference and optional live Rust CLI parity
 # ---------------------------------------------------------------------------
-def verify_24_live_rust_cli_parity() -> None:
+def verify_24_live_rust_cli_parity(cli_bin: Path | None) -> None:
     eth_clean = fft_1d_py(generate_synthetic_fid_py("ethanol", 2048, noise_sigma=0.0), True).real
     eth_noisy_fid = generate_synthetic_fid_py("ethanol", 2048, noise_sigma=0.25, seed=42)
     eth_noisy = fft_1d_py(eth_noisy_fid, True).real
@@ -1228,27 +1242,36 @@ def verify_24_live_rust_cli_parity() -> None:
     m_eth_n = compute_metrics_py(eth_noisy, eth_clean)
     m_eth_c = compute_metrics_py(eth_cad, eth_clean)
 
-    # Cross-check against live Rust binary if built locally
-    cli_bin = ROOT / "target" / "release" / "nmr-read"
-    cli_detail = ""
-    if cli_bin.exists():
+    cli_detail = "; live CLI comparison skipped (pass --cli PATH)"
+    if cli_bin is not None:
         proc = subprocess.run(
             [str(cli_bin), "benchmark", "--preset", "ethanol", "--points", "2048", "--noise", "0.25"],
             capture_output=True,
             text=True,
             check=True,
+            timeout=60,
         )
-        m = re.search(r"Cadzow:\s+SNR=([\d.]+)\s+dB\s+\|\s+RMSE=([\d.]+)\s+\|\s+SSIM=([\d.]+)", proc.stdout)
-        assert m is not None, f"Unexpected CLI output: {proc.stdout}"
-        rust_snr, rust_rmse, rust_ssim = map(float, m.groups())
-        assert abs(m_eth_c["snr_db"] - rust_snr) < 0.02
-        assert abs(m_eth_c["rmse"] - rust_rmse) < 5e-4
-        assert abs(m_eth_c["ssim"] - rust_ssim) < 5e-4
-        cli_detail = f", matched Rust binary {rust_snr:.2f} dB"
+        for label, metrics in [("Noisy", m_eth_n), ("Cadzow", m_eth_c)]:
+            match = re.search(
+                rf"^{label}:\s+SNR=([\d.]+)\s+dB\s+\|\s+RMSE=([\d.]+)\s+\|\s+SSIM=([\d.]+)$",
+                proc.stdout,
+                re.MULTILINE,
+            )
+            if match is None:
+                raise AssertionError(f"Missing {label} benchmark row in CLI output:\n{proc.stdout}")
+            for value, (metric, tolerance) in zip(
+                match.groups(), [("snr_db", 0.02), ("rmse", 5e-4), ("ssim", 5e-4)]
+            ):
+                reference = metrics[metric]
+                if reference is None or abs(reference - float(value)) >= tolerance:
+                    raise AssertionError(
+                        f"{label} {metric}: Rust CLI {value}, Python {reference}, tolerance {tolerance}"
+                    )
+        cli_detail = "; Rust CLI matched Noisy and Cadzow SNR, RMSE, and SSIM"
 
     check(
         24,
-        "Bit-exact Ethanol benchmark & live Rust CLI parity",
+        "Ethanol benchmark reference and optional Rust CLI comparison",
         abs(m_eth_n["snr_db"] - 39.56) < 0.05
         and m_eth_c["snr_db"] > 100.0
         and abs(m_eth_c["rmse"] - 0.0473) < 0.001
@@ -1258,6 +1281,13 @@ def verify_24_live_rust_cli_parity() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", type=Path, help="Require a numeric comparison with this nmr-read executable")
+    args = parser.parse_args()
+    cli_bin = args.cli.resolve() if args.cli else None
+    if cli_bin is not None and not cli_bin.is_file():
+        parser.error(f"nmr-read executable not found: {cli_bin}")
+
     verify_01_bloch_and_axis()
     verify_02_spin_hamiltonian_pascal()
     verify_03_cosy_2d_fft()
@@ -1281,7 +1311,7 @@ def main() -> None:
     verify_21_lanczos_and_antidiag()
     verify_22_multiscan_and_box_muller()
     verify_23_parabolic_peak_and_ssim()
-    verify_24_live_rust_cli_parity()
+    verify_24_live_rust_cli_parity(cli_bin)
     print(f"\nALL PASS ({len(RESULTS)}/24)")
 
 

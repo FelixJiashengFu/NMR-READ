@@ -2,7 +2,7 @@ use crate::engine::EvalResults;
 use crate::nodes::NodeOutput;
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
 use egui_plot::{Legend, Line, Plot, PlotImage, PlotPoint, PlotPoints, Points};
-use nmr_core::{Domain, PeakList, Signal2D};
+use nmr_core::{AxisMeta, Domain, PeakList, Signal2D};
 use std::collections::HashMap;
 
 const PALETTE: &[Color32] = &[
@@ -13,10 +13,10 @@ const PALETTE: &[Color32] = &[
     Color32::from_rgb(0xff, 0xd5, 0x4f),
 ];
 
-/// State cache for 2D heatmap GPU textures.
+/// Heatmap textures for the current graph evaluation, keyed by node id.
 #[derive(Default)]
 pub struct PlotViewState {
-    pub textures_2d: HashMap<String, (usize, usize, TextureHandle)>,
+    pub(crate) textures_2d: HashMap<usize, TextureHandle>,
     pub active_tab: PlotTab,
     pub selected_peak_list: Option<PeakList>,
 }
@@ -103,9 +103,23 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
         return;
     }
 
-    let is_freq = plots_1d
+    // One plot has one x-axis: traces from the other domain (time FID vs
+    // frequency spectrum) cannot share it, so only the first (lowest-id)
+    // trace's domain is shown and the rest are named, not silently drawn
+    // on a meaningless axis.
+    let plot_domain = plots_1d.first().map(|(_, _, s, ..)| s.domain);
+    let is_freq = plot_domain == Some(Domain::Frequency);
+    let shown: Vec<_> = plots_1d
         .iter()
-        .any(|(_, _, s, ..)| s.domain == Domain::Frequency);
+        .copied()
+        .filter(|(_, _, s, ..)| Some(s.domain) == plot_domain)
+        .collect();
+    let skipped = plots_1d.len() - shown.len();
+    if skipped > 0 {
+        ui.weak(format!(
+            "Skipping {skipped} visible 1D plot(s) from the other domain: time traces and frequency spectra cannot share one axis"
+        ));
+    }
 
     let plot = Plot::new("nmr_1d_plot")
         .legend(Legend::default())
@@ -121,7 +135,7 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
 
     plot.show(ui, |plot_ui| {
         for (idx, (_id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
-            plots_1d.iter().enumerate()
+            shown.iter().enumerate()
         {
             let base_color = PALETTE[idx % PALETTE.len()];
             let x_vals = if sig.domain == Domain::Frequency {
@@ -202,91 +216,194 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
 }
 
 fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
-    let plot2d = eval.outputs.iter().find_map(|(id, v)| match v {
-        NodeOutput::Plot2D {
-            label,
-            matrix,
-            visible: true,
-            use_magnitude,
-            floor_pct,
-        } => Some((id.0, label, matrix, *use_magnitude, *floor_pct)),
-        _ => None,
-    });
+    // Deterministic choice (lowest node id) when several heatmaps are
+    // visible; HashMap iteration previously picked one at random per frame.
+    let mut plots_2d: Vec<_> = eval
+        .outputs
+        .iter()
+        .filter_map(|(id, v)| match v {
+            NodeOutput::Plot2D {
+                label,
+                matrix,
+                visible: true,
+                use_magnitude,
+                floor_pct,
+            } => Some((id.0, label, matrix, *use_magnitude, *floor_pct)),
+            _ => None,
+        })
+        .collect();
+    plots_2d.sort_by_key(|(id, ..)| *id);
 
-    let Some((id, label, matrix, use_mag, floor_pct)) = plot2d else {
+    let Some((id, label, matrix, use_mag, floor_pct)) = plots_2d.first().copied() else {
         ui.centered_and_justified(|ui| {
             ui.label("Connect a 2D dataset or Synthetic 2D COSY -> 2D FFT -> 2D Heatmap Plot.");
         });
         return;
     };
+    if plots_2d.len() > 1 {
+        ui.weak(format!(
+            "Showing '{label}' ({} visible 2D plots; lowest node id wins — hide the others to switch)",
+            plots_2d.len()
+        ));
+    }
+    if matrix.rows == 0 || matrix.cols == 0 || matrix.data.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label("2D matrix is empty — nothing to display.");
+        });
+        return;
+    }
 
-    let tex_key = format!("{id}_{label}_{use_mag}_{floor_pct:.1}");
-    let tex_handle = if let Some((r, c, handle)) = state.textures_2d.get(&tex_key) {
-        if *r == matrix.rows && *c == matrix.cols {
-            handle.clone()
-        } else {
-            let img = build_2d_color_image(matrix, use_mag, floor_pct);
-            let h = ui
-                .ctx()
-                .load_texture(tex_key.clone(), img, TextureOptions::LINEAR);
-            state
-                .textures_2d
-                .insert(tex_key, (matrix.rows, matrix.cols, h.clone()));
-            h
-        }
-    } else {
+    let tex_handle = state.textures_2d.entry(id).or_insert_with(|| {
         let img = build_2d_color_image(matrix, use_mag, floor_pct);
-        let h = ui
-            .ctx()
-            .load_texture(tex_key.clone(), img, TextureOptions::LINEAR);
-        state
-            .textures_2d
-            .insert(tex_key, (matrix.rows, matrix.cols, h.clone()));
-        h
-    };
+        ui.ctx()
+            .load_texture(format!("nmr_matrix_{id}"), img, TextureOptions::LINEAR)
+    });
 
-    let f2_left = matrix.meta.axis.left_ppm();
-    let f2_right = matrix.meta.axis.right_ppm();
     let f1_axis = matrix.meta.indirect_axis.as_ref().unwrap_or(&matrix.meta.axis);
-    let f1_left = f1_axis.left_ppm();
-    let f1_right = f1_axis.right_ppm();
+    let f2 = image_axis(matrix.f2_domain, &matrix.meta.axis, matrix.cols);
+    let f1 = image_axis(matrix.f1_domain, f1_axis, matrix.rows);
 
-    let center = PlotPoint::new(
-        -0.5 * (f2_left + f2_right),
-        -0.5 * (f1_left + f1_right),
-    );
-    let size = egui::vec2(
-        (f2_left - f2_right).abs().max(0.1) as f32,
-        (f1_left - f1_right).abs().max(0.1) as f32,
-    );
+    let center = PlotPoint::new(f2.center, f1.center);
+    let size = egui::vec2(f2.size as f32, f1.size as f32);
+    let (f2_freq, f1_freq) = (f2.is_freq, f1.is_freq);
 
     Plot::new("nmr_2d_heatmap")
-        .x_axis_label("F2 (ppm)")
-        .y_axis_label("F1 (ppm)")
-        .x_axis_formatter(|mark, _| format!("{:.2}", -mark.value))
-        .y_axis_formatter(|mark, _| format!("{:.2}", -mark.value))
+        .x_axis_label(if f2_freq { "F2 (ppm)" } else { "F2 (time, s)" })
+        .y_axis_label(if f1_freq { "F1 (ppm)" } else { "F1 (time, s)" })
+        .x_axis_formatter(move |mark, _| {
+            if f2_freq {
+                format!("{:.2}", -mark.value)
+            } else {
+                format!("{:.3}", mark.value)
+            }
+        })
+        .y_axis_formatter(move |mark, _| {
+            if f1_freq {
+                format!("{:.2}", -mark.value)
+            } else {
+                format!("{:.3}", mark.value)
+            }
+        })
         .show(ui, |plot_ui| {
             plot_ui.image(PlotImage::new(label, tex_handle.id(), center, size));
         });
 }
 
+/// Plot-space placement (center + extent) for one heatmap axis.
+///
+/// Frequency: derived from the TRUE first/last bin centers via
+/// `AxisMeta::index_to_ppm`, whose spacing is SW/N, extended by half a bin
+/// beyond each outer center so every pixel covers its bin (total extent
+/// SW). The old code stretched the image between `left_ppm` and
+/// `right_ppm` as if those were pixel edges, shifting peaks by up to half
+/// a bin. Plot coordinates are negated ppm so downfield increases
+/// leftwards, as in conventional NMR plots.
+///
+/// Time: centers are `0, dwell, ..., (N-1)*dwell` with `dwell = 1/SW`, same
+/// half-bin extension; labels/formatters then show seconds, not ppm.
+struct ImageAxis {
+    center: f64,
+    size: f64,
+    is_freq: bool,
+}
+
+fn image_axis(domain: Domain, axis: &AxisMeta, n: usize) -> ImageAxis {
+    match domain {
+        Domain::Frequency => {
+            if n == 0 {
+                return ImageAxis {
+                    center: -axis.carrier_ppm,
+                    size: axis.sw_ppm().abs().max(1e-12),
+                    is_freq: true,
+                };
+            }
+            let first = axis.index_to_ppm(0, n);
+            let last = axis.index_to_ppm(n - 1, n);
+            let span = (first - last).abs();
+            // Bin spacing from the true centers (SW/N on corrected axes);
+            // a single bin spans the whole spectral width.
+            let spacing = if n > 1 { span / (n - 1) as f64 } else { axis.sw_ppm().abs() };
+            ImageAxis {
+                center: -0.5 * (first + last),
+                size: (span + spacing).max(1e-12),
+                is_freq: true,
+            }
+        }
+        Domain::Time => {
+            let dwell = axis.dwell_time_s();
+            if n == 0 {
+                return ImageAxis {
+                    center: 0.0,
+                    size: dwell.abs().max(1e-12),
+                    is_freq: false,
+                };
+            }
+            let last = (n - 1) as f64 * dwell;
+            ImageAxis {
+                center: 0.5 * last,
+                size: (last + dwell).abs().max(1e-12),
+                is_freq: false,
+            }
+        }
+    }
+}
+
 fn build_2d_color_image(matrix: &Signal2D, use_magnitude: bool, floor_pct: f64) -> ColorImage {
+    let n = matrix.rows.saturating_mul(matrix.cols);
+    if n == 0 {
+        return ColorImage {
+            size: [1, 1],
+            source_size: egui::vec2(1.0, 1.0),
+            pixels: vec![Color32::TRANSPARENT],
+        };
+    }
     let vals = if use_magnitude {
         matrix.magnitude_matrix()
     } else {
         matrix.real_matrix()
     };
-    let max_val = vals.iter().fold(0.0_f64, |m, &v| m.max(v.abs())).max(1e-12);
+    let max_val = vals
+        .iter()
+        .fold(0.0_f64, |m, &v| {
+            if v.is_finite() {
+                m.max(v.abs())
+            } else {
+                m
+            }
+        })
+        .max(1e-12);
     let floor = (floor_pct.clamp(0.0, 80.0) / 100.0) * max_val;
 
-    let mut pixels = Vec::with_capacity(matrix.rows * matrix.cols);
-    for v in vals {
+    let mut pixels = Vec::with_capacity(n);
+    // Plot Y increases upwards while texture rows start at the top. Row
+    // zero represents the lowest plot Y in both frequency and time domains.
+    let image_indices = (0..matrix.rows)
+        .rev()
+        .flat_map(|row| row * matrix.cols..(row + 1) * matrix.cols);
+    for i in image_indices {
+        // Tolerate malformed matrices (e.g. hand-edited workflow JSON whose
+        // data length disagrees with rows*cols) instead of building an
+        // image whose pixel count disagrees with its declared size.
+        let v = vals.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
         let norm = ((v.abs() - floor) / (max_val - floor).max(1e-12)).clamp(0.0, 1.0);
-        // Inferno-inspired perceptual ramp on dark background
-        let r = (255.0 * (norm.powf(0.55))) as u8;
-        let g = (255.0 * (norm.powf(1.35) * 0.9)) as u8;
-        let b = (255.0 * ((1.0 - (norm - 0.35).abs() * 1.6).max(0.06))) as u8;
         let alpha = if norm <= 0.005 { 30 } else { 255 };
+        let (r, g, b) = if !use_magnitude && v < 0.0 {
+            // Signed display: negative peaks must not look like positive
+            // ones (the old code plotted |v| for both). Blue ramp for
+            // negative, warm ramp below for positive.
+            (
+                (60.0 * norm.powf(0.7)) as u8,
+                (140.0 * norm.powf(1.2)) as u8,
+                (255.0 * norm.powf(0.55)) as u8,
+            )
+        } else {
+            // Inferno-inspired perceptual ramp on dark background
+            (
+                (255.0 * (norm.powf(0.55))) as u8,
+                (255.0 * (norm.powf(1.35) * 0.9)) as u8,
+                (255.0 * ((1.0 - (norm - 0.35).abs() * 1.6).max(0.06))) as u8,
+            )
+        };
         pixels.push(Color32::from_rgba_unmultiplied(r, g, b, alpha));
     }
     ColorImage {
@@ -299,8 +416,12 @@ fn build_2d_color_image(matrix: &Signal2D, use_magnitude: bool, floor_pct: f64) 
 fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.heading("Denoising & Quality Comparison");
+        // Sorted by node id so tables do not reshuffle between frames
+        // (HashMap iteration order is arbitrary).
+        let mut sorted: Vec<_> = eval.outputs.iter().collect();
+        sorted.sort_by_key(|(id, _)| id.0);
         let mut any_metric = false;
-        for (id, out) in &eval.outputs {
+        for (id, out) in &sorted {
             if let NodeOutput::Metrics(m) = out {
                 any_metric = true;
                 ui.group(|ui| {
@@ -326,7 +447,7 @@ fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
 
         ui.add_space(10.0);
         ui.heading("Picked Resonance Peaks");
-        for (id, out) in &eval.outputs {
+        for (id, out) in &sorted {
             if let NodeOutput::Peaks(pk_list) = out {
                 ui.strong(format!(
                     "Node #{} — {} peaks (noise sigma = {:.3e})",
@@ -362,4 +483,133 @@ fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nmr_core::AcquisitionParams;
+    use num_complex::Complex64;
+
+    fn matrix(rows: usize, cols: usize, vals: &[f64]) -> Signal2D {
+        Signal2D::new(
+            rows,
+            cols,
+            vals.iter().map(|&v| Complex64::new(v, 0.0)).collect(),
+            Domain::Frequency,
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        )
+    }
+
+    #[test]
+    fn first_matrix_row_maps_to_the_bottom_of_the_texture() {
+        let horizontal = build_2d_color_image(&matrix(1, 2, &[3.0, 12.0]), true, 0.0);
+        let vertical = build_2d_color_image(&matrix(2, 1, &[3.0, 12.0]), true, 0.0);
+        assert_eq!(vertical.pixels, [horizontal.pixels[1], horizontal.pixels[0]]);
+    }
+
+    #[test]
+    fn signed_display_distinguishes_negative_peaks() {
+        let m = matrix(1, 2, &[1.0, -1.0]);
+        let signed = build_2d_color_image(&m, false, 0.0);
+        assert_eq!(signed.size, [2, 1]);
+        assert_ne!(signed.pixels[0], signed.pixels[1], "negative peak must not render as positive");
+        let mag = build_2d_color_image(&m, true, 0.0);
+        assert_eq!(mag.pixels[0], mag.pixels[1], "magnitude display treats +/- alike");
+    }
+
+    #[test]
+    fn empty_and_malformed_matrices_do_not_panic() {
+        let empty = matrix(0, 0, &[]);
+        let img = build_2d_color_image(&empty, true, 5.0);
+        assert_eq!(img.size, [1, 1]);
+        assert_eq!(img.pixels.len(), 1);
+
+        // Data length disagreeing with rows*cols (hand-edited JSON path):
+        // pixels are padded so count always matches the declared size.
+        let malformed = Signal2D {
+            rows: 2,
+            cols: 2,
+            data: vec![Complex64::new(1.0, 0.0)],
+            f2_domain: Domain::Frequency,
+            f1_domain: Domain::Frequency,
+            meta: AcquisitionParams::default(),
+        };
+        let img = build_2d_color_image(&malformed, true, 5.0);
+        assert_eq!(img.size, [2, 2]);
+        assert_eq!(img.pixels.len(), 4);
+    }
+
+    fn freq_axis() -> AxisMeta {
+        AxisMeta {
+            spectrometer_freq_mhz: 500.0,
+            spectral_width_hz: 6000.0,
+            offset_ppm: Some(11.0),
+            carrier_ppm: 5.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn freq_image_axis_uses_true_first_last_bin_centers() {
+        // Regression test: the image must be centered on the midpoint of
+        // the true first/last bin centers (AxisMeta SW/N spacing via
+        // index_to_ppm) and extend half a bin beyond each outer center,
+        // not stretch edge-to-edge between left_ppm and right_ppm.
+        let axis = freq_axis();
+        let n = 5usize;
+        let first = axis.index_to_ppm(0, n);
+        let last = axis.index_to_ppm(n - 1, n);
+        let span = (first - last).abs();
+        let ia = image_axis(Domain::Frequency, &axis, n);
+        assert!(ia.is_freq);
+        assert!(
+            (-ia.center - 0.5 * (first + last)).abs() < 1e-9,
+            "center ppm {} != midpoint of centers {}..{}",
+            -ia.center,
+            first,
+            last
+        );
+        let spacing = span / (n - 1) as f64;
+        assert!(
+            (ia.size - (span + spacing)).abs() < 1e-9,
+            "size {} != span {span} + one bin {spacing}",
+            ia.size
+        );
+        assert!(ia.size > span, "half-bin padding beyond outer centers required");
+    }
+
+    #[test]
+    fn freq_image_axis_single_and_zero_bins() {
+        let axis = freq_axis();
+        let one = image_axis(Domain::Frequency, &axis, 1);
+        assert!(one.is_freq);
+        assert_eq!(one.size, axis.sw_ppm());
+        assert!((one.center + axis.index_to_ppm(0, 1)).abs() < 1e-9);
+        let zero = image_axis(Domain::Frequency, &axis, 0);
+        assert!(zero.is_freq);
+        assert_eq!(zero.size, axis.sw_ppm());
+        assert!(zero.size > 0.0 && zero.center.is_finite());
+    }
+
+    #[test]
+    fn time_image_axis_uses_seconds_not_ppm() {
+        // Time-domain axes must be placed in seconds (0..(N-1)/SW) so the
+        // F1/F2 labels can say "time, s" instead of mislabelling as ppm.
+        let axis = AxisMeta {
+            spectral_width_hz: 1000.0,
+            ..Default::default()
+        };
+        let dwell = axis.dwell_time_s();
+        let ia = image_axis(Domain::Time, &axis, 4);
+        assert!(!ia.is_freq);
+        assert!((ia.center - 1.5 * dwell).abs() < 1e-12, "center {}", ia.center);
+        assert!((ia.size - 4.0 * dwell).abs() < 1e-12, "size {}", ia.size);
+
+        let one = image_axis(Domain::Time, &axis, 1);
+        assert!(!one.is_freq);
+        assert_eq!(one.center, 0.0);
+        assert_eq!(one.size, dwell);
+    }
 }

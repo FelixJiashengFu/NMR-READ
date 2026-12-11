@@ -58,19 +58,83 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         .map(parse_procpar)
         .unwrap_or_default();
 
+    let malformed = |detail: String| NmrIoError::Malformed { format: "Varian", detail };
+
     let mut r = BinReader::new(fid_bytes, Endian::Big, "Varian");
-    let nblocks = r.read_i32()? as usize;
-    let ntraces = r.read_i32()? as usize;
-    let np = r.read_i32()? as usize;
-    let _ebytes = r.read_i32()?;
-    let _tbytes = r.read_i32()?;
-    let _bbytes = r.read_i32()?;
+    let nblocks_i = r.read_i32()?;
+    let ntraces_i = r.read_i32()?;
+    let np_i = r.read_i32()?;
+    let ebytes = r.read_i32()?;
+    let tbytes = r.read_i32()?;
+    let bbytes = r.read_i32()?;
     let _vers_id = r.read_i16()?;
     let status = r.read_i16()?;
-    let nbheaders = (r.read_i32()? as usize).max(1);
+    let nbheaders_i = r.read_i32()?;
 
-    let complex_pts = (np / 2).max(1);
-    let total_traces = nblocks.saturating_mul(ntraces);
+    // Validate the declared shape and strides against the bytes actually
+    // present *before* allocating or reading samples. Header layout:
+    // 32-byte file header, then per block `nbheaders` 28-byte block headers
+    // followed by `ntraces` traces of `np` stored values each. The stored
+    // element size follows the status word (float/32-bit = 4, else 16-bit = 2).
+    // Zero ebytes/tbytes/bbytes are tolerated (some writers leave them
+    // unset); nonzero values must agree with the computed strides.
+    if nblocks_i <= 0 || ntraces_i <= 0 {
+        return Err(malformed(format!(
+            "nblocks={nblocks_i} ntraces={ntraces_i} must be positive"
+        )));
+    }
+    if np_i <= 0 || np_i % 2 != 0 {
+        return Err(malformed(format!(
+            "np={np_i} must be a positive even real-value count"
+        )));
+    }
+    if ebytes < 0 || tbytes < 0 || bbytes < 0 || nbheaders_i < 0 {
+        return Err(malformed(format!(
+            "negative header field (ebytes={ebytes} tbytes={tbytes} bbytes={bbytes} nbheaders={nbheaders_i})"
+        )));
+    }
+    let (nblocks, ntraces, np) = (nblocks_i as usize, ntraces_i as usize, np_i as usize);
+    let nbheaders = (nbheaders_i as usize).max(1);
+    let elem_size: usize = if (status & S_FLOAT) != 0 || (status & S_32) != 0 { 4 } else { 2 };
+    if ebytes != 0 && ebytes as usize != elem_size {
+        return Err(malformed(format!(
+            "ebytes={ebytes} disagrees with status-derived element size {elem_size}"
+        )));
+    }
+    let trace_bytes = np.checked_mul(elem_size)
+        .ok_or_else(|| malformed("np * ebytes overflows".to_string()))?;
+    if tbytes != 0 && tbytes as usize != trace_bytes {
+        return Err(malformed(format!(
+            "tbytes={tbytes} disagrees with np*ebytes={trace_bytes}"
+        )));
+    }
+    let block_bytes = nbheaders
+        .checked_mul(28)
+        .and_then(|h| ntraces.checked_mul(trace_bytes).and_then(|t| h.checked_add(t)))
+        .ok_or_else(|| malformed("block size overflows".to_string()))?;
+    if bbytes != 0 && bbytes as usize != block_bytes {
+        return Err(malformed(format!(
+            "bbytes={bbytes} disagrees with computed block stride {block_bytes}"
+        )));
+    }
+    let required = 32usize
+        .checked_add(
+            nblocks
+                .checked_mul(block_bytes)
+                .ok_or_else(|| malformed("declared data size overflows".to_string()))?,
+        )
+        .ok_or_else(|| malformed("declared data size overflows".to_string()))?;
+    if fid_bytes.len() < required {
+        return Err(malformed(format!(
+            "fid truncated for declared shape: nblocks={nblocks} ntraces={ntraces} np={np} \
+             needs {required} bytes, have {}",
+            fid_bytes.len()
+        )));
+    }
+
+    let complex_pts = np / 2;
+    let total_traces = nblocks.checked_mul(ntraces)
+        .ok_or_else(|| malformed("trace count overflows".to_string()))?;
     let mut all_data = Vec::with_capacity(total_traces * complex_pts);
 
     for _ in 0..nblocks {
@@ -195,5 +259,51 @@ tn 2 2 0 0 0 2 1 0 1 64
         assert!((ds.meta.axis.spectrometer_freq_mhz - 400.13).abs() < 1e-6);
         assert!((ds.data[2].re - 3.0).abs() < 1e-6);
         assert!((ds.data[2].im + 2.5).abs() < 1e-6);
+    }
+
+    fn fid_bytes(nblocks: i32, ntraces: i32, np: i32, blocks_with_data: usize) -> Vec<u8> {
+        let mut fid = Vec::new();
+        let elem = 4i32; // S_FLOAT storage
+        let tbytes = np * elem;
+        let bbytes = 28 + ntraces * tbytes;
+        for v in [nblocks, ntraces, np, elem, tbytes, bbytes] {
+            fid.extend_from_slice(&v.to_be_bytes());
+        }
+        fid.extend_from_slice(&1i16.to_be_bytes());
+        fid.extend_from_slice(&S_FLOAT.to_be_bytes());
+        fid.extend_from_slice(&1i32.to_be_bytes()); // nbheaders
+        for _ in 0..blocks_with_data {
+            fid.extend_from_slice(&[0u8; 28]);
+            for _ in 0..(ntraces * np) {
+                fid.extend_from_slice(&1.0f32.to_be_bytes());
+            }
+        }
+        fid
+    }
+
+    fn tree_with(fid: Vec<u8>) -> VirtualTree {
+        let mut tree = VirtualTree::new("v.fid");
+        tree.insert("fid", fid);
+        tree
+    }
+
+    #[test]
+    fn varian_truncated_declared_blocks_is_error() {
+        // Declares 2 blocks but carries only 1 block of samples.
+        assert!(load_varian_tree(&tree_with(fid_bytes(2, 1, 8, 1))).is_err());
+        // Negative/zero declared counts must not wrap into huge allocations.
+        assert!(load_varian_tree(&tree_with(fid_bytes(-1, 1, 8, 1))).is_err());
+        assert!(load_varian_tree(&tree_with(fid_bytes(1, 1, 7, 1))).is_err());
+    }
+
+    #[test]
+    fn varian_valid_two_blocks_loads_as_2d() {
+        let ds = load_varian_tree(&tree_with(fid_bytes(2, 1, 8, 2))).unwrap();
+        match ds {
+            LoadedDataset::D2(s) => {
+                assert_eq!((s.rows, s.cols), (2, 4));
+            }
+            LoadedDataset::D1(_) => panic!("expected 2D"),
+        }
     }
 }

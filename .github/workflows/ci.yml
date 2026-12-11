@@ -27,9 +27,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev
       - name: Run workspace unit & math-invariant tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Check CLI benchmark
-        run: cargo run -p nmr-read-cli -- benchmark --preset ethanol --points 1024 --noise 0.2
+        run: cargo run --locked -p nmr-read-cli -- benchmark --preset ethanol --points 1024 --noise 0.2
 
   build-wasm:
     runs-on: ubuntu-latest
@@ -40,7 +40,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Check wasm32-unknown-unknown compilation
-        run: cargo check -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
+        run: cargo check --locked -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
       - name: Install Trunk
         uses: jetli/trunk-action@v0.5.0
       - name: Build Wasm bundle
@@ -54,15 +54,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the Rust CLI for benchmark parity
+        run: cargo build --locked --release -p nmr-read-cli
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install scientific Python stack
         run: python -m pip install --upgrade pip && pip install numpy scipy matplotlib
       - name: Run independent 24-check math & physics verification
-        run: |
-          python scripts/verify_math.py | tee verify.log
-          grep -q "ALL PASS (24/24)" verify.log
+        run: python scripts/verify_math.py --cli target/release/nmr-read
       - name: Verify deterministic SVG assets are up to date
         run: python scripts/generate_visuals.py --svgs-only && git diff --exit-code docs/assets/
       - uses: actions/setup-node@v4

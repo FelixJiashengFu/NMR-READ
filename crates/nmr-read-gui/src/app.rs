@@ -12,13 +12,156 @@ use nmr_io::export::{export_csv, export_peaks_csv};
 use nmr_io::jcamp::write_jcamp_dx;
 use nmr_io::pipe::write_nmrpipe_1d;
 use nmr_io::{LoadedDataset, VirtualTree, load_from_bytes, load_from_virtual_tree};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 enum AsyncLoadMsg {
     SingleFile { name: String, bytes: Vec<u8> },
+    DroppedFiles {
+        files: Vec<(PathBuf, Vec<u8>)>,
+        failures: Vec<String>,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
     VirtualDir(VirtualTree),
+    #[cfg(not(target_arch = "wasm32"))]
+    Loaded { name: String, ds: LoadedDataset },
+    Status(String),
     Error(String),
+}
+
+/// Workflow files saved by this app (see "Save Workflow (.nmrflow.json)").
+fn is_workflow_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".nmrflow.json")
+}
+
+struct VendorBundle {
+    label: &'static str,
+    marker: &'static str,
+    data_names: &'static [&'static str],
+    members: &'static [&'static str],
+}
+
+const SPINSOLVE_DATA: &[&str] = &[
+    "data.1d",
+    "fid.1d",
+    "spectrum.1d",
+    "spectrum_processed.1d",
+    "nmr_fid.dx",
+];
+const DROP_BUNDLES: &[VendorBundle] = &[
+    VendorBundle {
+        label: "Bruker acquisition",
+        marker: "acqus",
+        data_names: &["fid", "ser"],
+        members: &["acqus", "acqu2s", "fid", "ser"],
+    },
+    VendorBundle {
+        label: "Bruker spectrum",
+        marker: "procs",
+        data_names: &["1r"],
+        members: &["procs", "proc2s", "1r", "1i"],
+    },
+    VendorBundle {
+        label: "Varian acquisition",
+        marker: "procpar",
+        data_names: &["fid"],
+        members: &["procpar", "fid"],
+    },
+    VendorBundle {
+        label: "Spinsolve experiment",
+        marker: "acqu.par",
+        data_names: SPINSOLVE_DATA,
+        members: &[
+            "acqu.par",
+            "data.1d",
+            "fid.1d",
+            "spectrum.1d",
+            "spectrum_processed.1d",
+            "nmr_fid.dx",
+        ],
+    },
+];
+
+fn drop_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "dataset".into())
+}
+
+fn take_vendor_bundle(folder: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Option<VirtualTree> {
+    let count = |wanted: &str| {
+        files
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .count()
+    };
+    let mut matching = DROP_BUNDLES.iter().filter(|bundle| {
+        count(bundle.marker) == 1
+            && bundle.data_names.iter().any(|name| count(name) == 1)
+            && bundle.members.iter().all(|name| count(name) <= 1)
+    });
+    let bundle = matching.next()?;
+    // Browser drops usually contain only filenames. Ambiguous matches can
+    // describe distinct experiments, so keep them separate.
+    if matching.next().is_some() {
+        return None;
+    }
+    let label = folder.file_name().map_or_else(
+        || bundle.label.into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut tree = VirtualTree::new(label);
+    let (members, independent): (Vec<_>, Vec<_>) = std::mem::take(files)
+        .into_iter()
+        .partition(|(name, _)| {
+            bundle.members.iter().any(|member| name.eq_ignore_ascii_case(member))
+        });
+    *files = independent;
+    for (name, bytes) in members {
+        let canonical = name.to_ascii_lowercase();
+        if matches!(canonical.as_str(), "1r" | "1i") {
+            tree.insert(format!("pdata/1/{canonical}"), bytes);
+        } else {
+            tree.insert(canonical, bytes);
+        }
+    }
+    Some(tree)
+}
+
+fn load_data_file(name: &str, bytes: Vec<u8>) -> nmr_io::Result<LoadedDataset> {
+    let canonical = name.to_ascii_lowercase();
+    if canonical.ends_with(".1d") && SPINSOLVE_DATA.contains(&canonical.as_str()) {
+        let mut tree = VirtualTree::new(name);
+        tree.insert(canonical, bytes);
+        return nmr_io::spinsolve::load_spinsolve_tree(&tree);
+    }
+    load_from_bytes(name, &bytes)
+}
+
+/// First value (lowest node id) matching `pred`: deterministic, unlike
+/// iterating a `HashMap` directly (which picked export targets at random).
+fn first_by_node_id<'a, T>(
+    outputs: &'a std::collections::HashMap<NodeId, T>,
+    pred: impl Fn(&T) -> bool,
+) -> Option<&'a T> {
+    outputs
+        .iter()
+        .filter(|(_, v)| pred(v))
+        .min_by_key(|(id, _)| id.0)
+        .map(|(_, v)| v)
+}
+
+/// One-line summary of graph errors for the status bar, so errors stay
+/// visible even when the offending node is scrolled out of view.
+fn error_summary(errors: &std::collections::HashMap<NodeId, String>) -> Option<String> {
+    let (id, first) = errors.iter().min_by_key(|(id, _)| id.0)?;
+    Some(format!(
+        "Graph errors ({}): node #{}: {}",
+        errors.len(),
+        id.0,
+        first
+    ))
 }
 
 pub struct NmrReadApp {
@@ -64,22 +207,19 @@ impl NmrReadApp {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 AsyncLoadMsg::SingleFile { name, bytes } => {
-                    if name.to_ascii_lowercase().ends_with(".nmrflow.json") {
-                        match serde_json::from_slice::<Snarl<NmrNode>>(&bytes) {
-                            Ok(loaded_snarl) => {
-                                self.snarl = loaded_snarl;
-                                self.dirty = true;
-                                self.status_msg = format!("Loaded workflow: {name}");
-                            }
-                            Err(e) => self.status_msg = format!("Invalid workflow ({name}): {e}"),
-                        }
+                    if is_workflow_name(&name) {
+                        self.apply_workflow_bytes(&name, &bytes);
                         continue;
                     }
-                    match load_from_bytes(&name, &bytes) {
+                    match load_data_file(&name, bytes) {
                         Ok(ds) => self.attach_loaded_dataset(name, ds),
                         Err(e) => self.status_msg = format!("Load error ({name}): {e}"),
                     }
                 }
+                AsyncLoadMsg::DroppedFiles { files, failures } => {
+                    self.apply_dropped_files(files, failures);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 AsyncLoadMsg::VirtualDir(tree) => {
                     let name = tree.root_name.clone();
                     match load_from_virtual_tree(&tree) {
@@ -87,9 +227,31 @@ impl NmrReadApp {
                         Err(e) => self.status_msg = format!("Folder load error ({name}): {e}"),
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                AsyncLoadMsg::Loaded { name, ds } => {
+                    self.attach_loaded_dataset(name, ds);
+                }
+                AsyncLoadMsg::Status(s) => {
+                    self.status_msg = s;
+                }
                 AsyncLoadMsg::Error(e) => {
                     self.status_msg = format!("Error: {e}");
                 }
+            }
+        }
+    }
+
+    /// Replace the graph from `.nmrflow.json` bytes. On parse failure the
+    /// current graph is kept untouched (no data loss from a bad file).
+    fn apply_workflow_bytes(&mut self, name: &str, bytes: &[u8]) {
+        match serde_json::from_slice::<Snarl<NmrNode>>(bytes) {
+            Ok(loaded_snarl) => {
+                self.snarl = loaded_snarl;
+                self.dirty = true;
+                self.status_msg = format!("Loaded workflow: {name}");
+            }
+            Err(e) => {
+                self.status_msg = format!("Invalid workflow ({name}): {e} — current graph kept");
             }
         }
     }
@@ -115,94 +277,100 @@ impl NmrReadApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if dropped.is_empty() {
             return;
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if dropped.len() > 1 {
-                let mut tree = VirtualTree::new("dropped_dataset");
-                let mut has_bytes = false;
-                for f in &dropped {
-                    let name = f
-                        .path()
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("file")
-                        .to_string();
-                    if let Ok(bytes) = f.bytes() {
-                        tree.insert(&name, bytes);
-                        has_bytes = true;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        spawn_task(async move {
+            let mut files = Vec::new();
+            let mut failures = Vec::new();
+            for file in dropped {
+                let path = file.path().to_path_buf();
+
+                #[cfg(not(target_arch = "wasm32"))]
+                if path.is_dir() {
+                    let name = drop_name(&path);
+                    match nmr_io::load_from_path(&path) {
+                        Ok(ds) => {
+                            let _ = tx.send(AsyncLoadMsg::Loaded { name, ds });
+                        }
+                        Err(error) => failures.push(format!("{name}: {error}")),
                     }
+                    continue;
                 }
-                if has_bytes {
-                    if let Ok(ds) = load_from_virtual_tree(&tree) {
-                        self.attach_loaded_dataset("dropped_dataset".into(), ds);
-                        return;
-                    }
+
+                #[cfg(not(target_arch = "wasm32"))]
+                let bytes = file.bytes();
+                #[cfg(target_arch = "wasm32")]
+                let bytes = file.bytes_async().await;
+
+                match bytes {
+                    Ok(bytes) => files.push((path, bytes)),
+                    Err(error) => failures.push(format!("{}: {error}", drop_name(&path))),
                 }
             }
+            let _ = tx.send(AsyncLoadMsg::DroppedFiles { files, failures });
+            ctx.request_repaint();
+        });
+    }
 
-            for f in dropped {
-                let path = f.path();
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("dataset")
-                    .to_string();
-                if path.exists() {
-                    match nmr_io::load_from_path(path) {
-                        Ok(ds) => self.attach_loaded_dataset(name, ds),
-                        Err(e) => self.status_msg = format!("Failed to load {name}: {e}"),
-                    }
-                } else if let Ok(bytes) = f.bytes() {
-                    match load_from_bytes(&name, &bytes) {
-                        Ok(ds) => self.attach_loaded_dataset(name, ds),
-                        Err(e) => self.status_msg = format!("Failed to load {name}: {e}"),
-                    }
-                }
+    fn apply_dropped_files(
+        &mut self,
+        files: Vec<(PathBuf, Vec<u8>)>,
+        mut failures: Vec<String>,
+    ) {
+        let mut workflows = Vec::new();
+        let mut directories: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (path, bytes) in files {
+            let name = drop_name(&path);
+            if is_workflow_name(&name) {
+                workflows.push((name, bytes));
+            } else {
+                let folder = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+                directories.entry(folder).or_default().push((name, bytes));
             }
         }
 
-        #[cfg(target_arch = "wasm32")]
-        {
-            let tx = self.tx.clone();
-            let ctx = ctx.clone();
-            spawn_task(async move {
-                if dropped.len() > 1 {
-                    let mut tree = VirtualTree::new("dropped_dataset");
-                    for f in &dropped {
-                        let name = f
-                            .path()
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("file")
-                            .to_string();
-                        if let Ok(bytes) = f.bytes_async().await {
-                            tree.insert(&name, bytes);
-                        }
-                    }
-                    let _ = tx.send(AsyncLoadMsg::VirtualDir(tree));
-                } else if let Some(f) = dropped.into_iter().next() {
-                    let name = f
-                        .path()
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("dataset")
-                        .to_string();
-                    match f.bytes_async().await {
-                        Ok(bytes) => {
-                            let _ = tx.send(AsyncLoadMsg::SingleFile { name, bytes });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(AsyncLoadMsg::Error(e));
-                        }
-                    }
+        let mut datasets = Vec::new();
+        for (folder, mut files) in directories {
+            if let Some(tree) = take_vendor_bundle(&folder, &mut files) {
+                let name = tree.root_name.clone();
+                match load_from_virtual_tree(&tree) {
+                    Ok(ds) => datasets.push((name, ds)),
+                    Err(error) => failures.push(format!("{name}: {error}")),
                 }
-                ctx.request_repaint();
-            });
+            }
+            for (name, bytes) in files {
+                match load_data_file(&name, bytes) {
+                    Ok(ds) => datasets.push((name, ds)),
+                    Err(error) => failures.push(format!("{name}: {error}")),
+                }
+            }
+        }
+        let loaded = datasets.len();
+        let mut names = BTreeSet::new();
+        for (base, ds) in datasets {
+            let mut name = base.clone();
+            let mut suffix = 1;
+            while !names.insert(name.clone()) {
+                suffix += 1;
+                name = format!("{base} ({suffix})");
+            }
+            self.attach_loaded_dataset(name, ds);
+        }
+        if loaded > 1 {
+            self.status_msg = format!("Loaded {loaded} datasets");
+        }
+
+        // A saved graph can reference datasets from the same drop.
+        for (name, bytes) in workflows {
+            self.apply_workflow_bytes(&name, &bytes);
+        }
+        if !failures.is_empty() {
+            self.status_msg.push_str(&format!(" (drop errors: {})", failures.join("; ")));
         }
     }
 
@@ -211,10 +379,13 @@ impl NmrReadApp {
         let ctx = ctx.clone();
         spawn_task(async move {
             let file = rfd::AsyncFileDialog::new()
-                .set_title("Open NMR File or ZIP Archive")
+                .set_title("Open NMR File, ZIP Archive, or NMR Workflow")
                 .add_filter(
-                    "NMR Formats",
-                    &["jdx", "dx", "jdf", "ft1", "ft2", "fid", "ucsf", "nmrML", "csv", "zip"],
+                    "NMR data and workflows",
+                    &[
+                        "jdx", "dx", "jdf", "ft1", "ft2", "fid", "ucsf", "nmrML", "csv", "tsv",
+                        "txt", "1d", "zip", "json",
+                    ],
                 )
                 .pick_file()
                 .await;
@@ -241,16 +412,26 @@ impl NmrReadApp {
                     .and_then(|s| s.to_str())
                     .unwrap_or("experiment")
                     .to_string();
-                let mut tree = VirtualTree::new(name.clone());
-                if let Ok(ds) = nmr_io::load_from_path(&path) {
-                    // Quick wrapper via single virtual dataset isn't needed if we reuse load_from_path,
-                    // here send tree or re-read:
-                    drop(ds);
-                }
-                if let Err(e) = collect_folder(&path, &path, &mut tree, 3) {
-                    let _ = tx.send(AsyncLoadMsg::Error(e.to_string()));
-                } else {
-                    let _ = tx.send(AsyncLoadMsg::VirtualDir(tree));
+                // Prefer the direct path load: previously its result was
+                // dropped and the folder re-read as a byte tree, so a
+                // successful load was lost if tree collection then failed.
+                match nmr_io::load_from_path(&path) {
+                    Ok(ds) => {
+                        let _ = tx.send(AsyncLoadMsg::Loaded { name, ds });
+                    }
+                    Err(e) => {
+                        let mut tree = VirtualTree::new(name.clone());
+                        match collect_folder(&path, &path, &mut tree, 3) {
+                            Ok(()) => {
+                                let _ = tx.send(AsyncLoadMsg::VirtualDir(tree));
+                            }
+                            Err(ce) => {
+                                let _ = tx.send(AsyncLoadMsg::Error(format!(
+                                    "{name}: {e}; reading folder as files also failed: {ce}"
+                                )));
+                            }
+                        }
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -258,21 +439,23 @@ impl NmrReadApp {
     }
 
     fn first_visible_1d(&self) -> Option<&Signal1D> {
-        self.eval.outputs.values().find_map(|v| match v {
-            NodeOutput::Plot1D {
-                signal,
-                visible: true,
-                ..
-            } => Some(signal),
+        // Lowest node id wins, so exports are deterministic when several
+        // plots are visible (HashMap iteration order is not).
+        first_by_node_id(&self.eval.outputs, |v| {
+            matches!(v, NodeOutput::Plot1D { visible: true, .. })
+        })
+        .and_then(|v| match v {
+            NodeOutput::Plot1D { signal, .. } => Some(signal),
             _ => None,
         })
     }
 
     fn first_peaks(&self) -> Option<&nmr_core::PeakList> {
-        self.eval.outputs.values().find_map(|v| match v {
-            NodeOutput::Peaks(p) => Some(p),
-            _ => None,
-        })
+        first_by_node_id(&self.eval.outputs, |v| matches!(v, NodeOutput::Peaks(_)))
+            .and_then(|v| match v {
+                NodeOutput::Peaks(p) => Some(p),
+                _ => None,
+            })
     }
 
     fn add_node_centered(&mut self, node: NmrNode) {
@@ -330,36 +513,88 @@ fn spawn_task<F: std::future::Future<Output = ()> + 'static>(fut: F) {
     wasm_bindgen_futures::spawn_local(fut);
 }
 
-fn trigger_save_bytes(filename: String, bytes: Vec<u8>) {
+fn trigger_save_bytes(
+    filename: String,
+    bytes: Vec<u8>,
+    tx: Sender<AsyncLoadMsg>,
+    ctx: egui::Context,
+) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().set_file_name(&filename).save_file() {
-                let _ = std::fs::write(path, bytes);
+            // Surface write failures: previously `let _ = fs::write(...)`
+            // silently lost the user's export.
+            match rfd::FileDialog::new().set_file_name(&filename).save_file() {
+                Some(path) => match std::fs::write(&path, bytes) {
+                    Ok(()) => {
+                        let _ = tx.send(AsyncLoadMsg::Status(format!(
+                            "Saved {}",
+                            path.display()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AsyncLoadMsg::Error(format!(
+                            "Save failed ({}): {e}",
+                            path.display()
+                        )));
+                    }
+                },
+                None => {
+                    let _ = tx.send(AsyncLoadMsg::Status(format!(
+                        "Save cancelled ({filename})"
+                    )));
+                }
             }
+            ctx.request_repaint();
         });
     }
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
-        let Some(window) = web_sys::window() else { return };
-        let Some(doc) = window.document() else { return };
+        let fail = |msg: String| {
+            let _ = tx.send(AsyncLoadMsg::Error(msg));
+            ctx.request_repaint();
+        };
+        let Some(window) = web_sys::window() else {
+            fail(format!("Save failed ({filename}): no window"));
+            return;
+        };
+        let Some(doc) = window.document() else {
+            fail(format!("Save failed ({filename}): no document"));
+            return;
+        };
         let arr = js_sys::Uint8Array::from(bytes.as_slice());
         let parts = js_sys::Array::new();
         parts.push(&arr.buffer());
         let opts = web_sys::BlobPropertyBag::new();
         opts.set_type("application/octet-stream");
-        if let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) {
-            if let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) {
-                if let Ok(el) = doc.create_element("a") {
-                    if let Ok(a) = el.dyn_into::<web_sys::HtmlAnchorElement>() {
+        match web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) {
+            Ok(blob) => match web_sys::Url::create_object_url_with_blob(&blob) {
+                Ok(url) => {
+                    let clicked = (|| -> Option<()> {
+                        let el = doc.create_element("a").ok()?;
+                        let a = el.dyn_into::<web_sys::HtmlAnchorElement>().ok()?;
                         a.set_href(&url);
                         a.set_download(&filename);
                         a.click();
+                        Some(())
+                    })()
+                    .is_some();
+                    let _ = web_sys::Url::revoke_object_url(&url);
+                    if clicked {
+                        let _ = tx.send(AsyncLoadMsg::Status(format!(
+                            "Saved {filename} (download started)"
+                        )));
+                    } else {
+                        let _ = tx.send(AsyncLoadMsg::Error(format!(
+                            "Save failed ({filename}): could not trigger download"
+                        )));
                     }
+                    ctx.request_repaint();
                 }
-                let _ = web_sys::Url::revoke_object_url(&url);
-            }
+                Err(_) => fail(format!("Save failed ({filename}): could not create object URL")),
+            },
+            Err(_) => fail(format!("Save failed ({filename}): could not create blob")),
         }
     }
 }
@@ -377,7 +612,7 @@ impl eframe::App for NmrReadApp {
                 ui.separator();
 
                 ui.menu_button("File", |ui| {
-                    if ui.button("Open File / ZIP...").clicked() {
+                    if ui.button("Open File / ZIP / Workflow...").clicked() {
                         self.spawn_open_file_dialog(&ctx);
                         ui.close();
                     }
@@ -388,32 +623,82 @@ impl eframe::App for NmrReadApp {
                     }
                     ui.separator();
                     if ui.button("Save Workflow (.nmrflow.json)...").clicked() {
-                        if let Ok(json) = serde_json::to_string_pretty(&self.snarl) {
-                            trigger_save_bytes("workflow.nmrflow.json".into(), json.into_bytes());
+                        match serde_json::to_string_pretty(&self.snarl) {
+                            Ok(json) => trigger_save_bytes(
+                                "workflow.nmrflow.json".into(),
+                                json.into_bytes(),
+                                self.tx.clone(),
+                                ctx.clone(),
+                            ),
+                            Err(e) => {
+                                self.status_msg = format!("Save workflow failed: {e}")
+                            }
                         }
                         ui.close();
                     }
+                    // Exports now say why nothing happened instead of
+                    // silently closing the menu when there is nothing to save.
                     if ui.button("Export Active Spectrum -> CSV").clicked() {
-                        if let Some(sig) = self.first_visible_1d() {
-                            trigger_save_bytes("spectrum.csv".into(), export_csv(sig).into_bytes());
+                        match self.first_visible_1d() {
+                            Some(sig) => trigger_save_bytes(
+                                "spectrum.csv".into(),
+                                export_csv(sig).into_bytes(),
+                                self.tx.clone(),
+                                ctx.clone(),
+                            ),
+                            None => {
+                                self.status_msg = "Nothing to export: no visible 1D spectrum \
+                                    (connect a signal to a visible 1D Spectrum Plot node)"
+                                    .into()
+                            }
                         }
                         ui.close();
                     }
                     if ui.button("Export Active Spectrum -> JCAMP-DX (.jdx)").clicked() {
-                        if let Some(sig) = self.first_visible_1d() {
-                            trigger_save_bytes("spectrum.jdx".into(), write_jcamp_dx(sig).into_bytes());
+                        match self.first_visible_1d() {
+                            Some(sig) => trigger_save_bytes(
+                                "spectrum.jdx".into(),
+                                write_jcamp_dx(sig).into_bytes(),
+                                self.tx.clone(),
+                                ctx.clone(),
+                            ),
+                            None => {
+                                self.status_msg = "Nothing to export: no visible 1D spectrum \
+                                    (connect a signal to a visible 1D Spectrum Plot node)"
+                                    .into()
+                            }
                         }
                         ui.close();
                     }
                     if ui.button("Export Active Spectrum -> NMRPipe (.ft1)").clicked() {
-                        if let Some(sig) = self.first_visible_1d() {
-                            trigger_save_bytes("spectrum.ft1".into(), write_nmrpipe_1d(sig));
+                        match self.first_visible_1d() {
+                            Some(sig) => trigger_save_bytes(
+                                "spectrum.ft1".into(),
+                                write_nmrpipe_1d(sig),
+                                self.tx.clone(),
+                                ctx.clone(),
+                            ),
+                            None => {
+                                self.status_msg = "Nothing to export: no visible 1D spectrum \
+                                    (connect a signal to a visible 1D Spectrum Plot node)"
+                                    .into()
+                            }
                         }
                         ui.close();
                     }
                     if ui.button("Export Peaks -> CSV").clicked() {
-                        if let Some(p) = self.first_peaks() {
-                            trigger_save_bytes("peaks.csv".into(), export_peaks_csv(p).into_bytes());
+                        match self.first_peaks() {
+                            Some(p) => trigger_save_bytes(
+                                "peaks.csv".into(),
+                                export_peaks_csv(p).into_bytes(),
+                                self.tx.clone(),
+                                ctx.clone(),
+                            ),
+                            None => {
+                                self.status_msg =
+                                    "Nothing to export: no peak picking output in the graph"
+                                        .into()
+                            }
                         }
                         ui.close();
                     }
@@ -595,6 +880,7 @@ impl eframe::App for NmrReadApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let mut viewer = NmrSnarlViewer {
                 dirty: &mut self.dirty,
+                status_msg: &mut self.status_msg,
                 eval: &self.eval,
                 dataset_keys_1d: self.datasets_1d.keys().cloned().collect(),
                 dataset_keys_2d: self.datasets_2d.keys().cloned().collect(),
@@ -608,13 +894,21 @@ impl eframe::App for NmrReadApp {
 
         if self.dirty {
             self.eval = evaluate_graph(&self.snarl, &self.datasets_1d, &self.datasets_2d);
+            self.plot_state.textures_2d.clear();
             self.dirty = false;
+            ctx.request_repaint();
+            // Keep errors visible in the status bar (e.g. after loading a
+            // workflow whose graph has a cycle), not only on node bodies.
+            if let Some(summary) = error_summary(&self.eval.errors) {
+                self.status_msg = summary;
+            }
         }
     }
 }
 
 struct NmrSnarlViewer<'a> {
     dirty: &'a mut bool,
+    status_msg: &'a mut String,
     eval: &'a EvalResults,
     dataset_keys_1d: Vec<String>,
     dataset_keys_2d: Vec<String>,
@@ -900,7 +1194,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                 changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
             }
             NmrNode::CompareMetrics { label } => {
-                ui.text_edit_singleline(label);
+                changed |= ui.text_edit_singleline(label).changed();
                 if let Some(NodeOutput::Metrics(m)) = self.eval.outputs.get(&node_id) {
                     ui.colored_label(
                         Color32::from_rgb(0x81, 0xc7, 0x84),
@@ -919,7 +1213,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                 show_magnitude,
                 show_baseline,
             } => {
-                ui.text_edit_singleline(label);
+                changed |= ui.text_edit_singleline(label).changed();
                 ui.horizontal(|ui| {
                     ui.checkbox(visible, "Vis");
                     ui.checkbox(show_real, "Re");
@@ -934,10 +1228,12 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                 use_magnitude,
                 floor_pct,
             } => {
-                ui.text_edit_singleline(label);
+                changed |= ui.text_edit_singleline(label).changed();
                 ui.checkbox(visible, "Visible");
                 ui.checkbox(use_magnitude, "Magnitude");
-                ui.add(egui::Slider::new(floor_pct, 0.0..=50.0).text("Floor %"));
+                changed |= ui
+                    .add(egui::Slider::new(floor_pct, 0.0..=50.0).text("Floor %"))
+                    .changed();
             }
         }
 
@@ -972,9 +1268,28 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     }
 
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NmrNode>) {
-        let out_kind = snarl[from.id.node].output_pins()[from.id.output].1;
-        let in_kind = snarl[to.id.node].input_pins()[to.id.input].1;
+        let (out_label, out_kind) = snarl[from.id.node].output_pins()[from.id.output];
+        let (in_label, in_kind) = snarl[to.id.node].input_pins()[to.id.input];
+        if from.id.node == to.id.node {
+            *self.status_msg =
+                "Cannot connect a node to itself: that would create a cycle".into();
+            return;
+        }
         if out_kind != in_kind {
+            // Previously rejected silently; the drag appeared to do nothing.
+            *self.status_msg = format!(
+                "Cannot connect '{out_label}' into '{in_label}': pin kinds differ ({} output into {} input)",
+                match out_kind {
+                    crate::nodes::PinKind::Signal1D => "1D signal",
+                    crate::nodes::PinKind::Signal2D => "2D signal",
+                    crate::nodes::PinKind::PeakList => "peak list",
+                },
+                match in_kind {
+                    crate::nodes::PinKind::Signal1D => "1D signal",
+                    crate::nodes::PinKind::Signal2D => "2D signal",
+                    crate::nodes::PinKind::PeakList => "peak list",
+                }
+            );
             return;
         }
         for &remote in &to.remotes {
@@ -997,5 +1312,193 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     fn drop_outputs(&mut self, pin: &OutPin, snarl: &mut Snarl<NmrNode>) {
         snarl.drop_outputs(pin.id);
         *self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nodes::WorkflowPreset;
+    use std::collections::HashMap;
+
+    #[test]
+    fn workflow_name_detection_is_case_insensitive() {
+        assert!(is_workflow_name("exp.nmrflow.json"));
+        assert!(is_workflow_name("EXP.NMRFLOW.JSON"));
+        assert!(!is_workflow_name("exp.json"));
+        assert!(!is_workflow_name("exp.nmrflow.json.bak"));
+        assert!(!is_workflow_name("fid"));
+    }
+
+    #[test]
+    fn independent_files_from_one_drop_all_load() {
+        let mut app = NmrReadApp::default();
+        let csv = b"ppm,real\n3,0\n2,1\n1,2\n0,0\n";
+        let files = ["one.csv", "two.csv"]
+            .into_iter()
+            .map(|name| (PathBuf::from(name), csv.to_vec()))
+            .collect();
+        app.apply_dropped_files(files, Vec::new());
+        assert!(app.datasets_1d.contains_key("one.csv"));
+        assert!(app.datasets_1d.contains_key("two.csv"));
+        assert_eq!(app.status_msg, "Loaded 2 datasets");
+    }
+
+    #[test]
+    fn same_basename_drops_get_distinct_dataset_keys() {
+        let mut app = NmrReadApp::default();
+        let files = vec![
+            (PathBuf::from("a/sample.csv"), b"ppm,real\n2,1\n1,2\n".to_vec()),
+            (PathBuf::from("b/sample.csv"), b"ppm,real\n2,3\n1,4\n".to_vec()),
+        ];
+        app.apply_dropped_files(files, Vec::new());
+        assert_eq!(app.datasets_1d["sample.csv"].data[0].re, 1.0);
+        assert_eq!(app.datasets_1d["sample.csv (2)"].data[0].re, 3.0);
+    }
+
+    #[test]
+    fn vendor_bundle_consumes_only_its_companions() {
+        let mut files = ["procs", "1r", "1i", "independent.csv"]
+            .into_iter()
+            .map(|name| (name.to_string(), Vec::new()))
+            .collect();
+        let tree = take_vendor_bundle(Path::new("experiment"), &mut files).unwrap();
+        assert!(tree.contains("procs"));
+        assert!(tree.contains("pdata/1/1r"));
+        assert!(tree.contains("pdata/1/1i"));
+        assert_eq!(files, vec![("independent.csv".to_string(), Vec::new())]);
+    }
+
+    #[test]
+    fn invalid_workflow_keeps_current_graph_and_reports_error() {
+        let mut app = NmrReadApp::default();
+        let before = app.snarl.node_ids().count();
+        app.apply_workflow_bytes("broken.nmrflow.json", b"{not json");
+        assert_eq!(app.snarl.node_ids().count(), before, "graph must survive a bad file");
+        assert!(
+            app.status_msg.contains("Invalid workflow (broken.nmrflow.json)"),
+            "status: {}",
+            app.status_msg
+        );
+        assert!(app.status_msg.contains("current graph kept"), "status: {}", app.status_msg);
+    }
+
+    #[test]
+    fn saved_workflow_reopens_and_round_trips() {
+        let app = NmrReadApp::default();
+        let json = serde_json::to_string_pretty(&app.snarl).expect("serialize preset");
+        let mut app2 = NmrReadApp::default();
+        // Start from a different preset so replacement is observable.
+        app2.snarl = build_preset_snarl(WorkflowPreset::Cosy2D);
+        let before = app2.snarl.node_ids().count();
+        app2.apply_workflow_bytes("workflow.nmrflow.json", json.as_bytes());
+        assert_ne!(app2.snarl.node_ids().count(), before);
+        assert_eq!(app2.status_msg, "Loaded workflow: workflow.nmrflow.json");
+        assert!(app2.dirty);
+        // Reopened preset must still evaluate cleanly (persistence intact).
+        let res = evaluate_graph(&app2.snarl, &app2.datasets_1d, &app2.datasets_2d);
+        assert!(res.errors.is_empty(), "reopened workflow errors: {:?}", res.errors);
+    }
+
+    #[test]
+    fn errors_survive_invalid_graph_via_status_summary() {
+        // A workflow file whose graph contains a cycle: build it, save it,
+        // reopen it in a fresh app, and check the error is still surfaced.
+        let mut snarl = Snarl::new();
+        let a = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::DcOffset { tail_fraction: 0.1 },
+        );
+        let extra = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::DcOffset { tail_fraction: 0.1 },
+        );
+        snarl.connect(
+            egui_snarl::OutPinId { node: a, output: 0 },
+            egui_snarl::InPinId { node: extra, input: 0 },
+        );
+        snarl.connect(
+            egui_snarl::OutPinId { node: extra, output: 0 },
+            egui_snarl::InPinId { node: a, input: 0 },
+        );
+        let json = serde_json::to_string_pretty(&snarl).expect("serialize cyclic graph");
+
+        let mut app = NmrReadApp::default();
+        app.apply_workflow_bytes("cyclic.nmrflow.json", json.as_bytes());
+        assert!(app.dirty, "reopened workflow must trigger evaluation");
+        app.eval = evaluate_graph(&app.snarl, &app.datasets_1d, &app.datasets_2d);
+        let summary = error_summary(&app.eval.errors).expect("cycle must produce an error summary");
+        assert!(summary.contains("Cycle or blocked by cyclic input"), "summary: {summary}");
+        assert!(summary.contains(&format!("node #{}", extra.0)) || summary.contains(&format!("node #{}", a.0)), "summary names first cyclic node: {summary}");
+    }
+
+    #[test]
+    fn first_by_node_id_is_deterministic() {
+        // Real ids from insert_node (increasing), inserted out of order.
+        let mut snarl = Snarl::new();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            ids.push(
+                snarl.insert_node(
+                    egui::pos2(0.0, 0.0),
+                    NmrNode::DcOffset { tail_fraction: 0.1 },
+                ),
+            );
+        }
+        let mut m: HashMap<NodeId, i32> = HashMap::new();
+        m.insert(ids[2], 70);
+        m.insert(ids[0], 20);
+        m.insert(ids[1], 50);
+        assert_eq!(first_by_node_id(&m, |v| *v >= 50), Some(&50)); // ids[1] beats ids[2]
+        assert_eq!(first_by_node_id(&m, |_| true), Some(&20));
+        assert_eq!(first_by_node_id(&m, |v| *v > 1000), None);
+    }
+
+    #[test]
+    fn error_summary_picks_lowest_node_and_counts() {
+        let mut snarl = Snarl::new();
+        let lo = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::DcOffset { tail_fraction: 0.1 },
+        );
+        let hi = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::DcOffset { tail_fraction: 0.1 },
+        );
+        let mut m: HashMap<NodeId, String> = HashMap::new();
+        assert!(error_summary(&m).is_none());
+        m.insert(hi, "second".into());
+        m.insert(lo, "first".into());
+        let s = error_summary(&m).unwrap();
+        assert_eq!(s, format!("Graph errors (2): node #{}: first", lo.0));
+    }
+
+    #[test]
+    fn single_file_message_dispatches_workflow_and_dataset() {
+        // Exercises the poll path used by the file dialog and web drop:
+        // a .nmrflow.json SingleFile must replace the graph, not be parsed
+        // as NMR data.
+        let mut app = NmrReadApp::default();
+        let other = build_preset_snarl(WorkflowPreset::Cosy2D);
+        let json = serde_json::to_string_pretty(&other).unwrap();
+        app.tx
+            .send(AsyncLoadMsg::SingleFile {
+                name: "w.nmrflow.json".into(),
+                bytes: json.into_bytes(),
+            })
+            .unwrap();
+        app.poll_async_loads();
+        assert_eq!(app.status_msg, "Loaded workflow: w.nmrflow.json");
+        assert_eq!(app.snarl.node_ids().count(), 3);
+
+        app.tx
+            .send(AsyncLoadMsg::SingleFile {
+                name: "bad.nmrflow.json".into(),
+                bytes: b"nope".to_vec(),
+            })
+            .unwrap();
+        app.poll_async_loads();
+        assert!(app.status_msg.contains("Invalid workflow"), "{}", app.status_msg);
+        assert_eq!(app.snarl.node_ids().count(), 3, "bad workflow must not clear the graph");
     }
 }

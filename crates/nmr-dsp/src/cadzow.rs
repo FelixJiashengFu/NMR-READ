@@ -1,4 +1,4 @@
-use nmr_core::Signal1D;
+use nmr_core::{Domain, Signal1D};
 use num_complex::Complex64;
 use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
@@ -127,7 +127,7 @@ fn top_k_svd_lanczos(
     // Deterministic starting unit vector in C^cols (avoids any RNG dependency on Wasm)
     let mut v0 = vec![Complex64::new(0.0, 0.0); op.cols];
     for (i, slot) in v0.iter_mut().enumerate() {
-        let angle = (i as f64) * 1.61803398875;
+        let angle = (i as f64) * std::f64::consts::GOLDEN_RATIO;
         *slot = Complex64::from_polar(1.0 / ((i + 1) as f64).sqrt(), angle);
     }
     let n0 = norm(&v0);
@@ -285,10 +285,13 @@ fn reconstruct_antidiagonal_fft(
         .collect()
 }
 
-/// Apply Cadzow Hankel low-rank iterative denoising to a 1D time-domain FID (or frequency signal).
+/// Apply Cadzow Hankel low-rank iterative denoising to a 1D time-domain FID.
+/// The Hankel low-rank model (a sum of damped exponentials) only holds in
+/// the time domain, so frequency-domain input is returned unchanged rather
+/// than silently distorted.
 pub fn cadzow_denoise(sig: &Signal1D, cfg: &CadzowConfig) -> Signal1D {
     let n = sig.len();
-    if n < 12 {
+    if n < 12 || sig.domain != Domain::Time {
         return sig.clone();
     }
     let rows = ((n as f64) * cfg.pencil_fraction.clamp(0.15, 0.5))
@@ -375,5 +378,17 @@ mod tests {
             .map(|(a, b)| (*a - *b).norm())
             .fold(0.0_f64, f64::max);
         assert!(max_err < 1e-6, "max_err={max_err}");
+    }
+
+    #[test]
+    fn frequency_domain_input_is_returned_unchanged() {
+        let n = 128;
+        let spec: Vec<Complex64> = (0..n)
+            .map(|i| Complex64::new((i as f64 * 0.2).cos(), (i as f64 * 0.3).sin()))
+            .collect();
+        let sig = Signal1D::new(spec, Domain::Frequency, AcquisitionParams::default());
+        let out = cadzow_denoise(&sig, &CadzowConfig::default());
+        assert_eq!(out.data, sig.data);
+        assert_eq!(out.domain, Domain::Frequency);
     }
 }

@@ -43,6 +43,11 @@ pub fn apply_apodization(sig: &Signal1D, cfg: &ApodizationConfig) -> (Signal1D, 
     if n == 0 {
         return (sig.clone(), Vec::new());
     }
+    if sig.domain != Domain::Time {
+        // Time windows applied to a spectrum are meaningless; return the
+        // signal with a unit envelope rather than silently distorting it.
+        return (sig.clone(), vec![1.0; n]);
+    }
     let dt = sig.meta.axis.dwell_time_s();
     let aq = ((n - 1) as f64 * dt).max(1e-9);
     let mut envelope = Vec::with_capacity(n);
@@ -82,15 +87,26 @@ pub fn savitzky_golay_smooth(sig: &Signal1D, half_window: usize, poly_order: usi
     }
     let hw = half_window.min((n - 1) / 2);
     let order = poly_order.min(hw * 2).min(5);
-    let coeffs = compute_sg_coeffs(hw, order);
+    let win = 2 * hw + 1;
+
+    // Edge handling: shift the window to stay inside the data and evaluate
+    // the fitted polynomial at the (off-centre) sample position, instead of
+    // clamping indices to the edge value (which corrupts the first/last
+    // `hw` outputs and breaks polynomial preservation there). Coefficients
+    // depend only on the evaluation offset, so cache the 2*hw+1 variants.
+    let mut cache: Vec<Option<Vec<f64>>> = vec![None; win];
 
     let mut out = sig.clone();
     for i in 0..n {
+        let start = i.saturating_sub(hw).min(n - win);
+        let eval_offset = i - start;
+        if cache[eval_offset].is_none() {
+            cache[eval_offset] = Some(compute_sg_coeffs_at(hw, order, eval_offset));
+        }
+        let coeffs = cache[eval_offset].as_ref().unwrap();
         let mut acc = num_complex::Complex64::new(0.0, 0.0);
         for (k, &c) in coeffs.iter().enumerate() {
-            let offset = k as isize - hw as isize;
-            let idx = (i as isize + offset).clamp(0, (n - 1) as isize) as usize;
-            acc += sig.data[idx] * c;
+            acc += sig.data[start + k] * c;
         }
         out.data[i] = acc;
     }
@@ -100,8 +116,11 @@ pub fn savitzky_golay_smooth(sig: &Signal1D, half_window: usize, poly_order: usi
     out
 }
 
-/// Compute 0th-derivative Savitzky-Golay FIR weights using normal equations via `faer`.
-fn compute_sg_coeffs(hw: usize, order: usize) -> Vec<f64> {
+/// SG weights for evaluating the fitted polynomial at window position
+/// `eval_offset` (0..=2*hw) instead of the centre. With basis `x_j = j - hw`
+/// and evaluation point `x_e = eval_offset - hw`, the weights are
+/// `A (A^T A)^{-1} v` with `v_k = x_e^k` (for `eval_offset == hw`, `v = e_0`).
+fn compute_sg_coeffs_at(hw: usize, order: usize, eval_offset: usize) -> Vec<f64> {
     let m = 2 * hw + 1;
     let cols = order + 1;
     let mut a = faer::Mat::<f64>::zeros(m, cols);
@@ -113,12 +132,16 @@ fn compute_sg_coeffs(hw: usize, order: usize) -> Vec<f64> {
             p *= x;
         }
     }
-    // Solve A^T A c = e_0 (first column of (A^T A)^{-1} A^T)
+    let x_e = eval_offset as isize - hw as isize;
     let ata = a.transpose() * &a;
     let qr = ata.qr();
-    let mut e0 = faer::Mat::<f64>::zeros(cols, 1);
-    e0[(0, 0)] = 1.0;
-    let sol = qr.solve(&e0);
+    let mut v = faer::Mat::<f64>::zeros(cols, 1);
+    let mut p = 1.0;
+    for c in 0..cols {
+        v[(c, 0)] = p;
+        p *= x_e as f64;
+    }
+    let sol = qr.solve(&v);
     // c_j = sum_k sol[k] * A[j, k]
     (0..m)
         .map(|r| (0..cols).map(|k| a[(r, k)] * sol[(k, 0)]).sum())
@@ -141,8 +164,10 @@ mod tests {
             .collect();
         let sig = Signal1D::new(data, Domain::Frequency, AcquisitionParams::default());
         let sm = savitzky_golay_smooth(&sig, 3, 2);
-        for i in 4..28 {
-            assert!((sm.data[i].re - sig.data[i].re).abs() < 1e-8);
+        // Everywhere, including the half-window at both edges: the shifted
+        // window re-evaluates the exact least-squares polynomial there.
+        for i in 0..32 {
+            assert!((sm.data[i].re - sig.data[i].re).abs() < 1e-8, "i={i}");
         }
     }
 }

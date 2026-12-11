@@ -2,7 +2,7 @@ use crate::binread::{BinReader, Endian};
 use crate::error::{NmrIoError, Result};
 use crate::jcamp;
 use crate::virtual_fs::{LoadedDataset, VirtualTree};
-use nmr_core::{AcquisitionParams, AxisMeta, Domain, NmrFormat, Signal1D};
+use nmr_core::{AcquisitionParams, Domain, NmrFormat, Signal1D};
 use num_complex::Complex64;
 use std::collections::BTreeMap;
 
@@ -61,20 +61,31 @@ pub fn load_spinsolve_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
 
     // 32-byte little-endian header: 8 * u32 (owner, format, version, dataType, xDim, yDim, zDim, qDim)
     let mut r = BinReader::new(bin_bytes, Endian::Little, "Spinsolve .1d");
-    r.skip(32)?;
-    let n_f32 = (bin_bytes.len() - 32) / 4;
-    let mut floats = Vec::with_capacity(n_f32);
-    for _ in 0..n_f32 {
-        floats.push(r.read_f32()? as f64);
+    r.skip(16)?;
+    let n_pts = r.read_u32()? as usize;
+    let y = r.read_u32()?;
+    let z = r.read_u32()?;
+    let q = r.read_u32()?;
+    let payload_bytes = bin_bytes.len() - r.pos();
+    if n_pts == 0
+        || [y, z, q].into_iter().any(|n| n > 1)
+        || n_pts.checked_mul(12) != Some(payload_bytes)
+    {
+        return Err(NmrIoError::Malformed {
+            format: "Spinsolve .1d",
+            detail: format!(
+                "Expected {n_pts} x-axis values and {n_pts} complex samples in {bin_name}, got {payload_bytes} bytes (Y/Z/Q: {y}/{z}/{q})"
+            ),
+        });
     }
-
-    // First 1/3 is x-axis (time in s or chemical shift in ppm), remaining 2/3 is interleaved [re, im]
-    let split = floats.len() / 3;
-    let payload = &floats[split..];
-    let n_pts = payload.len() / 2;
-    let data: Vec<Complex64> = (0..n_pts)
-        .map(|i| Complex64::new(payload[2 * i], payload[2 * i + 1]))
-        .collect();
+    let mut x = Vec::with_capacity(n_pts);
+    for _ in 0..n_pts {
+        x.push(r.read_f32()? as f64);
+    }
+    let mut data = Vec::with_capacity(n_pts);
+    for _ in 0..n_pts {
+        data.push(Complex64::new(r.read_f32()? as f64, r.read_f32()? as f64));
+    }
 
     let mut meta = AcquisitionParams {
         title: tree.root_name.clone(),
@@ -82,6 +93,40 @@ pub fn load_spinsolve_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         ..Default::default()
     };
     apply_spinsolve_acqu(&mut meta, &acqu);
+
+    if domain == Domain::Frequency {
+        let first = x[0];
+        let last = x[n_pts - 1];
+        if !first.is_finite() || !last.is_finite() {
+            return Err(NmrIoError::Malformed {
+                format: "Spinsolve .1d",
+                detail: "Non-finite ppm coordinate".into(),
+            });
+        }
+        if n_pts > 1 {
+            let step = (last - first) / (n_pts - 1) as f64;
+            // Axis values are float32. Allow roundoff across the stored ppm range.
+            let tolerance = 8.0 * f32::EPSILON as f64 * first.abs().max(last.abs()).max(1.0);
+            if !step.is_finite()
+                || step == 0.0
+                || x.iter().enumerate().any(|(i, v)| {
+                    !v.is_finite() || (v - (first + i as f64 * step)).abs() > tolerance
+                })
+            {
+                return Err(NmrIoError::Malformed {
+                    format: "Spinsolve .1d",
+                    detail: "Spectrum requires a finite, uniformly spaced ppm axis".into(),
+                });
+            }
+            if step > 0.0 {
+                data.reverse();
+            }
+            // The header stores bin centers; NMR-READ bins are spaced at SW / N.
+            meta.axis.spectral_width_hz =
+                step.abs() * n_pts as f64 * meta.axis.spectrometer_freq_mhz;
+        }
+        meta.axis.offset_ppm = Some(first.max(last));
+    }
 
     Ok(LoadedDataset::D1(Signal1D::new(data, domain, meta)))
 }
@@ -97,7 +142,10 @@ fn apply_spinsolve_acqu(meta: &mut AcquisitionParams, acqu: &BTreeMap<String, St
     if let Some(sf) = acqu.get("b1Freq").and_then(|s| s.parse::<f64>().ok()) {
         meta.axis.spectrometer_freq_mhz = sf;
     }
-    if let Some(low_hz) = acqu.get("lowestFrequency").and_then(|s| s.parse::<f64>().ok()) {
+    if let Some(low_hz) = acqu
+        .get("lowestFrequency")
+        .and_then(|s| s.parse::<f64>().ok())
+    {
         let car_hz = low_hz + 0.5 * meta.axis.spectral_width_hz;
         if meta.axis.spectrometer_freq_mhz > 0.0 {
             meta.axis.carrier_ppm = car_hz / meta.axis.spectrometer_freq_mhz;
@@ -109,13 +157,6 @@ fn apply_spinsolve_acqu(meta: &mut AcquisitionParams, acqu: &BTreeMap<String, St
     if let Some(ns) = acqu.get("nrScans").and_then(|s| s.parse::<usize>().ok()) {
         meta.num_scans = ns;
     }
-    meta.axis = AxisMeta {
-        nucleus: meta.axis.nucleus.clone(),
-        spectrometer_freq_mhz: meta.axis.spectrometer_freq_mhz,
-        spectral_width_hz: meta.axis.spectral_width_hz,
-        offset_ppm: meta.axis.offset_ppm,
-        carrier_ppm: meta.axis.carrier_ppm,
-    };
     for (k, v) in acqu {
         meta.vendor_params.insert(k.clone(), v.clone());
     }
@@ -130,6 +171,7 @@ mod tests {
         let mut tree = VirtualTree::new("spinsolve_sample");
         let acqu = "bandwidth = 5.0\nb1Freq = 43.4\nlowestFrequency = -500.0\nrxChannel = \"1H\"\nnrScans = 4\n";
         let mut bin = vec![0u8; 32];
+        bin[16..20].copy_from_slice(&4u32.to_le_bytes());
         // 4 points -> 4 xaxis floats + 4*2 complex floats = 12 floats
         for x in 0..4 {
             bin.extend_from_slice(&(x as f32 * 0.01).to_le_bytes());
@@ -146,6 +188,26 @@ mod tests {
         assert_eq!(sig.meta.num_scans, 4);
         assert!((sig.meta.axis.spectral_width_hz - 5000.0).abs() < 1e-6);
         assert!((sig.data[2].re - 3.0).abs() < 1e-6);
+        tree.files.get_mut("data.1d").unwrap().pop();
+        assert!(load_spinsolve_tree(&tree).is_err());
         assert!((sig.data[2].im + 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn processed_spectrum_keeps_axis_attached_to_complex_samples() {
+        let mut bytes = vec![0; 32];
+        bytes[16..20].copy_from_slice(&3u32.to_le_bytes());
+        for value in [2f32, 3., 4., 10., -1., 20., -2., 30., -3.] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut tree = VirtualTree::new("spinsolve_processed");
+        tree.insert("spectrum.1d", bytes);
+        let sig = load_spinsolve_tree(&tree).unwrap().into_1d().unwrap();
+        assert_eq!(sig.domain, Domain::Frequency);
+        assert_eq!(sig.meta.axis.offset_ppm, Some(4.));
+        assert_eq!(sig.meta.axis.sw_ppm(), 3.);
+        assert_eq!(sig.x_axis_ppm(), [4., 3., 2.]);
+        assert_eq!(sig.data[0], Complex64::new(30., -3.));
+        assert_eq!(sig.data[2], Complex64::new(10., -1.));
     }
 }

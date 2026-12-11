@@ -24,7 +24,7 @@
 
     <!-- Band 2 -->
     <rect x="28" y="262" width="1104" height="254" rx="14" fill="#0f1b2e" stroke="#243854"/>
-    <text x="50" y="294" font-size="15.5" font-weight="700" fill="#f1f5f9">2 · Matrix-Free O(N log N) Cadzow Hankel SVD (Zero L×K Allocation · Wasm-Safe)</text>
+    <text x="50" y="294" font-size="15.5" font-weight="700" fill="#f1f5f9">2 · Matrix-Free Cadzow Hankel SVD with FFT Products</text>
     <text x="1110" y="294" text-anchor="end" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#fbbf24">crates/nmr-dsp/src/cadzow.rs</text>
 
     <rect x="50" y="318" width="440" height="176" rx="12" fill="#181c2e" stroke="#475569"/>

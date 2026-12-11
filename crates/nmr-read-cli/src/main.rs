@@ -40,7 +40,12 @@ enum PresetArg {
 #[derive(Subcommand)]
 enum Commands {
     /// Inspect an NMR file or experiment directory (Bruker, Varian, JEOL, Spinsolve, NMRPipe, JCAMP-DX, Sparky, nmrML, ZIP)
-    Inspect { path: PathBuf },
+    Inspect {
+        path: PathBuf,
+        /// Print machine-readable metadata. Axes follow shape order (F1, F2 for 2D).
+        #[arg(long)]
+        json: bool,
+    },
     /// Process and denoise an NMR dataset with optional FFT, auto-phase, baseline, wavelet, and Cadzow
     Process {
         input: PathBuf,
@@ -73,6 +78,14 @@ enum Commands {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Integrate the real part of a 1D spectrum over a chemical-shift interval.
+    Integrate {
+        input: PathBuf,
+        #[arg(long, allow_negative_numbers = true)]
+        from_ppm: f64,
+        #[arg(long, allow_negative_numbers = true)]
+        to_ppm: f64,
+    },
     /// Generate a synthetic 1H NMR spectrum and benchmark Wavelet vs Cadzow denoising
     Benchmark {
         #[arg(long, value_enum, default_value_t = PresetArg::Ethanol)]
@@ -84,11 +97,40 @@ enum Commands {
     },
 }
 
+fn inspection_json(dataset: &LoadedDataset) -> serde_json::Value {
+    use serde_json::json;
+    let (meta, shape, domains, axes, quality) = match dataset {
+        LoadedDataset::D1(s) => (
+            &s.meta,
+            vec![s.len()],
+            vec![s.domain],
+            vec![Some(&s.meta.axis)],
+            Some(compute_metrics(&s.real(), None)),
+        ),
+        LoadedDataset::D2(s) => (
+            &s.meta,
+            vec![s.rows, s.cols],
+            vec![s.f1_domain, s.f2_domain],
+            vec![s.meta.indirect_axis.as_ref(), Some(&s.meta.axis)],
+            None,
+        ),
+    };
+    json!({
+        "title": meta.title, "format": meta.format, "shape": shape, "domains": domains,
+        "axes": axes, "num_scans": meta.num_scans, "group_delay": meta.group_delay,
+        "quality": quality
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Inspect { path } => {
+        Commands::Inspect { path, json } => {
             let ds = load_from_path(&path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&inspection_json(&ds))?);
+                return Ok(());
+            }
             match ds {
                 LoadedDataset::D1(s) => {
                     println!("Dataset: {} (1D)", s.meta.title);
@@ -131,6 +173,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out_peaks,
         } => {
             let mut sig = load_from_path(&input)?.into_1d()?;
+            if sig.domain == Domain::Time
+                && !fft
+                && (auto_phase || baseline_lambda.is_some() || out_peaks.is_some())
+            {
+                return Err("Phase correction, baseline subtraction and peak export require a spectrum. Add --fft for time-domain data.".into());
+            }
+            if sig.domain == Domain::Frequency
+                && (remove_df || lb_hz.is_some() || cadzow_rank.is_some())
+            {
+                return Err(
+                    "--remove-df, --lb-hz and --cadzow-rank require time-domain input.".into(),
+                );
+            }
+            if lb_hz.is_some_and(|v| !v.is_finite())
+                || baseline_lambda.is_some_and(|v| !v.is_finite() || v <= 0.0)
+                || wavelet_scale.is_some_and(|v| !v.is_finite() || v < 0.0)
+                || cadzow_rank == Some(0)
+                || cadzow_iters == 0
+            {
+                return Err("Expected finite parameters, positive baseline lambda, rank and iterations, and nonnegative wavelet scale.".into());
+            }
             if sig.domain == Domain::Time {
                 if remove_df {
                     sig = remove_digital_filter(&sig, None);
@@ -194,21 +257,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            let peaks = pick_peaks(&sig, 5.0, 4, false);
+            let peaks = (sig.domain == Domain::Frequency).then(|| pick_peaks(&sig, 5.0, 4, false));
             let m = compute_metrics(&sig.real(), None);
-            println!(
-                "Processed {} points ({:?}) | SNR={:.2} dB | Peaks={}",
+            print!(
+                "Processed {} points ({:?}) | SNR={:.2} dB",
                 sig.len(),
                 sig.domain,
-                m.snr_db,
-                peaks.peaks.len()
+                m.snr_db
             );
+            if let Some(peaks) = &peaks {
+                print!(" | Peaks={}", peaks.peaks.len());
+            }
+            println!();
 
             if let Some(csv_path) = out_csv {
                 std::fs::write(&csv_path, export_csv(&sig))?;
                 println!("Wrote spectrum CSV -> {}", csv_path.display());
             }
-            if let Some(pk_path) = out_peaks {
+            if let (Some(pk_path), Some(peaks)) = (out_peaks, peaks) {
                 std::fs::write(&pk_path, export_peaks_csv(&peaks))?;
                 println!("Wrote peak list CSV -> {}", pk_path.display());
             }
@@ -222,11 +288,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("Converted {} -> {}", input.display(), output.display());
         }
+        Commands::Integrate {
+            input,
+            from_ppm,
+            to_ppm,
+        } => {
+            let spectrum = load_from_path(&input)?.into_1d()?;
+            let area = nmr_dsp::integrated_area_ppm(&spectrum, from_ppm, to_ppm)
+                .ok_or("Integration requires a frequency-domain spectrum and finite ppm limits.")?;
+            println!("{area}");
+        }
         Commands::Benchmark {
             preset,
             points,
             noise,
         } => {
+            if points < 64 || !noise.is_finite() || noise < 0.0 {
+                return Err(
+                    "Benchmark requires at least 64 points and a finite, nonnegative noise level."
+                        .into(),
+                );
+            }
             let p = match preset {
                 PresetArg::Ethanol => SyntheticPreset::Ethanol,
                 PresetArg::Ethylbenzene => SyntheticPreset::Ethylbenzene,
@@ -254,7 +336,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let m_swt = compute_metrics(&swt_spec, Some(&clean_spec));
             let m_cad = compute_metrics(&cad_spec, Some(&clean_spec));
 
-            println!("=== NMR-READ Pure-Rust Denoising Benchmark ({p:?}, N={points}, noise={noise}) ===");
+            println!(
+                "=== NMR-READ Pure-Rust Denoising Benchmark ({p:?}, N={points}, noise={noise}) ==="
+            );
             println!(
                 "Noisy:   SNR={:.2} dB | RMSE={:.4} | SSIM={:.4}",
                 m_noisy.snr_db,
@@ -276,4 +360,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nmr_core::{AcquisitionParams, AxisMeta, Signal2D};
+
+    #[test]
+    fn inspect_json_keeps_indirect_axis_and_domain_first() {
+        let meta = AcquisitionParams {
+            indirect_axis: Some(AxisMeta {
+                nucleus: "13C".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ds = LoadedDataset::D2(Signal2D::new(
+            2,
+            3,
+            vec![Default::default(); 6],
+            Domain::Frequency,
+            Domain::Time,
+            meta,
+        ));
+        let info = inspection_json(&ds);
+        assert_eq!(info["shape"], serde_json::json!([2, 3]));
+        assert_eq!(info["domains"], serde_json::json!(["Time", "Frequency"]));
+        assert_eq!(info["axes"][0]["nucleus"], "13C");
+        assert_eq!(info["axes"][1]["nucleus"], "1H");
+        assert!(info["quality"].is_null());
+    }
 }

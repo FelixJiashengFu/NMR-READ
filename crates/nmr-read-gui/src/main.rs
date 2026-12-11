@@ -21,5 +21,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    let _ = nmr_read_gui::start_wasm();
+    if let Err(error) = nmr_read_gui::start_wasm() {
+        nmr_read_gui::show_startup_error(error);
+    }
 }
