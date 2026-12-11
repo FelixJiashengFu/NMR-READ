@@ -1,252 +1,181 @@
-<div align="center">
+<img src="docs/assets/logo.svg" width="64" height="64" alt="NMR-READ 标志">
 
-<img src="docs/assets/logo.svg" width="96" alt="NMR-READ 标志">
+# NMR-READ
 
-<h1>NMR-READ · 纯 Rust 跨平台核磁共振读取与降噪工作台</h1>
+[English](README.md) · **简体中文** · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
 
-<p><b>多厂商波谱读取 · 类型安全节点图管线 · 无矩阵 <i>O</i>(<i>N</i> log <i>N</i>) Cadzow 低秩去噪 · 桌面端与 WebAssembly</b><br>
-零 C/Fortran 外部依赖 · 九大厂商格式纯 Rust 解码 · 第一性原理数学与物理推导</p>
+NMR-READ 是用于读取、处理和对比 1D、2D 核磁共振数据的 Rust 工作台。可以在桌面或浏览器中搭建处理节点图，也可以用命令行查看采集参数、处理一维谱和对指定谱段积分。
 
-<p>
-  <a href="https://felixjiashengfu.github.io/NMR-READ/"><img alt="在线网页版 Wasm" src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E7%BD%91%E9%A1%B5%E7%89%88-WebAssembly-0284c7?style=flat-square"></a>
-  <img alt="Rust 2024 零 FFI" src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20%E9%9B%B6%20FFI-0f766e?style=flat-square">
-  <a href="#系统架构多厂商格式与节点图工作台"><img alt="支持 9 类波谱格式" src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E6%A0%BC%E5%BC%8F-9%20%E5%A4%A7%E5%8E%82%E5%95%86%E6%A0%87%E5%87%86-7c3aed?style=flat-square"></a>
-  <a href="https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="scripts/verify_math.py"><img alt="数学核验 24 项通过" src="https://img.shields.io/badge/%E6%95%B0%E5%AD%A6%E6%A0%B8%E9%AA%8C-24%20%2F%2024-15803d?style=flat-square"></a>
-  <a href="LICENSE-MIT"><img alt="MIT OR Apache-2.0 许可证" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-334155?style=flat-square"></a>
-</p>
+[快速开始](#快速开始) · [典型工作流](#典型工作流) · [支持的格式](#支持的格式) · [去噪基准](#去噪基准) · [数学与架构](#数学与架构) · [验证](#验证)
 
-<p><a href="README.md">English</a> · <b>简体中文</b></p>
+## 从 FID 到谱图
 
-<p>
-  <a href="https://felixjiashengfu.github.io/NMR-READ/">在线 Wasm 工作台</a> ·
-  <a href="#一分钟概览">项目概览</a> ·
-  <a href="#数学与物理第一性原理">数学与物理原理</a> ·
-  <a href="#纯-rust-去噪实测基准">去噪基准</a> ·
-  <a href="#系统架构多厂商格式与节点图工作台">格式与架构</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#测试校验与开源协议">测试与校验</a>
-</p>
+[![NMR-READ 工作台实拍，展示乙醇节点图、含噪谱、Cadzow 去噪谱和寻峰标记](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
 
-<a href="docs/MATH_AND_PHYSICS.zh-CN.md"><img src="docs/assets/hero-showcase.zh.svg" width="880" alt="NMR-READ 全景展示：500 MHz ¹H 乙醇去噪全谱对比、正交复数 FID、纯 Rust 实测信噪比增益与已核验的数学不变量"></a>
-
-<p><sub>上图全部谱线、去噪指标与数学不变量误差均直接由实测 Rust 计算内核（<a href="crates/nmr-dsp/"><code>crates/nmr-dsp</code></a>）及 24 项独立校验脚本（<a href="scripts/verify_math.py"><code>scripts/verify_math.py</code></a>）计算绘制。</sub></p>
-
-</div>
-
----
-
-## 一分钟概览
-
-**`NMR-READ`** 是一个完全采用 **安全纯 Rust** 独立编写的跨平台核磁共振（NMR）数据处理与交互式分析工作台，涵盖多厂商二进制解码、20 节点有向无环图（DAG）可视化管线、无界面命令行工具（`nmr-read`）以及零安装浏览器 WebAssembly 在线工作室（[**felixjiashengfu.github.io/NMR-READ**](https://felixjiashengfu.github.io/NMR-READ/)）。项目汲取了 `nmrglue`、`cheminfo/nmr-parser`、`loom`、`NMRTools.jl`、`SpectroChemPy`、`spinsolveproc`、`nmrML` 与 `0ffz/node-nmr` 的工程设计精华，将所有傅里叶变换、正交镜像小波（QMF）、带状 Cholesky 基线与无矩阵 Hankel SVD 完全用纯 Rust 实现，**不依赖任何 `FFTW3`、`wavelib`、`PROPACK` 或 `OpenBLAS` 动态库**。
-
-<table>
-  <tr>
-    <td align="center" width="25%"><h3>+63.3 至 +64.5 dB</h3><sub>Cadzow Hankel SVD 增益<br>¹H 乙醇 <code>39.6 → 102.9 dB</code></sub></td>
-    <td align="center" width="25%"><h3>0.9956 – 0.9993</h3><sub>谱线结构保真度<br>对比无噪真值的 1D SSIM</sub></td>
-    <td align="center" width="25%"><h3>9 大波谱格式</h3><sub>纯 Rust 二进制与 XML 解析<br>文件夹 · 多文件 · <code>.zip</code> 归档</sub></td>
-    <td align="center" width="25%"><h3>零 C / Fortran FFI</h3><sub>单一代码库原生交叉编译<br>桌面端（macOS/Linux/Win）+ Wasm32</sub></td>
-  </tr>
-</table>
-
-> **配套技术专著**
-> - **第一性原理数学与物理推导（全 10 章）**：[**`docs/MATH_AND_PHYSICS.zh-CN.md`**](docs/MATH_AND_PHYSICS.zh-CN.md)（[English Version](docs/MATH_AND_PHYSICS.md)）—— 完整推演旋转系 Bloch 方程、$`AX_n`$ 自旋哈密顿量、Bruker 群延迟移除、Kramers–Kronig 与半采样首点规则、Cauchy–Schwarz 匹配滤波、ACME 熵相位、$`O(N)`$ 五对角 `arPLS`、Smith–Barnwell 小波与无矩阵 $`O(N\log N)`$ Cadzow SVD。
-> - **系统架构与 9 格式字节规范**：[**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) —— Crate 模块依赖拓扑、九大格式底层字节布局与 20 节点 DAG 引擎源码剖析。
-
----
-
-## 数学与物理第一性原理
-
-<div align="center">
-<img src="docs/assets/nmr-physics-panels.zh.svg" width="900" alt="由数学方程实时计算生成的核心核磁物理图解：Kramers-Kronig 半采样首点规则、¹H 乙醇 Hankel 奇异值断崖与 arPLS 四阶巴特沃斯响应">
-</div>
-
-### 1. 旋转坐标系 Bloch 方程与 $`AX_n`$ Pascal 自旋哈密顿量（`nmr-core`, `synthetic.rs`）
-
-在静磁场 $`B_0`$ 中，抗磁屏蔽使观测核进动角频率偏移 $`\Omega = 2\pi\nu_{\mathrm{SF}}(\delta - \delta_{\mathrm{carrier}})`$，复横向磁化强度满足 Bloch 弛豫方程 $`dM_+/dt = (i\Omega - 1/T_2^*)M_+`$。当核 $`A`$ 与 $`n`$ 个磁等价邻近核通过久期哈密顿量 $`\hat{H} = -\Omega_A\hat{I}_{Az} - \Omega_X\sum_j \hat{I}_{Xj,z} + 2\pi J\,\hat{I}_{Az}\sum_j \hat{I}_{Xj,z}`$ 弱耦合时，其单量子跃迁归并为 $`n+1`$ 条二项式简并谱线：
-
-```math
-\Delta\nu_r = \left(r - \frac{n}{2}\right)J,
-\qquad
-w_r = \frac{1}{2^n}\binom{n}{r},
-\qquad
-r = 0,\dots,n.
-```
-
-`verify_math.py` 第 2 项对 $`2^{n+1}\times 2^{n+1}`$ 量子自旋哈密顿矩阵直接对角化，与 `synthetic.rs` 误差 **`0.00e+00`**，证实 ¹H 乙醇精确包含 **9 个极点**、¹H 乙苯包含 **13 个极点**。
-
-### 2. Bruker 群延迟移除与半采样首点规则（`digital_filter.rs`, `fft.rs`）
-
-Bruker 过采样数字抽取滤波器（内置 `bruker.rs` 的 **75** 组 `DSPFVS`/`DECIM` 查表）引入分数群延迟 `GRPDLY` $`\tau_g`$；`remove_digital_filter` 通过有符号频率线性相位斜坡 $`e^{+i 2\pi k_{\mathrm{signed}}\tau_g / N}`$ 以 **`2.35e-16`** 精度精确复原 $`t=0`$ 回波起点。随后的傅里叶变换执行 **Otting 半采样首点规则**（$`s[0] \leftarrow \frac{1}{2}s[0]`$）：
-
-```math
-\begin{aligned}
-S_{\mathrm{rect}}(z) &= \frac{1}{1-e^{-z}} = \frac{1}{z} + \frac{1}{2} + \frac{z}{12} - \mathcal{O}(z^3), \\
-S_{\mathrm{trap}}(z) &= \frac{1}{2}\coth\!\left(\frac{z}{2}\right) = \frac{1}{z} + \frac{z}{12} - \frac{z^3}{720} + \mathcal{O}(z^5),
-\end{aligned}
-```
-
-彻底消除 $`+\frac{1}{2\sqrt{N}}s[0]`$ 直流基线抬升（Rust 测试 #2 实测抑制 `> 100×`），并将离散求积精度从 $`\mathcal{O}(\Delta t)`$ 提升到 $`\mathcal{O}(\Delta t^2)`$（实测收敛阶 `2.002`）。
-
-### 3. Ernst 匹配滤波、ACME 熵自动相位与 $`O(N)`$ 五对角 arPLS（`apodization.rs`, `phase.rs`, `baseline.rs`）
-
-- **Cauchy–Schwarz 匹配滤波**：在 $`L^2([0,\infty))`$ 上极大化信噪比证明指数窗在 $`\mathrm{LB}_{\mathrm{opt}} = (\pi T_2^*)^{-1}`$ 处取得唯一全局最优（饱和度 `= 1.000000000000000`）；`LorentzToGauss` 则精确抵消指数弛豫生成高斯线型（残差 `5.55e-17`）。
-- **ACME 自动相位**：`auto_phase_entropy` 极小化归一化一阶差分香农熵与尺度不变负能量惩罚 $`1000\,\sum_{R_i<0} R_i^2 / \sum_i R_i^2`$，将相位畸变负瓣能量比由 `0.298` 压低至 `0.00003`。
-- **arPLS 五对角 `LDLᵀ`**：以精确 $`\mathcal{O}(N)`$ 带状 Cholesky 分解求解 $`(\mathbf{W} + \lambda \mathbf{D}_2^\top\mathbf{D}_2)\mathbf{z} = \mathbf{W}\mathbf{y}`$（对比稠密求解仅 `2.70e-10`），实现四阶巴特沃斯平滑 $`H(\omega) = [1 + 16\lambda\sin^4(\omega/2)]^{-1}`$ 并使峰区权重坍缩至 `1e-8`。
-
-<p align="center">
-  <img src="docs/figures/fig2_conditioning_phase_baseline.png" width="96%" alt="图 2：Bruker 群延迟移除、Ernst 匹配滤波极值、ACME 2D 相位地形与 arPLS 基线估计">
-</p>
-
-### 4. 正交 QMF 孔洞小波与无矩阵 $`O(N \log N)`$ Cadzow Hankel SVD（`wavelet.rs`, `cadzow.rs`）
-
-- **QMF 与孔洞 SWT**：5 类正交滤波器组（`Haar`/`Db2`/`Db4`/`Db6`/`Sym4`）均满足 Smith–Barnwell 恒等式 $`\lvert H_0(\omega)\rvert^2 + \lvert H_1(\omega)\rvert^2 \equiv 2`$（`4.55e-12`）与 $`2N`$ 对称镜像延拓完美重构（素数长度 `5.21e-12`），配合一阶差分 MAD 噪声估计（强峰干扰下误差 `0.24%`）。
-- **Kronecker 秩定理与无矩阵 Cadzow**：$`r`$ 极点信号构成的 Hankel 矩阵精确分解为 $`\mathbf{H} = \mathbf{V}_L \operatorname{diag}(\mathbf{c})\mathbf{V}_K^\top`$（残差 `6.46e-12`，¹H 乙醇 $`\sigma_9/\sigma_{10} = 3.69\times 10^9`$）。`cadzow.rs` 结合 FFT 反转卷积算子 `FftHankelOperator`（`1.83e-14`）、完全重正交 Golub–Kahan–Lanczos + `faer` 奇异值（`3.32e-14`）及 **单 IFFT 反对角投影**（`2.84e-14`），在 Wasm 中以线性对数空间实现极致低秩去噪。
-
-<p align="center">
-  <img src="docs/figures/fig3_wavelet_and_2d_cosy.png" width="96%" alt="图 3：Sym4 QMF 功率互补谱、2D COSY 相关谱等高线与多扫描 √M 信噪比定律">
-</p>
-
----
-
-## 纯 Rust 去噪实测基准
-
-以下数据均由工作区 `cargo run --release -p nmr-read-cli -- benchmark` 实测得到（确定性 `SplitMix64` Box–Muller 复高斯白噪声 `seed = 42`, `noise = 0.25`）：
-
-<p align="center">
-  <img src="docs/figures/fig1_denoising_ethanol.png" width="96%" alt="图 1：¹H 乙醇去噪全谱对比、CH2 四重峰与 CH3 三重峰放大、Hankel 奇异值断崖与噪声扫描基准">
-</p>
-
-| 预设分子与点数 | 处理阶段 | 信噪比 SNR (dB) | 信噪比增益 | 均方根误差 RMSE | 结构相似度 SSIM |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **¹H 乙醇** (`N=2048`) | 含噪原始 FFT | `39.56 dB` | — | `0.2495` | `0.8794` |
-| *（精确 9 极点）* | **Sym4 SWT 小波**（4 层软阈值） | `73.28 dB` | `+33.72 dB` | `0.1376` | `0.9718` |
-| | **Cadzow Hankel SVD**（`r=16`, 2 轮） | **`102.90 dB`** | **`+63.34 dB`** | **`0.0473`** | **`0.9956`** |
-| **¹H 乙醇** (`N=1024`) | 含噪原始 FFT | `42.11 dB` | — | `0.2532` | `0.9355` |
-| | **Sym4 SWT 小波**（4 层软阈值） | `75.06 dB` | `+32.95 dB` | `0.1690` | `0.9820` |
-| | **Cadzow Hankel SVD**（`r=16`, 2 轮） | **`99.63 dB`** | **`+57.52 dB`** | **`0.0654`** | **`0.9957`** |
-| **¹H 乙苯** (`N=2048`) | 含噪原始 FFT | `45.06 dB` | — | `0.2495` | `0.9635` |
-| *（精确 13 极点）* | **Sym4 SWT 小波**（4 层软阈值） | `78.78 dB` | `+33.72 dB` | `0.1656` | `0.9906` |
-| | **Cadzow Hankel SVD**（`r=16`, 2 轮） | **`109.60 dB`** | **`+64.54 dB`** | **`0.0480`** | **`0.9993`** |
-
----
-
-## 系统架构、多厂商格式与节点图工作台
-
-<p align="center">
-  <img src="docs/assets/architecture-pipeline.zh.svg" width="96%" alt="NMR-READ 纯 Rust 工作区架构与无矩阵 O(N log N) Cadzow SVD 流程">
-</p>
-
-| 厂商 / 标准格式 | 支持文件与后缀 | 纯 Rust 核心解码与导出能力（`crates/nmr-io`） |
-| :--- | :--- | :--- |
-| **Bruker TopSpin** | `acqus`, `acqu2s`, `procs`, `fid`, `ser`, `pdata/1/1r`+`1i` | 1D/2D 原始与已处理谱图、`BYTORDP`/`DTYPA`/`NC_proc` 缩放、`GRPDLY` 与 75 组 `DSPFVS`/`DECIM` 数字滤波移除 |
-| **JCAMP-DX** | `.dx`, `.jdx` | AFFN 与 **ASDF** 压缩格式（`SQZ` / `DIF` / `DUP`）、`NTUPLES`/`PAGE` 复数页及 AFFN 导出 |
-| **Varian / Agilent** | `procpar` + `fid` | 大端 32B 文件头与 28B 块头（`i16`/`i32`/`f32`）、1D 与 2D 多扫描解码 |
-| **JEOL Delta** | `.jdf` | 自动识别大/小端（`JEOL.NMR` / `RMN.LOEJ`）、参数块及 1D/2D 分块子矩阵重排 |
-| **NMRPipe** | `.fid`, `.ft1`, `.ft2` | 自动识别端序的 2048B `fdata` 头、1D/2D 实虚阵列及 `.ft1`/`.fid` 1D 导出 |
-| **Magritek Spinsolve** | `acqu.par` + `data.1d` / `spectrum.1d` / `nmr_fid.dx` | 台式谱仪 32B 小端 `.1d` 二进制与 JCAMP-DX 读取 |
-| **Sparky UCSF** | `.ucsf` | 大端 180B 全局头 + 128B 轴头 + 分块二维矩阵 |
-| **nmrML** | `.nmrML` | 基于 `quick-xml` 的开放 XML 解析与 Base64（`complex128` / `complex64` / `float64`）数组解码 |
-| **CSV / TSV / ZIP** | `.csv`, `.tsv`, `.zip`, `.nmrflow.json` | 谱图与峰表导出、纯 Rust `zip` (`zlib-rs`) 内存目录树解压、序列化节点图工作流 |
-
-<details>
-<summary>展开查看全部 20 类交互式节点图模块与 3 套内置演示预设（<code>crates/nmr-read-gui</code>）</summary>
-
-- **三色类型检查端口（`PinKind`）**：青蓝色 `Signal1D`、紫色 `Signal2D`、琥珀色 `PeakList`；由防环 DFS 拓扑求值引擎实时调度并显示每个节点的毫秒级执行耗时（`engine.rs`）。
-- **数据源节点（4 类）**：`Synthetic1D`、`Synthetic2DCosy`、`LoadedDataset1D`、`LoadedDataset2D`。
-- **时域调理与变换（6 类）**：`RemoveDigitalFilter`、`DcOffset`、`Apodization`（EM/GM/Sine-Bell/Hanning/Hamming）、`ZeroFill`、`Fft1D`、`Ifft1D`。
-- **去噪与频域校正（6 类）**：`WaveletDenoise`（`Haar`/`Db2`/`Db4`/`Db6`/`Sym4` × Hard/Soft/Garrote）、`CadzowDenoise`、`SavitzkyGolay`、`PhaseCorrect`（手动或 ACME 自动相位）、`BaselineCorrect`（带状 arPLS 或加权多项式）、`Fft2D`。
-- **分析与可视化（4 类）**：`PeakPick`（抛物线亚离散点插值与 FWHM 线宽）、`CompareMetrics`（SNR/RMSE/PSNR/SSIM）、`SpectrumPlot1D`（标准高场在右 ppm 坐标轴）、`HeatmapPlot2D`。
-- **内置预设**：`1H Ethanol: Noisy vs Wavelet vs Cadzow`、`1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline`、`2D COSY FFT & Heatmap`。
-
-</details>
-
----
+默认预设从同一条合成 ¹H 乙醇 FID 分出 FFT、小波和 Cadzow 处理支路。下方绘图区展示含噪谱、Cadzow 去噪谱和寻峰标记。[命令行基准](#去噪基准)另用固定种子的合成数据，与已知无噪参考谱比较。
 
 ## 快速开始
 
-### 1. 零安装浏览器网页版（WebAssembly）
+| 入口 | 如何启动 | 适用场景 |
+| --- | --- | --- |
+| **浏览器** | [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) | 试用内置预设，或把谱图文件和 ZIP 实验包拖进画布。数据处理在浏览器中完成。 |
+| **桌面端** | 安装 Rust 后从源码运行。 | 使用相同的节点图和绘图区，也可以直接选择解压后的 Bruker、Varian 或 Spinsolve 实验目录。 |
+| **命令行** | 在仓库中运行 `nmr-read-cli`。 | 导出谱图和峰表、读取 JSON 元数据，或对指定 ppm 区间积分。 |
 
-在任意现代浏览器中直接打开：**[https://felixjiashengfu.github.io/NMR-READ/](https://felixjiashengfu.github.io/NMR-READ/)**
+### 从源码运行
 
-- 点击顶部 **`Presets`** 一键切换三套完整演示流程，或把 `.jdx`、`.jdf`、`.ft1`/`.ft2`、`.ucsf`、`.nmrML`、`.csv` 以及打包为 `.zip` 的 Bruker / Varian / Spinsolve 实验目录直接拖入画布。
-- 支持一键导出 `.csv`、`.jdx`、`.ft1`、`peaks.csv` 及 **`.nmrflow.json`** 可复现工作流。
-
-### 2. 本地原生桌面端 GUI
-
-预先安装 [Rust 工具链](https://rustup.rs/)（Linux 若需调用系统文件选择对话框请安装 `libgtk-3-dev`）：
+安装 [Rust 工具链](https://rustup.rs/)，然后启动桌面工作台。
 
 ```bash
 git clone https://github.com/FelixJiashengFu/NMR-READ.git
 cd NMR-READ
-cargo run --release -p nmr-read-gui
+cargo run --locked --release -p nmr-read-gui
 ```
 
-### 3. 命令行批处理工具（`nmr-read`）
+Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` 和 `libwayland-dev`。[CI 工作流](.github/workflows/ci.yml)
+
+## 典型工作流
+
+### 打开内置预设
+
+工作台界面使用英文，以下为 **Presets** 中的实际名称。
+
+| 预设 | 可以观察什么 |
+| --- | --- |
+| **1H Ethanol: Noisy vs Wavelet vs Cadzow** | 分别切换绘图节点的可见性，对比 CH₃ 三重峰和 CH₂ 四重峰在两种去噪结果中的变化。 |
+| **1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline** | 沿节点图查看切趾、FFT、自动相位校正和基线校正。 |
+| **2D COSY FFT & Heatmap** | 在 F1/F2 热图中查看对角峰和成对的交叉峰。 |
+
+### 处理自己的谱图
+
+1. 将支持的文件或 ZIP 拖入画布，或选择 **File → Open File / ZIP / Workflow…**。桌面端可用 **File → Open Bruker / Varian / Spinsolve Folder…** 打开解压的实验目录。
+2. 将 1D FID 节点经过 **1D FFT** 接到 **1D Spectrum Plot**。已在频域的谱图可以直接连接。对仍需变换的 2D 维度使用 **2D FFT**，再接入 **2D Heatmap Plot**。
+3. 把 **Peak Picking** 接到已在频域的一维谱。通过 **File** 将当前 1D 谱导出为 CSV、JCAMP-DX 或 NMRPipe，也可单独导出 CSV 峰表。
+4. 保存 `.nmrflow.json` 可复用节点图。保留原始数据，恢复引用外部数据的工作流时一并重新打开对应数据集。
+
+### 命令行查看、处理与导出
+
+在仓库根目录运行，替换示例里的文件或实验目录路径。
 
 ```bash
-# 查看任意实验目录或 NMR 文件的维度、核素、谱宽、GRPDLY 与信噪比
-cargo run --release -p nmr-read-cli -- inspect path/to/experiment
+# 查看维度、坐标轴、数据域和采集参数，输出 JSON
+cargo run --locked --release -p nmr-read-cli -- inspect path/to/experiment --json
 
-# 执行完整 1D 批处理并导出 CSV 谱图与峰表
-cargo run --release -p nmr-read-cli -- process path/to/bruker_exp \
-  --remove-df --fft --auto-phase --baseline-lambda 1000000 --cadzow-rank 16 \
+# 处理 Bruker 1D FID，导出实部和虚部谱图及峰表
+cargo run --locked --release -p nmr-read-cli -- process path/to/bruker_exp \
+  --remove-df --fft --auto-phase --baseline-lambda 1000000 \
   --out-csv spectrum.csv --out-peaks peaks.csv
 
-# 在 CSV、JCAMP-DX (.jdx) 与 NMRPipe (.ft1) 格式间自由转换
-cargo run --release -p nmr-read-cli -- convert path/to/experiment --to jdx --output spectrum.jdx
+# 将一维谱转成 JCAMP-DX
+cargo run --locked --release -p nmr-read-cli -- convert spectrum.csv --to jdx --output spectrum.jdx
 
-# 复现 ¹H 乙醇纯 Rust 去噪基准测试
-cargo run --release -p nmr-read-cli -- benchmark --preset ethanol --points 2048 --noise 0.25
+# 对指定谱段的实部积分，单位为强度 × ppm
+cargo run --locked --release -p nmr-read-cli -- integrate spectrum.csv --from-ppm 1.0 --to-ppm 1.4
 ```
 
----
+`inspect` 省略 `--json` 时输出便于直接阅读的报告。JSON 数据形状在 1D 中为 `[点数]`，在 2D 中为 `[F1 行数, F2 列数]`，数据域和坐标轴按相同顺序排列。报告也包含 1D 数据的质量指标。
 
-## 测试、校验与开源协议
+处理 FID 时，先加 `--fft`，再请求相位校正、基线校正或 ppm 峰表导出。若要保存时域信号，省略 `--fft` 并使用 `--out-csv`，输出时间单位为秒。
+
+## 支持的格式
+
+| 格式 | 输入 | 支持范围 |
+| --- | --- | --- |
+| **Bruker TopSpin** | `acqus`、`fid` 或 `ser`、`acqu2s`、`procs` 与 `pdata/1/1r` 及可选的 `1i` | 原始 1D、2D 和已处理 1D。原始和已处理数据分别使用各自的字节序与缩放参数。数字滤波延迟取 `GRPDLY`，缺失时查 75 组 `DSPFVS`/`DECIM`。 |
+| **Varian / Agilent** | `procpar` 和 `fid` | 读取大端的 1D 和受支持的 2D 轨迹，样本类型为 `i16`、`i32` 或 `f32`。 |
+| **JEOL Delta** | `.jdf` | 支持 1D 实数或复数及部分 2D 实数或双分量瓦片式 `f32`/`f64`。超复数、超过 2D 的布局，以及裁剪的 2D 或频域轴会返回错误。 |
+| **NMRPipe** | `.fid`、`.ft1`、`.ft2` | 一维读写。二维支持转置、实数间接维及实数或复数直接维。间接维交错正交数据会返回错误。 |
+| **Magritek Spinsolve** | `acqu.par` 与 `data.1d`、`fid.1d`、`spectrum.1d`、`spectrum_processed.1d` 或 `nmr_fid.dx` | 支持相应小端 1D 二进制布局及 JCAMP-DX 导入。 |
+| **Sparky UCSF** | `.ucsf` | 读取大端分块存储的 2D 谱。 |
+| **JCAMP-DX** | `.dx`、`.jdx` | 导入 AFFN、ASDF（`SQZ`、`DIF`、`DUP`）和 `NTUPLES`/`PAGE` 复数数据，导出一维 AFFN。 |
+| **nmrML** | `.nmrML` | 支持可选 zlib 压缩的 1D Base64 数据，以及 `Float32`、`Float64`、`Integer32`、`Integer64`、`Complex64`、`Complex128` 和旧版 Java 整数 FID。 |
+| **表格与容器** | `.csv`、`.tsv`、`.zip`、`.nmrflow.json` | 导入 1D CSV/TSV，导出 CSV 谱图和峰表，读取 ZIP 实验目录，保存节点图。 |
+
+导入 CSV 或 TSV 时，以 `ppm` 或 `time_s` 作为第一列表头。升序 ppm 会与信号及 `baseline` 基线列一起反转。省略表头时，降序坐标按 ppm 读取，升序坐标按秒读取。[字节布局及解码细节](docs/ARCHITECTURE.md#2-九大波谱格式底层规范--multi-vendor-wire-specifications)
+
+### 实测数据核对
+
+本地使用独立解码结果核对以下固定版本的上游文件及其 CLI 导出。CI 另行运行生成的测试数据和合成基准。
+
+| 实验数据 | 核对结果 | 上游文件 |
+| --- | --- | --- |
+| IPB 啤酒花，Varian 与 nmrML 配对文件 | 两种格式的 32,768 个 FID 采样点逐点核对，实部和虚部均一致。 | [Varian FID](https://github.com/nmrML/nmrML/tree/99b854e7dc61ca85fcae16a068691dde160fa012/examples/IPB_HopExample/FIDs/FAM013_AHTM.PROTON_04.fid) · [nmrML](https://github.com/nmrML/nmrML/blob/99b854e7dc61ca85fcae16a068691dde160fa012/examples/IPB_HopExample/nmrMLs.v2/FAM013_AHTM.PROTON_04.fid.nmrML) |
+| JEOL 芦丁 | 应用 Delta 虚部符号约定后，32,768 个复数 FID 采样点与二进制载荷一致。 | [JDF 文件](https://github.com/cheminfo/jeol-data-test/blob/a1e6e83a08351bbbc6c392788de6f62c67c315ba/data/Rutin_3080ug200uL_DMSOd6_qHNMR_400MHz_Jeol.jdf) |
+| Spinsolve lyogel | 8,192 个复数 FID 采样点与 200 µs 采样间隔均与参考数据一致。 | [实验目录](https://github.com/rserial/spinsolveproc/tree/d623cde9ac8fc675027b9f07b0fb4a84caac2800/examples/data/230213-131158%20Proton%20%28lyogel%29) |
+
+## 去噪基准
+
+命令行生成 500 MHz、谱宽 10 ppm 的合成 ¹H FID，加入种子为 42、`σ = 0.25` 的复高斯噪声。基准将含噪 FFT、4 层软阈值 Sym4 变换及秩 16、迭代两轮的 Cadzow 结果与对应无噪参考谱比较。
+
+| 合成 FID | 处理方法 | MAD 信噪比估计（dB） | 对无噪谱 RMSE | 1D SSIM |
+| --- | --- | ---: | ---: | ---: |
+| 乙醇，2048 点 | 含噪 FFT | 39.56 | 0.2495 | 0.8794 |
+|  | Sym4 SWT | 73.28 | 0.1376 | 0.9718 |
+|  | Cadzow | 102.90 | **0.0473** | **0.9956** |
+| 乙醇，1024 点 | 含噪 FFT | 42.11 | 0.2532 | 0.9355 |
+|  | Sym4 SWT | 75.06 | 0.1690 | 0.9820 |
+|  | Cadzow | 99.63 | **0.0654** | **0.9957** |
+| 乙苯，2048 点 | 含噪 FFT | 45.06 | 0.2495 | 0.9635 |
+|  | Sym4 SWT | 78.78 | 0.1656 | 0.9906 |
+|  | Cadzow | 109.60 | **0.0480** | **0.9993** |
+
+MAD 信噪比估计用峰值除以由相邻谱点差分估算的噪声量。即使重构与参考谱仍有误差，平滑也可能大幅抬高该估计值。以 2048 点乙醇为例，相对于无噪参考谱，PSNR 从 **39.73 升至 54.16 dB**，RMSE 从 **0.2495 降至 0.0473**。这些数值来自有已知参考答案的合成示例。
 
 ```bash
-# 1. 运行全部 29 项 Rust 工作区单元测试与物理不变量测试
-cargo test --workspace
-
-# 2. 验证浏览器 WebAssembly (wasm32-unknown-unknown) 编译通过
-cargo check -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
-
-# 3. 运行 24 项独立第一性原理 Python 数学与物理核验
-python scripts/verify_math.py
-
-# 4. 校验矢量 SVG 确定性重建与全部 Markdown 文档公式/链接完整性
-python scripts/generate_visuals.py --svgs-only
-node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+cargo run --locked --release -p nmr-read-cli -- benchmark --preset ethanol --points 2048 --noise 0.25
 ```
 
 <details>
-<summary>仓库目录结构</summary>
+<summary>查看多重峰叠图、Hankel 奇异值及不同噪声强度的结果</summary>
 
-```text
-NMR-READ/
-├── crates/
-│   ├── nmr-core/       # 1D/2D 复数信号容器、AxisMeta 定标、PeakList、MAD/SSIM 指标
-│   ├── nmr-io/         # 9 大波谱格式纯 Rust 编解码器与内存 ZIP VirtualTree
-│   ├── nmr-dsp/        # 数字滤波、切趾、FFT、ACME 相位、arPLS LDLᵀ、SWT、Cadzow SVD 及 10 项不变量测试
-│   ├── nmr-read-cli/   # 命令行批处理工具（inspect / process / convert / benchmark）
-│   └── nmr-read-gui/   # 桌面端与 Wasm32 egui-snarl 节点图工作台（20 类节点）
-├── docs/
-│   ├── MATH_AND_PHYSICS.md       # 英文 10 章第一性原理数学与物理推导专著
-│   ├── MATH_AND_PHYSICS.zh-CN.md # 简体中文 10 章第一性原理数学与物理推导专著
-│   ├── ARCHITECTURE.md           # 中英双语工作区架构、厂商字节规范与 DAG 引擎说明
-│   ├── assets/                   # 确定性矢量 Logo、双语全景图与原理/架构 SVG
-│   └── figures/                  # 300-DPI 科研发表级配图
-├── scripts/
-│   ├── verify_math.py            # 24 项自动化数学/物理核验与 Rust CLI 一致性测试
-│   ├── generate_visuals.py       # 确定性 SVG（--svgs-only）与 300-DPI PNG 配图生成脚本
-│   └── check_math.mjs            # MathJax 语法、公式宽度 (<= 95ex)、表格竖线与链接检查器
-├── Trunk.toml                    # WebAssembly Trunk 打包配置
-└── index.html                    # GitHub Pages Wasm 启动入口
-```
+![基于 Python 参考实现生成的乙醇合成谱、多重峰叠图、Hankel 奇异值和噪声扫描](docs/figures/fig1_denoising_ethanol.png)
+
+曲线依据 Python 参考实现与 Rust 源码中的参数绘制。CI 将乙醇含噪谱和 Cadzow 去噪谱的数值与编译后的 Rust CLI 对照。[绘图脚本](scripts/generate_visuals.py) · [验证脚本](scripts/verify_math.py) · [图解概览](docs/assets/hero-showcase.zh.svg)
 
 </details>
 
-### 引用方式
+## 数学与架构
+
+| 环节 | 实现方法 |
+| --- | --- |
+| **信号与定标** | 旋转坐标系 Bloch 衰减、弱耦合多重峰的 Pascal 权重、Bruker 群延迟校正，以及间距为 `SW/N` 的 FFT 频率格点。 |
+| **傅里叶处理** | 首点加权以实现梯形求积、补零、酉归一化 1D/2D FFT，以及一维逆 FFT。 |
+| **谱图校正** | 指数匹配滤波、Lorentz 到 Gauss 切趾、ACME 熵相位校正、用带状 Whittaker 求解器实现 arPLS 基线估计。 |
+| **去噪与测量** | 五种平稳小波、基于 FFT Hankel 乘积的无矩阵 Cadzow，以及峰位插值、FWHM、RMSE、PSNR 和 SSIM。 |
+
+<details>
+<summary>查看工作区架构和科学图解</summary>
+
+![Rust 工作区架构和无矩阵 Cadzow 流程图](docs/assets/architecture-pipeline.zh.svg)
+
+[物理图解](docs/assets/nmr-physics-panels.zh.svg) · [群延迟、匹配滤波、相位及基线](docs/figures/fig2_conditioning_phase_baseline.png) · [小波、COSY 与多扫描增益](docs/figures/fig3_wavelet_and_2d_cosy.png)
+
+</details>
+
+桌面和浏览器共用的工作流图连接 1D 信号、2D 信号和峰表端口。内核、绘图和表格导出使用同一套频率坐标定标。图引擎按依赖顺序处理信号，并在相关节点报告循环和无效输入。[完整推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [信号类型](crates/nmr-core) · [格式读写](crates/nmr-io) · [DSP](crates/nmr-dsp) · [CLI](crates/nmr-read-cli) · [工作台](crates/nmr-read-gui)
+
+## 验证
+
+CI 在 macOS、Linux 和 Windows 上运行原生工作区测试，也会编译 Wasm 界面并检查文档公式和链接。[Python 参考套件](scripts/verify_math.py)包含 24 项数值检查，传入 `--cli` 时还要求与指定的可执行文件对照数值。[CI 运行记录](https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml)
+
+```bash
+cargo test --locked --workspace
+rustup target add wasm32-unknown-unknown
+cargo check --locked -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
+
+# 需要 NumPy、SciPy 和 Matplotlib
+cargo build --locked --release -p nmr-read-cli
+python scripts/verify_math.py --cli target/release/nmr-read
+python scripts/generate_visuals.py --svgs-only
+
+npm --prefix scripts ci
+node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md \
+  docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+```
+
+在 Windows 上，将 `target/release/nmr-read.exe` 传给 `--cli`。省略 `--cli` 时，脚本会检查 Python 参考实现并提示已跳过与编译后 CLI 的比较。
+
+## 引用与许可
 
 ```bibtex
 @software{fu2026nmrread,
@@ -257,6 +186,4 @@ NMR-READ/
 }
 ```
 
-### 开源协议
-
-本项目采用双协议授权，用户可任选 [MIT License](LICENSE-MIT) 或 [Apache License, Version 2.0](LICENSE-APACHE)。
+采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可。项目受 `nmrglue`、`cheminfo/nmr-parser`、`loom`、`NMRTools.jl`、`SpectroChemPy`、`spinsolveproc`、`nmrML` 和 `0ffz/node-nmr` 启发。
