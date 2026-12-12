@@ -165,7 +165,11 @@ fn normalize_rel_path(p: &str) -> String {
 /// Automatically detect format and load from a [`VirtualTree`].
 pub fn load_from_virtual_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     // 1. Bruker TopSpin directory
-    if tree.contains("acqus") || tree.contains("pdata/1/procs") || tree.contains("pdata/1/1r") {
+    if tree.contains("acqus")
+        || tree.contains("pdata/1/procs")
+        || tree.contains("1r")
+        || tree.contains("2rr")
+    {
         return bruker::load_bruker_tree(tree);
     }
     // 2. Varian / Agilent directory
@@ -254,12 +258,30 @@ pub fn load_from_path(path: impl AsRef<std::path::Path>) -> Result<LoadedDataset
         collect_dir_files(path, path, &mut tree, 3)?;
         return load_from_virtual_tree(&tree);
     }
-    let bytes = std::fs::read(path)?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("dataset");
-    load_from_bytes(name, &bytes)
+    if name.eq_ignore_ascii_case("2rr") || name.eq_ignore_ascii_case("1r") {
+        // A bare processed binary is meaningful only with sibling parameters.
+        let folder = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str());
+        let mut tree = VirtualTree::new(folder.unwrap_or(name));
+        tree.insert(name, std::fs::read(path)?);
+        let siblings = if name.eq_ignore_ascii_case("2rr") {
+            ["procs", "proc2s", "title"]
+        } else {
+            ["procs", "1i", "title"]
+        };
+        for sibling in siblings {
+            match std::fs::read(path.with_file_name(sibling)) {
+                Ok(bytes) => tree.insert(sibling, bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        return bruker::load_bruker_tree(&tree);
+    }
+    load_from_bytes(name, &std::fs::read(path)?)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

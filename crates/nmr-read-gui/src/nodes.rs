@@ -1,7 +1,7 @@
 use nmr_core::{PeakList, QualityMetrics, Signal1D, Signal2D};
 use nmr_dsp::{
-    ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode,
-    WaveletConfig, WaveletFamily, WindowType,
+    ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode, WaveletConfig,
+    WaveletFamily, WindowType,
 };
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +97,17 @@ pub enum NmrNode {
         transform_f1: bool,
     },
 
+    Reference1D {
+        observed: f64,
+        target: f64,
+        sf_mhz: Option<f64>,
+    },
+    Trace2D {
+        axis: nmr_dsp::plane::Axis,
+        fixed_ppm: f64,
+        projection: Option<nmr_dsp::plane::Projection>,
+    },
+
     // --- Analysis & Outputs ---
     PeakPick {
         snr_threshold: f64,
@@ -141,6 +152,8 @@ impl NmrNode {
             NmrNode::PhaseCorrect { .. } => "Phase Correction",
             NmrNode::BaselineCorrect { .. } => "Baseline Correction",
             NmrNode::Fft2D { .. } => "2D FFT",
+            NmrNode::Reference1D { .. } => "Reference 1D Spectrum",
+            NmrNode::Trace2D { .. } => "2D Slice / Projection",
             NmrNode::PeakPick { .. } => "Peak Picking",
             NmrNode::CompareMetrics { .. } => "Compare SNR / SSIM",
             NmrNode::SpectrumPlot1D { .. } => "1D Spectrum Plot",
@@ -163,16 +176,21 @@ impl NmrNode {
             | NmrNode::SavitzkyGolay { .. }
             | NmrNode::Fft1D { .. }
             | NmrNode::Ifft1D
+            | NmrNode::Reference1D { .. }
             | NmrNode::PhaseCorrect { .. }
             | NmrNode::BaselineCorrect { .. }
             | NmrNode::PeakPick { .. } => &[("Signal", PinKind::Signal1D)],
-            NmrNode::Fft2D { .. } | NmrNode::HeatmapPlot2D { .. } => &[("2D Matrix", PinKind::Signal2D)],
-            NmrNode::CompareMetrics { .. } => {
-                &[("Test", PinKind::Signal1D), ("Reference", PinKind::Signal1D)]
+            NmrNode::Trace2D { .. } | NmrNode::Fft2D { .. } | NmrNode::HeatmapPlot2D { .. } => {
+                &[("2D Matrix", PinKind::Signal2D)]
             }
-            NmrNode::SpectrumPlot1D { .. } => {
-                &[("Signal", PinKind::Signal1D), ("Peaks (opt)", PinKind::PeakList)]
-            }
+            NmrNode::CompareMetrics { .. } => &[
+                ("Test", PinKind::Signal1D),
+                ("Reference", PinKind::Signal1D),
+            ],
+            NmrNode::SpectrumPlot1D { .. } => &[
+                ("Signal", PinKind::Signal1D),
+                ("Peaks (opt)", PinKind::PeakList),
+            ],
         }
     }
 
@@ -180,6 +198,7 @@ impl NmrNode {
         match self {
             NmrNode::Synthetic1D { .. }
             | NmrNode::LoadedDataset1D { .. }
+            | NmrNode::Trace2D { .. }
             | NmrNode::RemoveDigitalFilter { .. }
             | NmrNode::DcOffset { .. }
             | NmrNode::Apodization { .. }
@@ -189,6 +208,7 @@ impl NmrNode {
             | NmrNode::SavitzkyGolay { .. }
             | NmrNode::Fft1D { .. }
             | NmrNode::Ifft1D
+            | NmrNode::Reference1D { .. }
             | NmrNode::PhaseCorrect { .. }
             | NmrNode::BaselineCorrect { .. } => &[("Signal", PinKind::Signal1D)],
             NmrNode::Synthetic2DCosy { .. }
@@ -274,6 +294,7 @@ pub enum NodeOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowPreset {
     EthanolDenoiseCompare,
+    EthanolIntegration,
     PhaseAndBaseline,
     Cosy2D,
 }
@@ -285,6 +306,47 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
 
     let mut snarl = Snarl::new();
     match preset {
+        WorkflowPreset::EthanolIntegration => {
+            let source = snarl.insert_node(
+                pos2(40.0, 100.0),
+                NmrNode::Synthetic1D {
+                    preset: SyntheticPreset::Ethanol,
+                    points: 16384,
+                    sf_mhz: 500.0,
+                    sw_ppm: 10.0,
+                    carrier_ppm: 4.5,
+                    noise_sigma: 0.0,
+                    seed: 42,
+                },
+            );
+            let fft = snarl.insert_node(
+                pos2(340.0, 100.0),
+                NmrNode::Fft1D {
+                    half_first_point: true,
+                },
+            );
+            let plot = snarl.insert_node(
+                pos2(570.0, 100.0),
+                NmrNode::SpectrumPlot1D {
+                    label: "Ethanol / 500 MHz".into(),
+                    visible: true,
+                    show_real: true,
+                    show_imag: false,
+                    show_magnitude: false,
+                    show_baseline: false,
+                },
+            );
+            for (from, to) in [(source, fft), (fft, plot)] {
+                snarl.connect(
+                    OutPinId {
+                        node: from,
+                        output: 0,
+                    },
+                    InPinId { node: to, input: 0 },
+                );
+            }
+            add_cosy(&mut snarl, 385.0);
+        }
         WorkflowPreset::EthanolDenoiseCompare => {
             let clean_src = snarl.insert_node(
                 pos2(40.0, 40.0),
@@ -298,17 +360,33 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                     seed: 42,
                 },
             );
-            let noisy_src = snarl.insert_node(pos2(40.0, 260.0), NmrNode::default_synthetic_ethanol());
+            let noisy_src =
+                snarl.insert_node(pos2(40.0, 260.0), NmrNode::default_synthetic_ethanol());
 
-            let clean_fft = snarl.insert_node(pos2(300.0, 40.0), NmrNode::Fft1D { half_first_point: true });
-            let noisy_fft = snarl.insert_node(pos2(300.0, 210.0), NmrNode::Fft1D { half_first_point: true });
-            let swt = snarl.insert_node(pos2(540.0, 340.0), NmrNode::default_wavelet());
+            let clean_fft = snarl.insert_node(
+                pos2(300.0, 40.0),
+                NmrNode::Fft1D {
+                    half_first_point: true,
+                },
+            );
+            let noisy_fft = snarl.insert_node(
+                pos2(300.0, 210.0),
+                NmrNode::Fft1D {
+                    half_first_point: true,
+                },
+            );
+            let swt = snarl.insert_node(pos2(600.0, 390.0), NmrNode::default_wavelet());
 
-            let cadzow = snarl.insert_node(pos2(280.0, 490.0), NmrNode::default_cadzow());
-            let cadzow_fft = snarl.insert_node(pos2(540.0, 490.0), NmrNode::Fft1D { half_first_point: true });
+            let cadzow = snarl.insert_node(pos2(300.0, 630.0), NmrNode::default_cadzow());
+            let cadzow_fft = snarl.insert_node(
+                pos2(600.0, 680.0),
+                NmrNode::Fft1D {
+                    half_first_point: true,
+                },
+            );
 
             let peaks = snarl.insert_node(
-                pos2(780.0, 390.0),
+                pos2(900.0, 630.0),
                 NmrNode::PeakPick {
                     snr_threshold: 6.0,
                     min_separation_pts: 4,
@@ -316,14 +394,14 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let cmp = snarl.insert_node(
-                pos2(780.0, 120.0),
+                pos2(900.0, 30.0),
                 NmrNode::CompareMetrics {
                     label: "Cadzow vs Clean".into(),
                 },
             );
 
             let plot_noisy = snarl.insert_node(
-                pos2(780.0, 250.0),
+                pos2(900.0, 230.0),
                 NmrNode::SpectrumPlot1D {
                     label: "Noisy Ethanol".into(),
                     visible: true,
@@ -334,7 +412,7 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let plot_cadzow = snarl.insert_node(
-                pos2(1020.0, 460.0),
+                pos2(1200.0, 650.0),
                 NmrNode::SpectrumPlot1D {
                     label: "Cadzow SVD".into(),
                     visible: true,
@@ -345,7 +423,7 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let plot_swt = snarl.insert_node(
-                pos2(780.0, 560.0),
+                pos2(900.0, 425.0),
                 NmrNode::SpectrumPlot1D {
                     label: "Wavelet (Sym4)".into(),
                     visible: false,
@@ -356,20 +434,128 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
 
-            snarl.connect(OutPinId { node: clean_src, output: 0 }, InPinId { node: clean_fft, input: 0 });
-            snarl.connect(OutPinId { node: noisy_src, output: 0 }, InPinId { node: noisy_fft, input: 0 });
-            snarl.connect(OutPinId { node: noisy_fft, output: 0 }, InPinId { node: swt, input: 0 });
-            snarl.connect(OutPinId { node: noisy_src, output: 0 }, InPinId { node: cadzow, input: 0 });
-            snarl.connect(OutPinId { node: cadzow, output: 0 }, InPinId { node: cadzow_fft, input: 0 });
+            snarl.connect(
+                OutPinId {
+                    node: clean_src,
+                    output: 0,
+                },
+                InPinId {
+                    node: clean_fft,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: noisy_src,
+                    output: 0,
+                },
+                InPinId {
+                    node: noisy_fft,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: noisy_fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: swt,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: noisy_src,
+                    output: 0,
+                },
+                InPinId {
+                    node: cadzow,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: cadzow,
+                    output: 0,
+                },
+                InPinId {
+                    node: cadzow_fft,
+                    input: 0,
+                },
+            );
 
-            snarl.connect(OutPinId { node: cadzow_fft, output: 0 }, InPinId { node: peaks, input: 0 });
-            snarl.connect(OutPinId { node: cadzow_fft, output: 0 }, InPinId { node: cmp, input: 0 });
-            snarl.connect(OutPinId { node: clean_fft, output: 0 }, InPinId { node: cmp, input: 1 });
+            snarl.connect(
+                OutPinId {
+                    node: cadzow_fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: peaks,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: cadzow_fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: cmp,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: clean_fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: cmp,
+                    input: 1,
+                },
+            );
 
-            snarl.connect(OutPinId { node: noisy_fft, output: 0 }, InPinId { node: plot_noisy, input: 0 });
-            snarl.connect(OutPinId { node: cadzow_fft, output: 0 }, InPinId { node: plot_cadzow, input: 0 });
-            snarl.connect(OutPinId { node: peaks, output: 0 }, InPinId { node: plot_cadzow, input: 1 });
-            snarl.connect(OutPinId { node: swt, output: 0 }, InPinId { node: plot_swt, input: 0 });
+            snarl.connect(
+                OutPinId {
+                    node: noisy_fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: plot_noisy,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: cadzow_fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: plot_cadzow,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: peaks,
+                    output: 0,
+                },
+                InPinId {
+                    node: plot_cadzow,
+                    input: 1,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: swt,
+                    output: 0,
+                },
+                InPinId {
+                    node: plot_swt,
+                    input: 0,
+                },
+            );
         }
         WorkflowPreset::PhaseAndBaseline => {
             let src = snarl.insert_node(
@@ -385,10 +571,15 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let apod = snarl.insert_node(pos2(280.0, 120.0), NmrNode::default_apodization());
-            let zf = snarl.insert_node(pos2(510.0, 120.0), NmrNode::ZeroFill { multiplier: 2 });
-            let fft = snarl.insert_node(pos2(710.0, 120.0), NmrNode::Fft1D { half_first_point: true });
+            let zf = snarl.insert_node(pos2(550.0, 120.0), NmrNode::ZeroFill { multiplier: 2 });
+            let fft = snarl.insert_node(
+                pos2(830.0, 120.0),
+                NmrNode::Fft1D {
+                    half_first_point: true,
+                },
+            );
             let phase = snarl.insert_node(
-                pos2(910.0, 120.0),
+                pos2(1020.0, 120.0),
                 NmrNode::PhaseCorrect {
                     phi0_deg: 0.0,
                     phi1_deg: 0.0,
@@ -398,7 +589,7 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let bl = snarl.insert_node(
-                pos2(1140.0, 120.0),
+                pos2(1250.0, 120.0),
                 NmrNode::BaselineCorrect {
                     method: BaselineMethod::ArPls,
                     lambda_exp: 6.0,
@@ -406,7 +597,7 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let peaks = snarl.insert_node(
-                pos2(1140.0, 320.0),
+                pos2(1250.0, 384.0),
                 NmrNode::PeakPick {
                     snr_threshold: 8.0,
                     min_separation_pts: 4,
@@ -414,7 +605,7 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                 },
             );
             let plot = snarl.insert_node(
-                pos2(1380.0, 180.0),
+                pos2(1525.0, 180.0),
                 NmrNode::SpectrumPlot1D {
                     label: "Ethylbenzene (Phased + arPLS)".into(),
                     visible: true,
@@ -424,38 +615,127 @@ pub fn build_preset_snarl(preset: WorkflowPreset) -> egui_snarl::Snarl<NmrNode> 
                     show_baseline: true,
                 },
             );
-            snarl.connect(OutPinId { node: src, output: 0 }, InPinId { node: apod, input: 0 });
-            snarl.connect(OutPinId { node: apod, output: 0 }, InPinId { node: zf, input: 0 });
-            snarl.connect(OutPinId { node: zf, output: 0 }, InPinId { node: fft, input: 0 });
-            snarl.connect(OutPinId { node: fft, output: 0 }, InPinId { node: phase, input: 0 });
-            snarl.connect(OutPinId { node: phase, output: 0 }, InPinId { node: bl, input: 0 });
-            snarl.connect(OutPinId { node: bl, output: 0 }, InPinId { node: peaks, input: 0 });
-            snarl.connect(OutPinId { node: bl, output: 0 }, InPinId { node: plot, input: 0 });
-            snarl.connect(OutPinId { node: peaks, output: 0 }, InPinId { node: plot, input: 1 });
-        }
-        WorkflowPreset::Cosy2D => {
-            let src = snarl.insert_node(
-                pos2(40.0, 140.0),
-                NmrNode::Synthetic2DCosy {
-                    rows: 128,
-                    cols: 128,
-                    noise_sigma: 0.05,
-                    seed: 12,
+            snarl.connect(
+                OutPinId {
+                    node: src,
+                    output: 0,
+                },
+                InPinId {
+                    node: apod,
+                    input: 0,
                 },
             );
-            let fft2 = snarl.insert_node(pos2(300.0, 140.0), NmrNode::Fft2D { transform_f1: true });
-            let heat = snarl.insert_node(
-                pos2(560.0, 140.0),
-                NmrNode::HeatmapPlot2D {
-                    label: "2D COSY Magnitude".into(),
-                    visible: true,
-                    use_magnitude: true,
-                    floor_pct: 5.0,
+            snarl.connect(
+                OutPinId {
+                    node: apod,
+                    output: 0,
+                },
+                InPinId { node: zf, input: 0 },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: zf,
+                    output: 0,
+                },
+                InPinId {
+                    node: fft,
+                    input: 0,
                 },
             );
-            snarl.connect(OutPinId { node: src, output: 0 }, InPinId { node: fft2, input: 0 });
-            snarl.connect(OutPinId { node: fft2, output: 0 }, InPinId { node: heat, input: 0 });
+            snarl.connect(
+                OutPinId {
+                    node: fft,
+                    output: 0,
+                },
+                InPinId {
+                    node: phase,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: phase,
+                    output: 0,
+                },
+                InPinId { node: bl, input: 0 },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: bl,
+                    output: 0,
+                },
+                InPinId {
+                    node: peaks,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: bl,
+                    output: 0,
+                },
+                InPinId {
+                    node: plot,
+                    input: 0,
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: peaks,
+                    output: 0,
+                },
+                InPinId {
+                    node: plot,
+                    input: 1,
+                },
+            );
         }
+        WorkflowPreset::Cosy2D => add_cosy(&mut snarl, 140.0),
     }
     snarl
+}
+
+fn add_cosy(snarl: &mut egui_snarl::Snarl<NmrNode>, y: f32) {
+    use egui::pos2;
+    use egui_snarl::{InPinId, OutPinId};
+
+    let src = snarl.insert_node(
+        pos2(40.0, y),
+        NmrNode::Synthetic2DCosy {
+            rows: 128,
+            cols: 128,
+            noise_sigma: 0.05,
+            seed: 12,
+        },
+    );
+    let fft2 = snarl.insert_node(pos2(340.0, y), NmrNode::Fft2D { transform_f1: true });
+    let heat = snarl.insert_node(
+        pos2(570.0, y),
+        NmrNode::HeatmapPlot2D {
+            label: "2D COSY Magnitude".into(),
+            visible: true,
+            use_magnitude: true,
+            floor_pct: 5.0,
+        },
+    );
+    snarl.connect(
+        OutPinId {
+            node: src,
+            output: 0,
+        },
+        InPinId {
+            node: fft2,
+            input: 0,
+        },
+    );
+    snarl.connect(
+        OutPinId {
+            node: fft2,
+            output: 0,
+        },
+        InPinId {
+            node: heat,
+            input: 0,
+        },
+    );
 }

@@ -1,3 +1,4 @@
+mod measure;
 use clap::{Parser, Subcommand, ValueEnum};
 use nmr_core::{Domain, compute_metrics};
 use nmr_dsp::{
@@ -6,11 +7,14 @@ use nmr_dsp::{
     fft_1d, generate_synthetic_fid, pick_peaks, remove_digital_filter, subtract_baseline,
     wavelet_denoise, zero_fill,
 };
-use nmr_io::export::{export_csv, export_peaks_csv};
+use nmr_io::export::{export_axis_csv, export_csv, export_peaks_csv};
 use nmr_io::jcamp::write_jcamp_dx;
 use nmr_io::pipe::write_nmrpipe_1d;
 use nmr_io::{LoadedDataset, load_from_path};
 use std::path::PathBuf;
+
+mod output;
+mod plane;
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +30,8 @@ struct Cli {
 #[derive(Clone, Copy, ValueEnum)]
 enum ExportFormat {
     Csv,
+    /// CSV with an axis metadata comment for reimport.
+    AxisCsv,
     Jdx,
     Pipe,
 }
@@ -39,6 +45,8 @@ enum PresetArg {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Measure named or auto-detected regions, normalize areas and suggest simple line patterns
+    Quantify(measure::Quantify),
     /// Inspect an NMR file or experiment directory (Bruker, Varian, JEOL, Spinsolve, NMRPipe, JCAMP-DX, Sparky, nmrML, ZIP)
     Inspect {
         path: PathBuf,
@@ -51,6 +59,27 @@ enum Commands {
         input: PathBuf,
         #[arg(long)]
         remove_df: bool,
+        /// Set observing MHz. Preserve sample times for FIDs and ppm bins for spectra.
+        #[arg(long)]
+        sf_mhz: Option<f64>,
+        /// Override the carrier ppm for a time-domain input.
+        #[arg(long, allow_negative_numbers = true)]
+        carrier_ppm: Option<f64>,
+        /// Translate the spectrum from an observed shift to its reference.
+        #[arg(long, num_args = 2, value_names = ["OBSERVED", "TARGET"], allow_negative_numbers = true)]
+        reference_ppm: Vec<f64>,
+        /// Include physical axis metadata as a leading CSV comment.
+        #[arg(long, requires = "out_csv")]
+        axis_csv: bool,
+        /// Zero fill to the next power of two at least this multiple of input size.
+        #[arg(long, requires = "fft", value_parser = clap::value_parser!(u8).range(1..=16))]
+        fill_factor: Option<u8>,
+        /// Override the SNR threshold for peak picking.
+        #[arg(long, default_value_t = 5.0)]
+        peak_snr: f64,
+        /// Minimum separation of picked peaks, in samples.
+        #[arg(long, default_value_t = 4)]
+        peak_gap: usize,
         #[arg(long)]
         lb_hz: Option<f64>,
         #[arg(long, default_value_t = false)]
@@ -95,6 +124,9 @@ enum Commands {
         #[arg(long, default_value_t = 0.25)]
         noise: f64,
     },
+    /// Pick peaks on a 2D spectrum and export calibrated 1D slices or projections.
+    #[command(name = "analyze2d")]
+    Analyze2d(plane::Analyze2d),
 }
 
 fn inspection_json(dataset: &LoadedDataset) -> serde_json::Value {
@@ -125,6 +157,7 @@ fn inspection_json(dataset: &LoadedDataset) -> serde_json::Value {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Quantify(options) => options.run()?,
         Commands::Inspect { path, json } => {
             let ds = load_from_path(&path)?;
             if json {
@@ -162,6 +195,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Process {
             input,
             remove_df,
+            sf_mhz,
+            carrier_ppm,
+            reference_ppm,
+            axis_csv,
+            fill_factor,
+            peak_snr,
+            peak_gap,
             lb_hz,
             fft,
             auto_phase,
@@ -173,6 +213,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out_peaks,
         } => {
             let mut sig = load_from_path(&input)?.into_1d()?;
+            output::validate([&input], out_csv.iter().chain(&out_peaks))?;
+            if let Some(sf) = sf_mhz {
+                sig.set_observe_frequency(sf)?;
+            }
+            if let Some(ppm) = carrier_ppm {
+                if sig.domain != Domain::Time || !ppm.is_finite() {
+                    return Err(
+                        "--carrier-ppm requires a finite shift and a time-domain input".into(),
+                    );
+                }
+                sig.meta.axis.carrier_ppm = ppm;
+                sig.meta.axis.offset_ppm = None;
+            }
+            if !peak_snr.is_finite() || peak_snr < 1.0 || peak_gap == 0 {
+                return Err(
+                    "Use a finite --peak-snr of at least 1 and a positive --peak-gap".into(),
+                );
+            }
+            if fill_factor.is_some() && sig.domain != Domain::Time {
+                return Err("--fill-factor requires a time-domain input".into());
+            }
             if sig.domain == Domain::Time
                 && !fft
                 && (auto_phase || baseline_lambda.is_some() || out_peaks.is_some())
@@ -231,7 +292,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     sig = apod;
                 }
                 if fft {
-                    sig = zero_fill(&sig, 0, 2);
+                    sig = zero_fill(&sig, 0, usize::from(fill_factor.unwrap_or(2)));
                     sig = fft_1d(&sig, true);
                 }
             } else if let Some(scale) = wavelet_scale {
@@ -257,7 +318,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            let peaks = (sig.domain == Domain::Frequency).then(|| pick_peaks(&sig, 5.0, 4, false));
+            if let [observed, target] = reference_ppm.as_slice() {
+                sig.reference_ppm(*observed, *target)?;
+            }
+            let peaks = (sig.domain == Domain::Frequency)
+                .then(|| pick_peaks(&sig, peak_snr, peak_gap, false));
             let m = compute_metrics(&sig.real(), None);
             print!(
                 "Processed {} points ({:?}) | SNR={:.2} dB",
@@ -271,7 +336,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!();
 
             if let Some(csv_path) = out_csv {
-                std::fs::write(&csv_path, export_csv(&sig))?;
+                std::fs::write(
+                    &csv_path,
+                    if axis_csv {
+                        export_axis_csv(&sig)
+                    } else {
+                        export_csv(&sig)
+                    },
+                )?;
                 println!("Wrote spectrum CSV -> {}", csv_path.display());
             }
             if let (Some(pk_path), Some(peaks)) = (out_peaks, peaks) {
@@ -281,7 +353,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Convert { input, to, output } => {
             let sig = load_from_path(&input)?.into_1d()?;
+            output::validate([&input], [&output])?;
             match to {
+                ExportFormat::AxisCsv => std::fs::write(&output, export_axis_csv(&sig))?,
                 ExportFormat::Csv => std::fs::write(&output, export_csv(&sig))?,
                 ExportFormat::Jdx => std::fs::write(&output, write_jcamp_dx(&sig))?,
                 ExportFormat::Pipe => std::fs::write(&output, write_nmrpipe_1d(&sig))?,
@@ -358,6 +432,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 m_cad.ssim.unwrap_or(0.0)
             );
         }
+        Commands::Analyze2d(args) => args.run()?,
     }
     Ok(())
 }

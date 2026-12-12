@@ -2,9 +2,13 @@
 
 # NMR-READ
 
-[English](README.md) · **简体中文** · [下载 v0.1.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.1.0) · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
+[English](README.md) · **简体中文** · [下载 v0.2.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.2.0) · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
 
-NMR-READ 是用于读取、处理和对比 1D、2D 核磁共振数据的 Rust 工作台。可以在桌面或浏览器中搭建处理节点图，也可以用命令行查看采集参数、处理一维谱和对指定谱段积分。
+NMR-READ 是用 Rust 编写的一维、二维核磁共振工作台。可以在桌面和浏览器中读谱、积分、查看交叉峰，搭建可复用的处理流程，也能用命令行批量比较多个样本。
+
+[![一维积分工作台，展示乙醇三组峰的局部放大图、峰间距及相对积分](docs/assets/integrals.png)](docs/assets/integrals.png)
+
+**从 500 MHz 乙醇示例开始。** [打开网页版](https://felixjiashengfu.github.io/NMR-READ/)或[下载单文件离线 HTML](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-offline.html)。把 CH₃ 的积分定为 3，比较 CH₂、OH 的相对面积，再切换到 **2D Explorer**，点选 COSY 交叉峰。[命令行实操与预期结果](docs/ANALYSIS.md)
 
 [快速开始](#快速开始) · [典型工作流](#典型工作流) · [支持的格式](#支持的格式) · [去噪基准](#去噪基准) · [数学与架构](#数学与架构) · [验证](#验证)
 
@@ -16,10 +20,10 @@ NMR-READ 是用于读取、处理和对比 1D、2D 核磁共振数据的 Rust �
 
 | 平台 | 架构 | 下载 |
 | --- | --- | --- |
-| **Windows** | `x86_64` | [`NMR-READ-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-windows-x86_64.zip) |
-| **macOS** | Apple 芯片 `aarch64` | [`NMR-READ-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` | [`NMR-READ-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` | [`NMR-READ-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-linux-x86_64.tar.gz) |
+| **Windows** | `x86_64` | [`NMR-READ-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-windows-x86_64.zip) |
+| **macOS** | Apple 芯片 `aarch64` | [`NMR-READ-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` | [`NMR-READ-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` | [`NMR-READ-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-linux-x86_64.tar.gz) |
 
 - 在 **Windows** 上双击 `nmr-read-gui.exe`，或在解压目录的 PowerShell 中运行 `.\nmr-read.exe --help`。桌面工作台需要支持 OpenGL 的显卡驱动。
 - 在 **macOS** 上用访达打开 `NMR-READ.app`，或在解压目录的终端中运行 `./nmr-read --help`。
@@ -29,13 +33,13 @@ macOS 应用采用临时签名（ad hoc），未使用 Developer ID 签名，也
 
 ### 校验下载文件
 
-计算压缩包的 SHA-256，并与校验清单中同名文件一行的值比对。按需替换示例里的文件名。[`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/SHA256SUMS.txt)
+计算压缩包的 SHA-256，并与校验清单中同名文件一行的值比对。按需替换示例里的文件名。[`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/SHA256SUMS.txt)
 
 | 平台 | 命令 |
 | --- | --- |
-| Windows（PowerShell） | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.1.0-windows-x86_64.zip` |
-| macOS | `shasum -a 256 NMR-READ-v0.1.0-macos-aarch64.tar.gz` |
-| Linux | `sha256sum NMR-READ-v0.1.0-linux-x86_64.tar.gz` |
+| Windows（PowerShell） | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.2.0-windows-x86_64.zip` |
+| macOS | `shasum -a 256 NMR-READ-v0.2.0-macos-aarch64.tar.gz` |
+| Linux | `sha256sum NMR-READ-v0.2.0-linux-x86_64.tar.gz` |
 
 ### 在浏览器中试用
 
@@ -57,9 +61,21 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 
 [![NMR-READ 工作台实拍，展示乙醇节点图、含噪谱、Cadzow 去噪谱和寻峰标记](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
 
-默认预设从同一条合成 ¹H 乙醇 FID 分出 FFT、小波和 Cadzow 处理支路。下方绘图区展示含噪谱、Cadzow 去噪谱和寻峰标记。[命令行基准](#去噪基准)另用固定种子的合成数据，与已知无噪参考谱比较。
+在 **Presets** 中选择乙醇去噪对比预设，从同一条合成 ¹H 乙醇 FID 分出 FFT、小波和 Cadzow 处理支路。下方绘图区展示含噪谱、Cadzow 去噪谱和寻峰标记。[命令行基准](#去噪基准)另用固定种子的合成数据，与已知无噪参考谱比较。
 
 ## 典型工作流
+
+### 从积分到交叉峰
+
+| 目标 | 工作台操作 |
+| --- | --- |
+| 多区间积分 | 在 **1D Integrals** 里按节点编号选谱。点击实部谱线的两个边界或用 **Auto regions** 自动选区。可在表中修改名称和范围，点 **Ref** 选参考区并设定数值。**Local baseline** 扣除端点连线形成的局部基线。 |
+| 检查峰型 | 看局部放大图或按 **Zoom**。峰型和平均线间距是供复核的提示。缺少观测频率时请通过 **Set MHz** 填入实际值。用 **Spectrum + axis CSV** 导出可在重读时保留谱轴。 |
+| 寻找交叉峰 | 在 **2D Explorer** 选择实部正峰、负峰、正负峰或模值，调节阈值后点选热图或候选表。两轴可比时，**Mask** 可排除对角线附近的峰心。显示阈值仅影响图像。 |
+| 查看切片 | 切换 F2 行、F1 列或投影。点 **Analyze trace** 新建关联节点，直接进入一维实部积分。可导出 CSV 或 NMRPipe。复数切片在模值预览下仍保留原始实部与虚部。 |
+| 恢复分析 | **File → Save Workflow** 保存节点图、所选输出、积分区间、归一化和二维设置。原始文件另存，恢复时一起打开。旧版工作流仍可读取。 |
+
+[![二维 COSY 候选峰、化学位移和选中位置的 F2 行切片](docs/assets/explorer.png)](docs/assets/explorer.png)
 
 ### 打开内置预设
 
@@ -67,6 +83,7 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 
 | 预设 | 可以观察什么 |
 | --- | --- |
+| **Ethanol integration · 3:2:1** | 启动时加载的高分辨率合成乙醇一维谱及合成 COSY 二维谱。 |
 | **1H Ethanol: Noisy vs Wavelet vs Cadzow** | 分别切换绘图节点的可见性，对比 CH₃ 三重峰和 CH₂ 四重峰在两种去噪结果中的变化。 |
 | **1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline** | 沿节点图查看切趾、FFT、自动相位校正和基线校正。 |
 | **2D COSY FFT & Heatmap** | 在 F1/F2 热图中查看对角峰和成对的交叉峰。 |
@@ -74,7 +91,7 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 ### 处理自己的谱图
 
 1. 将支持的文件或 ZIP 拖入画布，或选择 **File → Open File / ZIP / Workflow…**。桌面端可用 **File → Open Bruker / Varian / Spinsolve Folder…** 打开解压的实验目录。
-2. 将 1D FID 节点经过 **1D FFT** 接到 **1D Spectrum Plot**。已在频域的谱图可以直接连接。对仍需变换的 2D 维度使用 **2D FFT**，再接入 **2D Heatmap Plot**。
+2. 导入后会打开对应的分析页。时域数据自动生成可编辑的 FFT 预览。一维数据带群延迟时先校正数字滤波。**Workflow** 中保留原始节点，可以接入相位和基线校正，再回到 **1D Integrals** 选择相应输出。**Reference 1D** 可把实测峰移到目标 ppm。
 3. 把 **Peak Picking** 接到已在频域的一维谱。通过 **File** 将当前 1D 谱导出为 CSV、JCAMP-DX 或 NMRPipe，也可单独导出 CSV 峰表。
 4. 保存 `.nmrflow.json` 可复用节点图。保留原始数据，恢复引用外部数据的工作流时一并重新打开对应数据集。
 
@@ -102,11 +119,13 @@ cargo run --locked --release -p nmr-read-cli -- integrate spectrum.csv --from-pp
 
 处理 FID 时，先加 `--fft`，再请求相位校正、基线校正或 ppm 峰表导出。若要保存时域信号，省略 `--fft` 并使用 `--out-csv`，输出时间单位为秒。
 
+用 `quantify --also` 对多份谱图做同区间积分，用 `analyze2d` 提取交叉峰、切片和投影。[可复现实例](docs/ANALYSIS.md)附预期数值。相对积分仅代表面积比，解释峰型或做归属前请检查相位、基线、重叠和分辨率。
+
 ## 支持的格式
 
 | 格式 | 输入 | 支持范围 |
 | --- | --- | --- |
-| **Bruker TopSpin** | `acqus`、`fid` 或 `ser`、`acqu2s`、`procs` 与 `pdata/1/1r` 及可选的 `1i` | 原始 1D、2D 和已处理 1D。原始和已处理数据分别使用各自的字节序与缩放参数。数字滤波延迟取 `GRPDLY`，缺失时查 75 组 `DSPFVS`/`DECIM`。 |
+| **Bruker TopSpin** | `acqus`、`fid` 或 `ser`、`acqu2s`、`procs` 与 `1r` 及可选的 `1i`，或 `2rr`、`procs`、`proc2s` | 原始 1D、2D 和已处理 1D、二维实部。读取 `2rr` 时打开或压缩相应的处理目录。整个实验目录优先读原始数据。原始和已处理数据分别使用各自的字节序与缩放参数。数字滤波延迟取 `GRPDLY`，缺失时查 75 组 `DSPFVS`/`DECIM`。 |
 | **Varian / Agilent** | `procpar` 和 `fid` | 读取大端的 1D 和受支持的 2D 轨迹，样本类型为 `i16`、`i32` 或 `f32`。 |
 | **JEOL Delta** | `.jdf` | 支持 1D 实数或复数及部分 2D 实数或双分量瓦片式 `f32`/`f64`。超复数、超过 2D 的布局，以及裁剪的 2D 或频域轴会返回错误。 |
 | **NMRPipe** | `.fid`、`.ft1`、`.ft2` | 一维读写。二维支持转置、实数间接维及实数或复数直接维。间接维交错正交数据会返回错误。 |

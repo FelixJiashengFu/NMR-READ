@@ -168,12 +168,218 @@ fn parse_bruker_usize(map: &BTreeMap<String, String>, key: &str) -> Option<usize
     map.get(key).and_then(|s| s.parse::<usize>().ok())
 }
 
-/// Load a Bruker TopSpin dataset (1D `fid`, 2D `ser`, or processed `pdata/1/1r`+`1i`).
+/// Resolve the binary and all of its sidecars together. Plain basename lookup
+/// can silently borrow calibration parameters from a different processing run.
+fn processed_files(tree: &VirtualTree) -> Result<BTreeMap<String, &[u8]>> {
+    let mut candidates = Vec::new();
+    for key in tree.files.keys() {
+        let (dir, name) = key.rsplit_once('/').unwrap_or(("", key));
+        if name.eq_ignore_ascii_case("2rr") || name.eq_ignore_ascii_case("1r") {
+            let priority = match dir.to_ascii_lowercase().as_str() {
+                "" => 0,
+                d if d == "pdata/1" || d.ends_with("/pdata/1") => 1,
+                _ => 2,
+            };
+            candidates.push((priority, dir));
+        }
+    }
+    candidates.sort_unstable();
+    let Some(&(priority, dir)) = candidates.first() else {
+        return Err(NmrIoError::MissingFile("fid, ser, 1r or 2rr".into()));
+    };
+    if candidates.get(1).is_some_and(|c| c.0 == priority) {
+        return Err(bruker_malformed(
+            "Multiple processed datasets; open or ZIP one pdata/<procno> folder".into(),
+        ));
+    }
+    let mut files = BTreeMap::new();
+    for (key, bytes) in &tree.files {
+        let (parent, name) = key.rsplit_once('/').unwrap_or(("", key));
+        let name = name.to_ascii_lowercase();
+        if dir == parent
+            && matches!(
+                name.as_str(),
+                "1r" | "1i" | "2rr" | "procs" | "proc2s" | "title"
+            )
+            && files.insert(name, bytes.as_slice()).is_some()
+        {
+            return Err(bruker_malformed(format!("Ambiguous file '{key}'")));
+        }
+    }
+    // Legacy drag-and-drop trees put only 1r and 1i under pdata/1.
+    if dir == "pdata/1"
+        && files.contains_key("1r")
+        && !files.contains_key("procs")
+        && let Some(p) = tree.files.get("procs")
+    {
+        files.insert("procs".into(), p.as_slice());
+    }
+    Ok(files)
+}
+
+type Params = BTreeMap<String, String>;
+
+fn processed_encoding(p: &Params) -> Result<(Endian, i32, i32)> {
+    let code = |key: &str| -> Result<i32> {
+        match p.get(key) {
+            None => Ok(0),
+            Some(s) => s
+                .parse()
+                .map_err(|_| bruker_malformed(format!("Invalid procs {key}={s}"))),
+        }
+    };
+    let endian = match code("BYTORDP")? {
+        0 => Endian::Little,
+        1 => Endian::Big,
+        v => return Err(bruker_malformed(format!("Invalid procs BYTORDP={v}"))),
+    };
+    // Preserve compatibility with files using the acquisition spelling DTYPA.
+    let word_type = code(if p.contains_key("DTYPP") {
+        "DTYPP"
+    } else {
+        "DTYPA"
+    })?;
+    if !(0..=2).contains(&word_type) {
+        return Err(bruker_malformed(format!(
+            "Unsupported procs DTYPP={word_type}"
+        )));
+    }
+    let nc = code("NC_proc")?;
+    if !2.0_f64.powi(nc).is_normal() {
+        return Err(bruker_malformed(format!("Invalid procs NC_proc={nc}")));
+    }
+    Ok((endian, word_type, nc))
+}
+
+/// The status parameters describe the *stored* plane, including for strip
+/// transforms. FTSIZE may differ from SI. A pseudo-2D series has no second
+/// ppm axis and must not be presented as a frequency-frequency spectrum.
+fn processed_dimension(
+    file: &str,
+    p: &Params,
+    acqu: Option<&Params>,
+) -> Result<(usize, usize, AxisMeta)> {
+    let invalid = |key: &str| bruker_malformed(format!("Missing or invalid {file} {key} for 2rr"));
+    let number = |key: &str| {
+        p.get(key)
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| invalid(key))
+    };
+    if p.get("FT_mod").is_some_and(|v| v == "0")
+        || p.get("AXUNIT").is_some_and(|v| {
+            !v.is_empty() && !v.eq_ignore_ascii_case("ppm") && !v.eq_ignore_ascii_case("hz")
+        })
+    {
+        return Err(bruker_malformed(format!(
+            "{file} is not a frequency axis; pseudo-2D and partially processed 2rr are unsupported"
+        )));
+    }
+    let size = parse_bruker_usize(p, "SI")
+        .filter(|&n| n > 0)
+        .ok_or_else(|| invalid("SI"))?;
+    let tile = match parse_bruker_usize(p, "XDIM").ok_or_else(|| invalid("XDIM"))? {
+        0 => size,
+        tile => tile,
+    };
+    let sf = number("SF")?;
+    let sw = number("SW_p")?;
+    let offset = number("OFFSET")?;
+    let width = sw / sf;
+    if sf <= 0.0 || sw <= 0.0 || !width.is_normal() || !(offset - width).is_finite() {
+        return Err(invalid("SF/SW_p"));
+    }
+    let nucleus = p
+        .get("AXNUC")
+        .filter(|s| !s.is_empty())
+        .or_else(|| acqu?.get("NUC1"))
+        .cloned()
+        .unwrap_or_default();
+    let axis = AxisMeta {
+        nucleus,
+        spectrometer_freq_mhz: sf,
+        spectral_width_hz: sw,
+        offset_ppm: Some(offset),
+        carrier_ppm: offset - 0.5 * width,
+    };
+    Ok((size, tile, axis))
+}
+
+/// Both tiles and points inside a tile are ordered F1-major, F2-fastest.
+/// Decode directly into complex storage to avoid a second complete plane.
+fn read_2rr(
+    bytes: &[u8],
+    p: &Params,
+    p2: &Params,
+    mut meta: AcquisitionParams,
+    acqu2: Option<&Params>,
+) -> Result<LoadedDataset> {
+    let (cols, tile_cols, f2) = processed_dimension("procs", p, Some(&meta.vendor_params))?;
+    let (rows, tile_rows, f1) = processed_dimension("proc2s", p2, acqu2)?;
+    let (endian, word_type, nc) = processed_encoding(p)?;
+    let word = bruker_word_size(word_type);
+    let expected = rows
+        .checked_next_multiple_of(tile_rows)
+        .and_then(|r| r.checked_mul(cols.checked_next_multiple_of(tile_cols)?))
+        .and_then(|n| n.checked_mul(word))
+        .ok_or_else(|| bruker_malformed("2rr padded shape overflows".into()))?;
+    if bytes.len() != expected {
+        return Err(bruker_malformed(format!(
+            "2rr size mismatch: SI {rows}x{cols}, XDIM {tile_rows}x{tile_cols} requires {expected} bytes, have {}",
+            bytes.len()
+        )));
+    }
+    let scale = 2.0_f64.powi(nc);
+    let mut data = Vec::new();
+    data.try_reserve_exact(rows * cols)
+        .map_err(|_| bruker_malformed("2rr matrix too large for memory".into()))?;
+    data.resize(rows * cols, Complex64::default());
+    let mut reader = BinReader::new(bytes, endian, "Bruker 2rr");
+    for r0 in (0..rows).step_by(tile_rows) {
+        for c0 in (0..cols).step_by(tile_cols) {
+            let height = tile_rows.min(rows - r0);
+            let width = tile_cols.min(cols - c0);
+            for row in r0..r0 + height {
+                let start = row * cols + c0;
+                for z in &mut data[start..start + width] {
+                    let v = match word_type {
+                        2 => reader.read_f64()?,
+                        1 => f64::from(reader.read_f32()?),
+                        _ => f64::from(reader.read_i32()?),
+                    };
+                    z.re = v * scale;
+                    if !z.re.is_finite() {
+                        return Err(bruker_malformed("Non-finite intensity in 2rr".into()));
+                    }
+                }
+                reader.skip((tile_cols - width) * word)?;
+            }
+            reader.skip((tile_rows - height) * tile_cols * word)?;
+        }
+    }
+    meta.axis = f2;
+    meta.indirect_axis = Some(f1);
+    for (k, v) in p2 {
+        meta.vendor_params.insert(format!("proc2s.{k}"), v.clone());
+    }
+    Ok(LoadedDataset::D2(Signal2D::new(
+        rows,
+        cols,
+        data,
+        Domain::Frequency,
+        Domain::Frequency,
+        meta,
+    )))
+}
+
+/// Load a Bruker TopSpin dataset. A raw `ser` or `fid` takes precedence.
+/// To open processed `1r` with optional `1i`, or the real plane `2rr`, select
+/// the containing `pdata/<procno>` directory or a ZIP of that directory.
 ///
 /// Raw files (`fid`/`ser`) are decoded with acquisition parameters: byte order
 /// from `BYTORDA` and type from `acqus.DTYPA`, and their axis metadata comes
-/// from `acqus`/`acqu2s` only. Processed `1r`/`1i` files use `BYTORDP` and
-/// `procs.DTYPA`/`NC_proc` from `procs`. `TD` counts stored real values
+/// from `acqus`/`acqu2s` only. Processed files use `BYTORDP`, `DTYPP` and
+/// `NC_proc` from `procs`. `TD` counts stored real values
 /// (real+imaginary), so a 1D FID has `TD/2` complex points; bytes beyond the
 /// declared `TD` words are disk padding, not samples. A declared shape whose
 /// bytes are missing is an error, never zero-filled.
@@ -183,17 +389,22 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         .map(parse_bruker_params)
         .unwrap_or_default();
     let acqu2s = tree.get("acqu2s").map(parse_bruker_params);
-    let procs = tree.get("procs").or_else(|| tree.get("pdata/1/procs")).map(parse_bruker_params);
-    let proc2s = tree.get("proc2s").or_else(|| tree.get("pdata/1/proc2s")).map(parse_bruker_params);
-
-    let title = tree
-        .get("pdata/1/title")
+    let processed = if tree.contains("ser") || tree.contains("fid") {
+        None
+    } else {
+        Some(processed_files(tree)?)
+    };
+    let file = |name: &str| match &processed {
+        Some(files) => files.get(name).copied(),
+        None => tree.get(&format!("pdata/1/{name}")),
+    };
+    let procs = file("procs").map(parse_bruker_params);
+    let title = file("title")
         .map(|b| String::from_utf8_lossy(b).trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tree.root_name.clone());
 
-    // Raw axes come from acquisition parameters only; the processed axis is
-    // built inside the `1r` branch from `procs`. Passing `procs` for raw data
+    // Raw axes come from acquisition parameters only. Passing `procs` here
     // would leak processed `SW_p`/`OFFSET`/`SF` into a time-domain dataset.
     let raw_axis = build_bruker_axis(&acqus, None);
     let indirect_axis = acqu2s
@@ -222,9 +433,6 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         }
     }
 
-    // `proc2s` is intentionally unused: `ser` is raw, so its axis comes from
-    // `acqu2s`, never from processed parameters.
-    let _ = proc2s;
     let make_meta = |axis: AxisMeta,
                      indirect_axis: Option<AxisMeta>,
                      group_delay: Option<f64>|
@@ -377,21 +585,26 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         return Ok(LoadedDataset::D1(Signal1D::new(data, Domain::Time, meta)));
     }
 
-    // 1D processed spectrum (`pdata/1/1r` + optional `1i`). Processed files
-    // use BYTORDP/DTYPA/NC_proc from procs and the procs axis (SW_p, SF,
+    let p = procs
+        .as_ref()
+        .ok_or_else(|| NmrIoError::MissingFile("procs".into()))?;
+    if let Some(bytes) = file("2rr") {
+        let p2 = file("proc2s")
+            .map(parse_bruker_params)
+            .ok_or_else(|| NmrIoError::MissingFile("proc2s for 2rr".into()))?;
+        let meta = make_meta(raw_axis, None, None);
+        return read_2rr(bytes, p, &p2, meta, acqu2s.as_ref());
+    }
+
+    // 1D processed spectrum (`1r` + optional `1i`). Processed files
+    // use BYTORDP/DTYPP/NC_proc from procs and the procs axis (SW_p, SF,
     // OFFSET = ppm of the first processed point; bin spacing is SW/SI,
     // applied by the core axis code). `SI` (when declared) is the number of
     // stored points: trailing words beyond SI are padding, and a short
     // 1r/1i is an error rather than zero-filled. A wholly absent 1i is a
     // legitimately real-only spectrum, so its imaginary part is zero.
-    if let Some(r_bytes) = tree.get("pdata/1/1r") {
-        let p = procs.as_ref().ok_or_else(|| NmrIoError::MissingFile("pdata/1/procs".into()))?;
-        let endian = bruker_endian(p, "BYTORDP");
-        let dtypa = bruker_dtypa(p, "DTYPA");
-        let nc_proc = p
-            .get("NC_proc")
-            .and_then(|s| s.parse::<i32>().ok())
-            .unwrap_or(0);
+    if let Some(r_bytes) = file("1r") {
+        let (endian, dtypa, nc_proc) = processed_encoding(p)?;
         let si = parse_bruker_usize(p, "SI").filter(|&n| n > 0);
         let mut real_vals = read_bruker_numbers(r_bytes, endian, dtypa, nc_proc)?;
         if let Some(n) = si {
@@ -404,7 +617,7 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
             real_vals.truncate(n);
         }
         let npts = real_vals.len();
-        let imag_vals = if let Some(i_bytes) = tree.get("pdata/1/1i") {
+        let imag_vals = if let Some(i_bytes) = file("1i") {
             let mut v = read_bruker_numbers(i_bytes, endian, dtypa, nc_proc)?;
             if v.len() < npts {
                 return Err(bruker_malformed(format!(
@@ -429,15 +642,17 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         return Ok(LoadedDataset::D1(sig));
     }
 
-    Err(NmrIoError::MissingFile("fid, ser, or pdata/1/1r".into()))
+    Err(NmrIoError::MissingFile("fid, ser, 1r or 2rr".into()))
 }
 
 /// `offset_ppm` is procs `OFFSET` verbatim: the ppm of the first processed
 /// point. Consumers derive the remaining points with the physical bin
 /// spacing `SW/N` (core `AxisMeta`), not `SW/(N-1)`.
 fn build_bruker_axis(acqu: &BTreeMap<String, String>, procs: Option<&BTreeMap<String, String>>) -> AxisMeta {
-    let nucleus = acqu
-        .get("NUC1")
+    let nucleus = procs
+        .and_then(|p| p.get("AXNUC"))
+        .filter(|s| !s.is_empty())
+        .or_else(|| acqu.get("NUC1"))
         .cloned()
         .unwrap_or_else(|| "1H".to_string());
     let sf = procs

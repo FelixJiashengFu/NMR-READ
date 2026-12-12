@@ -2,9 +2,13 @@
 
 # NMR-READ
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.1.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.1.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.2.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.2.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
 
-NMR-READ is a Rust workbench for reading, processing, and comparing 1D and 2D NMR data. Build a processing graph in the desktop or browser Studio, or use the CLI to inspect a dataset, process a 1D spectrum, or integrate a region.
+NMR-READ reads and processes 1D and 2D NMR data in Rust. Explore spectra in the browser or desktop Studio, build a reusable processing graph and run the same analysis on multiple spectra with the CLI.
+
+[![The 1D Integrals screen shows three enlarged ethanol signals, measured spacings and relative integrals](docs/assets/integrals.png)](docs/assets/integrals.png)
+
+**Try the 500 MHz ethanol demo.** Open [Web Studio](https://felixjiashengfu.github.io/NMR-READ/) or [download the standalone offline HTML](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-offline.html). The CH₃ integral is set to 3. Compare the CH₂ and OH areas, then switch to **2D Explorer** and click a COSY cross-peak. [Worked CLI examples](docs/ANALYSIS.md)
 
 [Quick start](#quick-start) · [Workflows](#workflows) · [Supported formats](#supported-formats) · [Denoising benchmark](#denoising-benchmark) · [Math and architecture](#math-and-architecture) · [Verification](#verification)
 
@@ -16,10 +20,10 @@ Choose your platform and extract the archive. Each download contains both tools 
 
 | Platform | Architecture | Download |
 | --- | --- | --- |
-| **Windows** | `x86_64` | [`NMR-READ-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` | [`NMR-READ-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` | [`NMR-READ-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` | [`NMR-READ-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/NMR-READ-v0.1.0-linux-x86_64.tar.gz) |
+| **Windows** | `x86_64` | [`NMR-READ-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` | [`NMR-READ-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` | [`NMR-READ-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` | [`NMR-READ-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-linux-x86_64.tar.gz) |
 
 - On **Windows**, double-click `nmr-read-gui.exe` or run `.\nmr-read.exe --help` in PowerShell from the extracted folder. The Studio needs an OpenGL-capable graphics driver.
 - On **macOS**, open `NMR-READ.app` in Finder or run `./nmr-read --help` in Terminal from the extracted folder.
@@ -29,13 +33,13 @@ The macOS app is signed ad hoc and ships without Developer ID signing or Apple n
 
 ### Verify an archive
 
-Compute your archive's SHA-256 and compare it with the line for the same filename. Substitute your filename if it differs from the example. [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.1.0/SHA256SUMS.txt)
+Compute your archive's SHA-256 and compare it with the line for the same filename. Substitute your filename if it differs from the example. [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/SHA256SUMS.txt)
 
 | Platform | Command |
 | --- | --- |
-| Windows (PowerShell) | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.1.0-windows-x86_64.zip` |
-| macOS | `shasum -a 256 NMR-READ-v0.1.0-macos-aarch64.tar.gz` |
-| Linux | `sha256sum NMR-READ-v0.1.0-linux-x86_64.tar.gz` |
+| Windows (PowerShell) | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.2.0-windows-x86_64.zip` |
+| macOS | `shasum -a 256 NMR-READ-v0.2.0-macos-aarch64.tar.gz` |
+| Linux | `sha256sum NMR-READ-v0.2.0-linux-x86_64.tar.gz` |
 
 ### Try it in the browser
 
@@ -57,14 +61,27 @@ On Ubuntu, the native CI build installs `libgtk-3-dev`, `libxkbcommon-dev`, and 
 
 [![NMR-READ Studio showing the default ethanol node graph and a spectrum plot with noisy and Cadzow traces and picked peaks](docs/assets/studio-preview.png)](docs/assets/studio-preview.png)
 
-The default Studio preset branches from a synthetic ¹H ethanol FID through FFT, wavelet, and Cadzow processing. The lower panel shows the noisy and Cadzow spectra alongside picked peaks. The [CLI benchmark](#denoising-benchmark) uses a separate seeded synthetic run with a known clean reference.
+The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethanol FID through FFT, wavelet, and Cadzow processing. The lower panel shows the noisy and Cadzow spectra alongside picked peaks. The [CLI benchmark](#denoising-benchmark) uses a separate seeded synthetic run with a known clean reference.
 
 ## Workflows
+
+### Measure and compare
+
+| Goal | In Studio |
+| --- | --- |
+| Integrate a spectrum | In **1D Integrals**, select the output by node number. Click the two limits on the real trace or choose **Auto regions**. Edit names and limits in the table, choose **Ref**, and set its relative value. **Local baseline** subtracts a straight line between the endpoints. |
+| Check splitting | Inspect the enlarged regions or choose **Zoom**. The pattern and mean spacing are provisional. Supply the actual observing frequency with **Set MHz** if it is missing. **Spectrum + axis CSV** retains it on reimport. |
+| Find cross-peaks | In **2D Explorer**, choose signed real or magnitude peaks, adjust both thresholds and click a candidate or the map. On comparable axes, **Mask** excludes centres near the diagonal. Display floor affects the image only. |
+| Follow a slice | Select an F2 row, an F1 column or a projection. **Analyze trace** adds a linked node and opens the real trace in **1D Integrals**. Save a trace as CSV or NMRPipe. For a complex slice, the exported samples retain both components even with a magnitude preview. |
+| Reuse settings | **File → Save Workflow** stores the graph, selected outputs, region limits, normalization and 2D settings. Reopen the original files with the workflow. Previous graph-only files remain readable. |
+
+[![COSY peak candidates, ppm coordinates and the selected F2 row in 2D Explorer](docs/assets/explorer.png)](docs/assets/explorer.png)
 
 ### Compare the built-in examples
 
 | Preset | What to inspect |
 | --- | --- |
+| **Ethanol integration · 3:2:1** | The starting view combines a high-resolution synthetic spectrum and a synthetic COSY plane. |
 | **1H Ethanol: Noisy vs Wavelet vs Cadzow** | Toggle visibility on individual spectrum nodes to compare how denoising affects the CH₃ triplet and CH₂ quartet. |
 | **1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline** | Follow apodization, FFT, automatic phasing, and baseline correction along the graph. |
 | **2D COSY FFT & Heatmap** | Inspect the diagonal and symmetric cross-peaks in the F1/F2 heatmap. |
@@ -72,7 +89,7 @@ The default Studio preset branches from a synthetic ¹H ethanol FID through FFT,
 ### Process your own spectrum
 
 1. Drag in a supported file or ZIP, or use **File → Open File / ZIP / Workflow…**. On desktop, use **File → Open Bruker / Varian / Spinsolve Folder…** for unpacked experiment directories.
-2. For a 1D FID, connect the dataset node through **1D FFT** to **1D Spectrum Plot**. Connect an already-transformed 1D spectrum directly. For 2D data, use **2D FFT** only on axes that still need transformation, then connect **2D Heatmap Plot**.
+2. Opening a dataset selects its analysis view. Time-domain inputs get an editable FFT preview, with 1D group-delay removal when indicated. **Workflow** keeps the raw source available. Add phase or baseline corrections and select their outputs in **1D Integrals**. Use **Reference 1D** to shift an observed line to its target ppm.
 3. Connect **Peak Picking** to a frequency-domain 1D spectrum. Open **File** to export the active 1D spectrum as CSV, JCAMP-DX, or NMRPipe, or save the peak table as CSV.
 4. Save the graph as `.nmrflow.json` to reuse it. Keep the source data alongside it and reopen the datasets when restoring a graph that references them.
 
@@ -100,11 +117,13 @@ cargo run --locked --release -p nmr-read-cli -- integrate spectrum.csv --from-pp
 
 For FIDs, pass `--fft` before requesting phase correction, baseline correction, or ppm peak export. Omit `--fft` and use `--out-csv` to export a time-domain trace in seconds.
 
+Use `quantify --also` for multiple spectra and `analyze2d` for planes. [Examples with known answers](docs/ANALYSIS.md) include referencing, peak lists, slices and projections. Relative areas are ratios. Check phasing, baseline, overlap and resolution before interpreting line patterns or assigning peaks.
+
 ## Supported formats
 
 | Format | Input | Coverage |
 | --- | --- | --- |
-| **Bruker TopSpin** | `acqus` with `fid` or `ser`, `acqu2s`, `pdata/1/1r` and optional `1i` with `procs` | Raw 1D/2D and processed 1D. Raw and processed files use their respective byte-order and scaling parameters. The digital filter node uses `GRPDLY` or a 75-entry `DSPFVS`/`DECIM` fallback table. |
+| **Bruker TopSpin** | `acqus` with `fid` or `ser`, `acqu2s`, `1r` and optional `1i` with `procs`, or `2rr` with `procs` and `proc2s` | Raw 1D/2D, processed 1D and tiled real 2D. Open or ZIP the processing folder for `2rr`. Experiment roots prioritize raw data. Raw and processed files use their respective byte-order and scaling parameters. The digital filter node uses `GRPDLY` or a 75-entry `DSPFVS`/`DECIM` fallback table. |
 | **Varian / Agilent** | `procpar` and `fid` | Big-endian 1D and supported 2D traces with `i16`, `i32`, or `f32` samples. |
 | **JEOL Delta** | `.jdf` | 1D real/complex and supported 2D tiled real/two-component `f32`/`f64`. Hypercomplex, dimensions above 2D, cropped 2D, and cropped frequency axes are rejected. |
 | **NMRPipe** | `.fid`, `.ft1`, `.ft2` | 1D read/write. 2D reads include transposed planes with a real indirect dimension and real or complex direct samples. Interleaved indirect quadrature is unsupported. |

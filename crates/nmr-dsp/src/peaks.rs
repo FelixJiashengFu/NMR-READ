@@ -1,5 +1,15 @@
 use nmr_core::{Domain, IntegralRegion, Peak, PeakList, Signal1D, estimate_noise_sigma};
 
+/// Sub-bin offset of a three-point parabolic maximum.
+pub(crate) fn apex_offset(left: f64, center: f64, right: f64) -> f64 {
+    let denom = 2.0 * (left - 2.0 * center + right);
+    if denom == 0.0 {
+        0.0
+    } else {
+        ((left - right) / denom).clamp(-0.5, 0.5)
+    }
+}
+
 /// Detect resonance peaks in a frequency-domain spectrum (or magnitude array) with
 /// three-point parabolic sub-bin interpolation and FWHM estimation.
 pub fn pick_peaks(
@@ -39,13 +49,7 @@ pub fn pick_peaks(
             let delta = if i == 0 || i == n - 1 {
                 0.0
             } else {
-                let (y0, y2) = (vals[i - 1], vals[i + 1]);
-                let denom = 2.0 * (y0 - 2.0 * y1 + y2);
-                if denom != 0.0 {
-                    ((y0 - y2) / denom).clamp(-0.5, 0.5)
-                } else {
-                    0.0
-                }
+                apex_offset(vals[i - 1], y1, vals[i + 1])
             };
             let interp_idx = i as f64 + delta;
             // Bin-spacing convention SW/n via AxisMeta (see nmr-core).
@@ -164,20 +168,66 @@ pub fn integrated_area_ppm(sig: &Signal1D, ppm_low: f64, ppm_high: f64) -> Optio
     if sig.domain != Domain::Frequency || !ppm_low.is_finite() || !ppm_high.is_finite() {
         return None;
     }
-    let lo = ppm_low.min(ppm_high);
-    let hi = ppm_low.max(ppm_high);
-    let mut area = 0.0;
-    for (i, pair) in sig.data.windows(2).enumerate() {
-        let a = sig.meta.axis.index_to_ppm(i, sig.len());
-        let b = sig.meta.axis.index_to_ppm(i + 1, sig.len());
-        let start = lo.max(b);
-        let end = hi.min(a);
-        if end > start {
-            let intensity = |ppm| pair[0].re + (pair[1].re - pair[0].re) * (ppm - a) / (b - a);
-            area += 0.5 * (intensity(start) + intensity(end)) * (end - start);
+    Some(clipped_area(sig, ppm_low, ppm_high).map_or(0.0, |r| r.area))
+}
+
+/// The actual bounds and their interpolated intensities also define the chord
+/// for optional local baseline subtraction in multi-region measurements.
+pub(crate) struct ClippedArea {
+    pub high: f64,
+    pub low: f64,
+    pub high_y: f64,
+    pub low_y: f64,
+    pub area: f64,
+    pub indices: std::ops::Range<usize>,
+}
+
+pub(crate) fn clipped_area(sig: &Signal1D, a: f64, b: f64) -> Option<ClippedArea> {
+    let axis = &sig.meta.axis;
+    let n = sig.len();
+    let step = axis.bin_width_ppm(n);
+    if n < 2 || !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    let first = axis.index_to_ppm(0, n);
+    let high = a.max(b).min(first);
+    let low = a.min(b).max(axis.index_to_ppm(n - 1, n));
+    if high <= low {
+        return None;
+    }
+
+    // Restrict each integral to its own samples. Include one bin of margin
+    // on both sides to allow roundoff at boundaries lying exactly on a bin.
+    let bin = |x: f64| (((first - x) / step) as usize).min(n - 1);
+    let indices = bin(high).saturating_sub(1)..(bin(low) + 2).min(n);
+    let mut result = ClippedArea {
+        high,
+        low,
+        high_y: 0.0,
+        low_y: 0.0,
+        area: 0.0,
+        indices: indices.clone(),
+    };
+    for i in indices.start..indices.end - 1 {
+        let x0 = axis.index_to_ppm(i, n);
+        let x1 = axis.index_to_ppm(i + 1, n);
+        let start = high.min(x0);
+        let end = low.max(x1);
+        if start > end {
+            let y0 = sig.data[i].re;
+            let y1 = sig.data[i + 1].re;
+            let intensity = |ppm| y0 + (y1 - y0) * (ppm - x0) / (x1 - x0);
+            let (ys, ye) = (intensity(start), intensity(end));
+            if start == high {
+                result.high_y = ys;
+            }
+            if end == low {
+                result.low_y = ye;
+            }
+            result.area += 0.5 * (ys + ye) * (start - end);
         }
     }
-    Some(area)
+    Some(result)
 }
 
 #[cfg(test)]

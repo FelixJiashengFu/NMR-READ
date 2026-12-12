@@ -8,9 +8,11 @@ pub mod baseline;
 pub mod cadzow;
 pub mod digital_filter;
 pub mod fft;
+pub mod measure;
 pub mod multiscan;
 pub mod peaks;
 pub mod phase;
+pub mod plane;
 pub mod synthetic;
 pub mod wavelet;
 

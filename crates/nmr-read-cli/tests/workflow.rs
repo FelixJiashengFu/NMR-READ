@@ -87,3 +87,47 @@ fn integrate_clips_the_region_and_interpolates_its_endpoints() {
             .success()
     );
 }
+
+#[test]
+fn processing_can_set_axis_and_re_reference_across_csv_roundtrip() {
+    let f = Fixture::new("reference");
+    let result = f.run(&[
+        "process",
+        "fid.csv",
+        "--fft",
+        "--fill-factor",
+        "4",
+        "--sf-mhz",
+        "400",
+        "--carrier-ppm",
+        "1",
+        "--reference-ppm",
+        "1",
+        "-0.1",
+        "--axis-csv",
+        "--out-csv",
+        "result.csv",
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let out = f.run(&["inspect", "result.csv", "--json"]);
+    assert!(out.status.success());
+    let ds: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ds["shape"][0], 16);
+    assert_eq!(ds["axes"][0]["spectrometer_freq_mhz"], 400.0);
+    assert!((ds["axes"][0]["carrier_ppm"].as_f64().unwrap() + 0.1).abs() < 1e-10);
+    for flags in [
+        &["--sf-mhz", "0"][..],
+        &["--reference-ppm", "2", "0"],
+        &["--peak-snr", "NaN"],
+        &["--fft", "--fill-factor", "17"],
+    ] {
+        let mut args = vec!["process", "fid.csv", "--out-csv", "bad.csv"];
+        args.extend_from_slice(flags);
+        assert!(!f.run(&args).status.success());
+        assert!(!f.0.join("bad.csv").exists());
+    }
+}
