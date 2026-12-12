@@ -63,11 +63,9 @@ fn validation_error(node: &NmrNode) -> Option<String> {
         NmrNode::Synthetic1D { points, .. } if *points == 0 => {
             Some("Invalid parameters: point count is 0".into())
         }
-        NmrNode::Synthetic2DCosy { rows, cols, .. } if *rows == 0 || *cols == 0 => {
-            Some(format!(
-                "Invalid parameters: 2D size is {rows}x{cols} (rows and cols must be > 0)"
-            ))
-        }
+        NmrNode::Synthetic2DCosy { rows, cols, .. } if *rows == 0 || *cols == 0 => Some(format!(
+            "Invalid parameters: 2D size is {rows}x{cols} (rows and cols must be > 0)"
+        )),
         _ => None,
     }
 }
@@ -101,7 +99,8 @@ pub fn evaluate_graph(
     let mut preds: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
     let mut succs: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     for (&(dst, _input), &src) in &incoming {
-        if known.contains(&src) && known.contains(&dst) && preds.entry(dst).or_default().insert(src) {
+        if known.contains(&src) && known.contains(&dst) && preds.entry(dst).or_default().insert(src)
+        {
             succs.entry(src).or_default().push(dst);
         }
     }
@@ -176,13 +175,14 @@ pub fn evaluate_graph(
                 _ => None,
             }
         };
-        let get_in_peaks = |pin_idx: usize, outs: &HashMap<NodeId, NodeOutput>| -> Option<nmr_core::PeakList> {
-            let src = incoming.get(&(node_id, pin_idx))?;
-            match outs.get(src)? {
-                NodeOutput::Peaks(p) => Some(p.clone()),
-                _ => None,
-            }
-        };
+        let get_in_peaks =
+            |pin_idx: usize, outs: &HashMap<NodeId, NodeOutput>| -> Option<nmr_core::PeakList> {
+                let src = incoming.get(&(node_id, pin_idx))?;
+                match outs.get(src)? {
+                    NodeOutput::Peaks(p) => Some(p.clone()),
+                    _ => None,
+                }
+            };
 
         // Validate required pins before evaluating: a missing wire, a
         // wrong-kind wire (hand-edited workflow), or a failed upstream must
@@ -232,7 +232,9 @@ pub fn evaluate_graph(
                 | NmrNode::Synthetic2DCosy { .. }
                 | NmrNode::LoadedDataset1D { .. }
                 | NmrNode::LoadedDataset2D { .. } => &[],
-                NmrNode::Fft2D { .. } | NmrNode::HeatmapPlot2D { .. } => &[(0, PinKind::Signal2D)],
+                NmrNode::Trace2D { .. } | NmrNode::Fft2D { .. } | NmrNode::HeatmapPlot2D { .. } => {
+                    &[(0, PinKind::Signal2D)]
+                }
                 NmrNode::CompareMetrics { .. } | NmrNode::SpectrumPlot1D { .. } => {
                     &[(0, PinKind::Signal1D)]
                 }
@@ -244,7 +246,9 @@ pub fn evaluate_graph(
                 _ => None,
             };
             let blocked = validation_error(node).or_else(|| {
-                required.iter().find_map(|&(idx, kind)| check_pin(idx, kind))
+                required
+                    .iter()
+                    .find_map(|&(idx, kind)| check_pin(idx, kind))
             });
             let note = if blocked.is_none() {
                 optional.and_then(|(idx, kind)| {
@@ -380,6 +384,38 @@ pub fn evaluate_graph(
             NmrNode::Fft2D { transform_f1 } => {
                 get_in_d2(0, &results.outputs).map(|s| NodeOutput::D2(fft_2d(&s, *transform_f1)))
             }
+            NmrNode::Reference1D { observed, target, sf_mhz } => {
+                get_in_d1(0, &results.outputs).and_then(|mut signal| {
+                    let result = sf_mhz.map_or(Ok(()), |sf| signal.set_observe_frequency(sf))
+                        .and_then(|()| {
+                            if observed == target && signal.domain == Domain::Frequency { Ok(()) }
+                            else { signal.reference_ppm(*observed, *target) }
+                        });
+                    match result {
+                        Ok(()) => Some(NodeOutput::D1(signal)),
+                        Err(e) => {
+                            results.errors.insert(node_id, e.into());
+                            None
+                        }
+                    }
+                })
+            }
+            NmrNode::Trace2D { axis, fixed_ppm, projection } => {
+                // Borrow the plane. A row extraction should never copy the matrix.
+                let src = incoming[&(node_id, 0)];
+                let Some(NodeOutput::D2(matrix)) = results.outputs.get(&src) else { unreachable!() };
+                let trace = match projection {
+                    Some(mode) => nmr_dsp::plane::projection(matrix, *axis, *mode),
+                    None => nmr_dsp::plane::slice(matrix, *axis, *fixed_ppm),
+                };
+                match trace {
+                    Ok(s) => Some(NodeOutput::D1(s)),
+                    Err(e) => {
+                        results.errors.insert(node_id, e.into());
+                        None
+                    }
+                }
+            }
             NmrNode::PeakPick {
                 snr_threshold,
                 min_separation_pts,
@@ -462,6 +498,15 @@ pub fn register_loaded_dataset(
     datasets_1d: &mut BTreeMap<String, Signal1D>,
     datasets_2d: &mut BTreeMap<String, Signal2D>,
 ) -> (bool, String) {
+    // Reopening sample.csv from a second folder must not replace the data
+    // already used by existing branches or their integration regions.
+    let base = name;
+    let mut name = base.clone();
+    let mut suffix = 1;
+    while datasets_1d.contains_key(&name) || datasets_2d.contains_key(&name) {
+        suffix += 1;
+        name = format!("{base} ({suffix})");
+    }
     match ds {
         LoadedDataset::D1(s) => {
             datasets_1d.insert(name.clone(), s);
@@ -496,6 +541,57 @@ mod tests {
     }
 
     #[test]
+    fn plane_projection_and_reference_chain_roundtrips_as_real_1d() {
+        use nmr_dsp::plane::{Axis, Projection};
+        let mut g = crate::nodes::build_preset_snarl(WorkflowPreset::Cosy2D);
+        let fft = g
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::Fft2D { .. }))
+            .unwrap()
+            .0;
+        let trace = g.insert_node(
+            pos2(0., 0.),
+            NmrNode::Trace2D {
+                axis: Axis::F2,
+                fixed_ppm: 0.,
+                projection: Some(Projection::MaxMagnitude),
+            },
+        );
+        let cal = g.insert_node(
+            pos2(0., 0.),
+            NmrNode::Reference1D {
+                observed: 1.2,
+                target: 1.1,
+                sf_mhz: Some(400.),
+            },
+        );
+        for (src, dst) in [(fft, trace), (trace, cal)] {
+            g.connect(
+                OutPinId {
+                    node: src,
+                    output: 0,
+                },
+                InPinId {
+                    node: dst,
+                    input: 0,
+                },
+            );
+        }
+        let graph = serde_json::from_slice(&serde_json::to_vec(&g).unwrap()).unwrap();
+        let res = eval(&graph);
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let NodeOutput::D1(t) = &res.outputs[&trace] else {
+            panic!()
+        };
+        let NodeOutput::D1(c) = &res.outputs[&cal] else {
+            panic!()
+        };
+        assert_eq!(t.data, c.data);
+        assert_eq!(c.known_sf_mhz(), Some(400.));
+        assert!((t.x_axis_ppm()[0] - c.x_axis_ppm()[0] - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
     fn presets_evaluate_without_errors() {
         for preset in [
             WorkflowPreset::EthanolDenoiseCompare,
@@ -517,7 +613,12 @@ mod tests {
     fn peak_picker_requires_fft_for_time_domain_input() {
         let mut snarl = Snarl::new();
         let fid = snarl.insert_node(pos2(0.0, 0.0), NmrNode::default_synthetic_ethanol());
-        let fft = snarl.insert_node(pos2(0.0, 0.0), NmrNode::Fft1D { half_first_point: true });
+        let fft = snarl.insert_node(
+            pos2(0.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
         let peaks = snarl.insert_node(
             pos2(0.0, 0.0),
             NmrNode::PeakPick {
@@ -526,9 +627,18 @@ mod tests {
                 use_magnitude: false,
             },
         );
-        let out = OutPinId { node: fid, output: 0 };
-        let fft_input = InPinId { node: fft, input: 0 };
-        let peaks_input = InPinId { node: peaks, input: 0 };
+        let out = OutPinId {
+            node: fid,
+            output: 0,
+        };
+        let fft_input = InPinId {
+            node: fft,
+            input: 0,
+        };
+        let peaks_input = InPinId {
+            node: peaks,
+            input: 0,
+        };
         snarl.connect(out, fft_input);
         snarl.connect(out, peaks_input);
 
@@ -537,10 +647,19 @@ mod tests {
         assert!(!res.outputs.contains_key(&peaks));
 
         snarl.disconnect(out, peaks_input);
-        snarl.connect(OutPinId { node: fft, output: 0 }, peaks_input);
+        snarl.connect(
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            peaks_input,
+        );
         let res = eval(&snarl);
         assert!(!res.errors.contains_key(&peaks));
-        assert!(matches!(res.outputs.get(&peaks), Some(NodeOutput::Peaks(_))));
+        assert!(matches!(
+            res.outputs.get(&peaks),
+            Some(NodeOutput::Peaks(_))
+        ));
     }
 
     #[test]
@@ -550,17 +669,42 @@ mod tests {
         let b = snarl.insert_node(pos2(0.0, 0.0), NmrNode::DcOffset { tail_fraction: 0.1 });
         let downstream = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::Fft1D { half_first_point: true },
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
         );
         let src = snarl.insert_node(pos2(0.0, 0.0), NmrNode::default_synthetic_ethanol());
         let independent = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::Fft1D { half_first_point: true },
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
         );
-        snarl.connect(OutPinId { node: a, output: 0 }, InPinId { node: b, input: 0 });
-        snarl.connect(OutPinId { node: b, output: 0 }, InPinId { node: a, input: 0 });
-        snarl.connect(OutPinId { node: a, output: 0 }, InPinId { node: downstream, input: 0 });
-        snarl.connect(OutPinId { node: src, output: 0 }, InPinId { node: independent, input: 0 });
+        snarl.connect(
+            OutPinId { node: a, output: 0 },
+            InPinId { node: b, input: 0 },
+        );
+        snarl.connect(
+            OutPinId { node: b, output: 0 },
+            InPinId { node: a, input: 0 },
+        );
+        snarl.connect(
+            OutPinId { node: a, output: 0 },
+            InPinId {
+                node: downstream,
+                input: 0,
+            },
+        );
+        snarl.connect(
+            OutPinId {
+                node: src,
+                output: 0,
+            },
+            InPinId {
+                node: independent,
+                input: 0,
+            },
+        );
 
         let res = eval(&snarl);
         for id in [a, b] {
@@ -570,14 +714,21 @@ mod tests {
                 "node #{} error: {e}",
                 id.0
             );
-            assert!(!res.outputs.contains_key(&id), "cycle node #{} must not produce output", id.0);
+            assert!(
+                !res.outputs.contains_key(&id),
+                "cycle node #{} must not produce output",
+                id.0
+            );
         }
         let e = err_of(&res, downstream);
         assert!(
             e.contains("Cycle or blocked by cyclic input"),
             "downstream error names the cycle: {e}"
         );
-        assert!(res.outputs.contains_key(&independent), "independent branch must still evaluate");
+        assert!(
+            res.outputs.contains_key(&independent),
+            "independent branch must still evaluate"
+        );
         assert!(!res.errors.contains_key(&independent));
     }
 
@@ -585,7 +736,10 @@ mod tests {
     fn self_loop_is_a_cycle_error() {
         let mut snarl = Snarl::new();
         let a = snarl.insert_node(pos2(0.0, 0.0), NmrNode::DcOffset { tail_fraction: 0.1 });
-        snarl.connect(OutPinId { node: a, output: 0 }, InPinId { node: a, input: 0 });
+        snarl.connect(
+            OutPinId { node: a, output: 0 },
+            InPinId { node: a, input: 0 },
+        );
         let res = eval(&snarl);
         assert!(err_of(&res, a).contains("Cycle or blocked by cyclic input"));
         assert!(!res.outputs.contains_key(&a));
@@ -605,15 +759,27 @@ mod tests {
         let (a, b, x) = (mk(&mut snarl), mk(&mut snarl), mk(&mut snarl));
         // C has two inputs: pin 0 takes the bridge from X, pin 1 closes
         // the C/D cycle.
-        let c = snarl.insert_node(pos2(0.0, 0.0), NmrNode::CompareMetrics { label: "c".into() });
+        let c = snarl.insert_node(
+            pos2(0.0, 0.0),
+            NmrNode::CompareMetrics { label: "c".into() },
+        );
         let d = mk(&mut snarl);
         let wire = |snarl: &mut Snarl<NmrNode>, from: NodeId, to: NodeId| {
-            snarl.connect(OutPinId { node: from, output: 0 }, InPinId { node: to, input: 0 });
+            snarl.connect(
+                OutPinId {
+                    node: from,
+                    output: 0,
+                },
+                InPinId { node: to, input: 0 },
+            );
         };
         wire(&mut snarl, a, b);
         wire(&mut snarl, b, a);
         wire(&mut snarl, c, d);
-        snarl.connect(OutPinId { node: d, output: 0 }, InPinId { node: c, input: 1 });
+        snarl.connect(
+            OutPinId { node: d, output: 0 },
+            InPinId { node: c, input: 1 },
+        );
         wire(&mut snarl, a, x);
         wire(&mut snarl, x, c);
 
@@ -625,7 +791,10 @@ mod tests {
                 "node #{} error: {e}",
                 id.0
             );
-            assert!(!e.contains("nodes ["), "no fabricated cycle-member list: {e}");
+            assert!(
+                !e.contains("nodes ["),
+                "no fabricated cycle-member list: {e}"
+            );
             assert!(e.len() < 200, "diagnostic must stay concise: {e}");
             assert!(!res.outputs.contains_key(&id));
         }
@@ -638,16 +807,31 @@ mod tests {
         let mut snarl = Snarl::new();
         let mut ids = Vec::new();
         for _ in 0..300 {
-            ids.push(snarl.insert_node(
-                pos2(0.0, 0.0),
-                NmrNode::DcOffset { tail_fraction: 0.1 },
-            ));
+            ids.push(snarl.insert_node(pos2(0.0, 0.0), NmrNode::DcOffset { tail_fraction: 0.1 }));
         }
         for w in ids.windows(2) {
-            snarl.connect(OutPinId { node: w[0], output: 0 }, InPinId { node: w[1], input: 0 });
+            snarl.connect(
+                OutPinId {
+                    node: w[0],
+                    output: 0,
+                },
+                InPinId {
+                    node: w[1],
+                    input: 0,
+                },
+            );
         }
         let (first, last) = (ids[0], ids[ids.len() - 1]);
-        snarl.connect(OutPinId { node: last, output: 0 }, InPinId { node: first, input: 0 });
+        snarl.connect(
+            OutPinId {
+                node: last,
+                output: 0,
+            },
+            InPinId {
+                node: first,
+                input: 0,
+            },
+        );
 
         let res = eval(&snarl);
         assert_eq!(res.errors.len(), ids.len());
@@ -662,7 +846,9 @@ mod tests {
         let mut snarl = Snarl::new();
         let fft = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::Fft1D { half_first_point: true },
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
         );
         let res = eval(&snarl);
         let e = err_of(&res, fft);
@@ -677,11 +863,18 @@ mod tests {
         let mut snarl = Snarl::new();
         let src2d = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::Synthetic2DCosy { rows: 32, cols: 32, noise_sigma: 0.0, seed: 1 },
+            NmrNode::Synthetic2DCosy {
+                rows: 32,
+                cols: 32,
+                noise_sigma: 0.0,
+                seed: 1,
+            },
         );
         let fft = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::Fft1D { half_first_point: true },
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
         );
         let plot = snarl.insert_node(
             pos2(0.0, 0.0),
@@ -694,15 +887,36 @@ mod tests {
                 show_baseline: false,
             },
         );
-        snarl.connect(OutPinId { node: src2d, output: 0 }, InPinId { node: fft, input: 0 });
-        snarl.connect(OutPinId { node: fft, output: 0 }, InPinId { node: plot, input: 0 });
+        snarl.connect(
+            OutPinId {
+                node: src2d,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+        snarl.connect(
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: plot,
+                input: 0,
+            },
+        );
 
         let res = eval(&snarl);
         let e = err_of(&res, fft);
         assert!(e.contains("type mismatch"), "got: {e}");
         assert!(e.contains("2D signal"), "got: {e}");
         let e = err_of(&res, plot);
-        assert!(e.contains("upstream node"), "downstream names failed upstream: {e}");
+        assert!(
+            e.contains("upstream node"),
+            "downstream names failed upstream: {e}"
+        );
         assert!(res.outputs.contains_key(&src2d), "2D source itself is fine");
     }
 
@@ -711,13 +925,26 @@ mod tests {
         let mut snarl = Snarl::new();
         let loaded = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::LoadedDataset1D { dataset_key: "nope.fid".into() },
+            NmrNode::LoadedDataset1D {
+                dataset_key: "nope.fid".into(),
+            },
         );
         let fft = snarl.insert_node(
             pos2(0.0, 0.0),
-            NmrNode::Fft1D { half_first_point: true },
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
         );
-        snarl.connect(OutPinId { node: loaded, output: 0 }, InPinId { node: fft, input: 0 });
+        snarl.connect(
+            OutPinId {
+                node: loaded,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
         let res = eval(&snarl);
         assert!(err_of(&res, loaded).contains("'nope.fid' not loaded"));
         assert!(err_of(&res, fft).contains("upstream node"));
@@ -743,7 +970,16 @@ mod tests {
         let mut last = src;
         for _ in 0..5000 {
             last = snarl.insert_node(pos2(0.0, 0.0), NmrNode::ZeroFill { multiplier: 1 });
-            snarl.connect(OutPinId { node: prev, output: 0 }, InPinId { node: last, input: 0 });
+            snarl.connect(
+                OutPinId {
+                    node: prev,
+                    output: 0,
+                },
+                InPinId {
+                    node: last,
+                    input: 0,
+                },
+            );
             prev = last;
         }
         let res = eval(&snarl);

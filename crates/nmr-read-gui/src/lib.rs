@@ -1,3 +1,4 @@
+mod analysis;
 pub mod app;
 pub mod engine;
 pub mod nodes;

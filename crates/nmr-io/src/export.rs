@@ -33,6 +33,24 @@ pub fn export_csv(sig: &Signal1D) -> String {
     out
 }
 
+const AXIS_PREFIX: &str = "# NMR-READ axis ";
+
+/// Keep the plain CSV schema available for spreadsheets. This variant adds
+/// a single comment with the physical axis only (no filenames/vendor data).
+pub fn export_axis_csv(sig: &Signal1D) -> String {
+    let axis = &sig.meta.axis;
+    let sf_known = sig.known_sf_mhz().is_some();
+    let tag = serde_json::json!({"axis": axis, "sf_known": sf_known, "domain": sig.domain});
+    format!("{AXIS_PREFIX}{tag}\n{}", export_csv(sig))
+}
+
+#[derive(serde::Deserialize)]
+struct AxisHeader {
+    axis: AxisMeta,
+    sf_known: bool,
+    domain: Domain,
+}
+
 /// Export detected peaks to CSV.
 pub fn export_peaks_csv(peaks: &PeakList) -> String {
     let mut out = String::from("index,ppm,hz,intensity,fwhm_hz,snr\n");
@@ -57,11 +75,24 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
     let mut ys = Vec::new();
     let mut baseline = Vec::new();
     let mut declared_domain = None;
+    let mut header: Option<AxisHeader> = None;
     let mut imag_column = Some(2);
     let mut baseline_column = None;
     let mut first_row = true;
     for (line_index, line) in text.lines().enumerate() {
         let trimmed = line.trim().trim_start_matches('\u{feff}');
+        if let Some(tag) = trimmed.strip_prefix(AXIS_PREFIX) {
+            if !first_row || header.is_some() {
+                return Err(malformed(
+                    "Expected a single axis comment before the CSV header".into(),
+                ));
+            }
+            header = Some(
+                serde_json::from_str(tag)
+                    .map_err(|e| malformed(format!("Invalid axis comment: {e}")))?,
+            );
+            continue;
+        }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
@@ -169,12 +200,43 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
         }
     };
 
-    let meta = AcquisitionParams {
+    let mut meta = AcquisitionParams {
         title: filename.to_string(),
         format: NmrFormat::Csv,
         axis,
         ..Default::default()
     };
+    if let Some(h) = header {
+        let a = h.axis;
+        if h.domain != domain
+            || a.spectrometer_freq_mhz <= 0.0
+            || a.spectral_width_hz <= 0.0
+            || !a.sw_ppm().is_finite()
+            || !a.dwell_time_s().is_finite()
+        {
+            return Err(malformed("Invalid axis or mismatched domain".into()));
+        }
+        for (i, x) in xs.iter().enumerate() {
+            let expected = match domain {
+                Domain::Frequency => a.index_to_ppm(i, xs.len()),
+                Domain::Time => a.index_to_time_s(i),
+            };
+            let tolerance = step.abs() * 1e-5 + x.abs().max(1.0) * 1e-12;
+            if !expected.is_finite() || (expected - x).abs() > tolerance {
+                return Err(malformed(format!(
+                    "Axis metadata disagrees with sample {}",
+                    i + 1
+                )));
+            }
+        }
+        if h.sf_known {
+            meta.vendor_params.insert(
+                "NMR_READ_SF_MHZ".into(),
+                a.spectrometer_freq_mhz.to_string(),
+            );
+        }
+        meta.axis = a;
+    }
     let mut signal = Signal1D::new(ys, domain, meta);
     signal.baseline = baseline_column.map(|_| baseline);
     Ok(signal)
@@ -195,6 +257,34 @@ mod tests {
         let again = load_csv_str("again.csv", &export_csv(&sig)).unwrap();
         assert_eq!(again.data, sig.data);
         assert_eq!(again.baseline, sig.baseline);
+    }
+
+    #[test]
+    fn axis_comments_round_trip_but_never_override_inconsistent_samples() {
+        for csv in ["ppm,real\n3,1\n2,2\n1,3", "time_s,real\n0,1\n0.2,2\n0.4,3"] {
+            let mut sig = load_csv_str("test", csv).unwrap();
+            let plain = load_csv_str("again", &export_axis_csv(&sig)).unwrap();
+            assert!(!plain.meta.vendor_params.contains_key("NMR_READ_SF_MHZ"));
+            sig.set_observe_frequency(100.6).unwrap();
+            sig.meta.axis.nucleus = "13C".into();
+            let text = export_axis_csv(&sig);
+            let s = load_csv_str("again", &text).unwrap();
+            assert_eq!(s.meta.axis.nucleus, "13C");
+            assert_eq!(s.meta.axis.spectrometer_freq_mhz, 100.6);
+            assert_eq!(s.meta.axis.carrier_ppm, sig.meta.axis.carrier_ppm);
+            assert_eq!(s.data, sig.data);
+            assert_eq!(s.meta.vendor_params["NMR_READ_SF_MHZ"], "100.6");
+            let bad = text.replacen("\n", "\n# NMR-READ axis {}\n", 1);
+            assert!(load_csv_str("bad", &bad).is_err());
+        }
+        let s = load_csv_str("s", "ppm,real\n3,1\n2,2").unwrap();
+        assert!(
+            load_csv_str(
+                "different",
+                &export_axis_csv(&s).replace("3,1,0,1", "4,1,0,1")
+            )
+            .is_err()
+        );
     }
 
     #[test]

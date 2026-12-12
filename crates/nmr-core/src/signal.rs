@@ -252,12 +252,98 @@ impl Signal1D {
         self.data.iter().map(|c| c.norm()).collect()
     }
 
+    /// Set the observing frequency without changing measured coordinates.
+    /// A spectrum retains its ppm grid, while an FID retains its dwell time.
+    pub fn set_observe_frequency(&mut self, mhz: f64) -> Result<(), &'static str> {
+        if !mhz.is_finite() || mhz <= 0.0 {
+            return Err("The observing frequency must be finite and positive");
+        }
+        let axis = &mut self.meta.axis;
+        if self.domain == Domain::Frequency {
+            let width = axis.sw_ppm() * mhz;
+            if !width.is_finite() || width <= 0.0 {
+                return Err("Invalid spectral width after calibration");
+            }
+            axis.spectral_width_hz = width;
+        }
+        axis.spectrometer_freq_mhz = mhz;
+        self.meta
+            .vendor_params
+            .insert("NMR_READ_SF_MHZ".into(), mhz.to_string());
+        Ok(())
+    }
+
+    /// Translate the whole ppm grid so an observed line lands at the given
+    /// reference. Do not interpolate samples or change their spacing.
+    pub fn reference_ppm(&mut self, observed: f64, target: f64) -> Result<(), &'static str> {
+        if self.domain != Domain::Frequency || self.is_empty() {
+            return Err("Referencing requires a frequency-domain spectrum");
+        }
+        let n = self.len();
+        let a = &mut self.meta.axis;
+        let first = a.index_to_ppm(0, n);
+        let last = a.index_to_ppm(n - 1, n);
+        let tol = a.bin_width_ppm(n).abs() * 1e-8;
+        if !(last - tol..=first + tol).contains(&observed) {
+            return Err("Observed shift is outside the sampled spectrum");
+        }
+        let delta = target - observed;
+        let carrier = a.carrier_ppm + delta;
+        let offset = a.offset_ppm.map(|o| o + delta);
+        if !delta.is_finite() || !carrier.is_finite() || offset.is_some_and(|v| !v.is_finite()) {
+            return Err("Invalid reference shift");
+        }
+        a.carrier_ppm = carrier;
+        a.offset_ppm = offset;
+        Ok(())
+    }
+
     pub fn x_axis_ppm(&self) -> Vec<f64> {
         self.meta.axis.ppm_axis(self.data.len())
     }
 
     pub fn x_axis_time_s(&self) -> Vec<f64> {
         self.meta.axis.time_axis_s(self.data.len())
+    }
+}
+
+impl Signal1D {
+    /// Distinguish observing frequencies from the 500 MHz placeholder used by
+    /// several readers. Ambiguous values can always be supplied explicitly.
+    pub fn known_sf_mhz(&self) -> Option<f64> {
+        let sf = self.meta.axis.spectrometer_freq_mhz;
+        if !sf.is_finite() || sf <= 0.0 {
+            return None;
+        }
+        let params = &self.meta.vendor_params;
+        if params.contains_key("NMR_READ_SF_MHZ") {
+            return Some(sf);
+        }
+        if self.meta.format == NmrFormat::Csv {
+            return None;
+        }
+        if sf != 500.0 || self.meta.format == NmrFormat::Synthetic {
+            return Some(sf);
+        }
+        // A few binary readers retain only the substituted value. In that case
+        // there is no evidence to distinguish an exactly 500 MHz acquisition.
+        let keys: &[&str] = match self.meta.format {
+            NmrFormat::Bruker => &["procs.SF", "BF1", "SFO1"],
+            NmrFormat::Varian => &["sfrq"],
+            NmrFormat::JcampDx => &[".OBSERVE FREQUENCY", "$BF1", "$SF"],
+            NmrFormat::Spinsolve => &["b1Freq"],
+            NmrFormat::NmrMl => &["effectiveExcitationFrequency", "irradiationFrequency"],
+            _ => &[],
+        };
+        keys.iter()
+            .any(|key| {
+                params
+                    .get(*key)
+                    .and_then(|s| s.split_whitespace().next())
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .is_some_and(|v| v == sf || v == sf * 1e6)
+            })
+            .then_some(sf)
     }
 }
 
@@ -344,6 +430,37 @@ mod tests {
             spectral_width_hz: 5000.0, // SW_ppm = 10, dx = 1000 Hz at n=5
             offset_ppm,
             carrier_ppm: 5.0,
+        }
+    }
+
+    #[test]
+    fn calibration_preserves_grid_and_references_without_resampling() {
+        for offset in [None, Some(11.0)] {
+            let mut s = Signal1D::new(
+                vec![Complex64::new(1.0, 2.0); 5],
+                Domain::Frequency,
+                AcquisitionParams {
+                    axis: axis(offset),
+                    ..Default::default()
+                },
+            );
+            let old = s.x_axis_ppm();
+            s.set_observe_frequency(400.0).unwrap();
+            assert_eq!(s.x_axis_ppm(), old);
+            let observed = old[1] - 0.25;
+            s.reference_ppm(observed, 0.0).unwrap();
+            assert_eq!(
+                s.x_axis_ppm(),
+                old.iter().map(|v| v - observed).collect::<Vec<_>>()
+            );
+            assert_eq!(s.data, vec![Complex64::new(1.0, 2.0); 5]);
+            assert!(s.reference_ppm(990.0, 0.0).is_err());
+            assert!(s.set_observe_frequency(f64::NAN).is_err());
+            s.domain = Domain::Time;
+            let time = s.x_axis_time_s();
+            s.set_observe_frequency(600.0).unwrap();
+            assert_eq!(s.x_axis_time_s(), time);
+            assert!(s.reference_ppm(0.0, 1.0).is_err());
         }
     }
 
