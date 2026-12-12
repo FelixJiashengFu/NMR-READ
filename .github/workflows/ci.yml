@@ -44,7 +44,9 @@ jobs:
       - name: Install Trunk
         uses: jetli/trunk-action@v0.5.0
       - name: Build Wasm bundle
-        run: trunk build --release --public-url "/NMR-READ/"
+        run: |
+          trunk build --locked --release --public-url "/NMR-READ/"
+          python3 scripts/pack_offline.py dist "$RUNNER_TEMP/nmr-read-offline.html"
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/main'
         with:
@@ -76,7 +78,7 @@ jobs:
         working-directory: scripts
         run: npm ci
       - name: Check MathJax syntax, formula width & link integrity
-        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/ANALYSIS.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
 
   deploy-pages:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

@@ -107,4 +107,11 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
     if inspection["shape"] != [4] or inspection["domains"] != ["Frequency"]:
         raise SystemExit(f"Could not inspect bundled smoke input: {inspection}")
     print(f"{actual_version} inspected a four-point frequency-domain CSV")
+    measurement = json.loads(command(*prefix, cli, "quantify", sample, "--region", "A:3:0",
+                                     "--reference", "A", "--target", "3", "--json"))
+    if (len(measurement) != 1 or abs(measurement[0]["area"] - 1.2) > 1e-9
+            or measurement[0]["relative"] != 3):
+        raise SystemExit(f"Unexpected integration result: {measurement}")
+    command(*prefix, cli, "analyze2d", "--help")
+    print("Verified the packaged CLI's integration and 2D command")
     smoke_gui(gui, prefix, stage)
