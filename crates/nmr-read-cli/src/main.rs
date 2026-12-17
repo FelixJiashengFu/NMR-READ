@@ -312,10 +312,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 sig = phased;
                 eprintln!("Auto-phase applied: phi0={p0:.2} deg, phi1={p1:.2} deg");
             }
-            if sig.domain == Domain::Frequency {
-                if let Some(lam) = baseline_lambda {
-                    sig = subtract_baseline(&sig, BaselineMethod::ArPls, lam);
-                }
+            if sig.domain == Domain::Frequency
+                && let Some(lam) = baseline_lambda
+            {
+                sig = subtract_baseline(&sig, BaselineMethod::ArPls, lam);
             }
 
             if let [observed, target] = reference_ppm.as_slice() {

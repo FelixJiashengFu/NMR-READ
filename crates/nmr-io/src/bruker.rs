@@ -156,12 +156,18 @@ pub fn lookup_bruker_group_delay(dspfvs: i32, decim: i32) -> Option<f64> {
 }
 
 fn bruker_malformed(detail: String) -> NmrIoError {
-    NmrIoError::Malformed { format: "Bruker", detail }
+    NmrIoError::Malformed {
+        format: "Bruker",
+        detail,
+    }
 }
 
 /// Bytes per stored Bruker value for a `DTYPA` code (0 = `i32`, 1 = `f32`, 2 = `f64`).
 fn bruker_word_size(dtypa: i32) -> usize {
-    match dtypa { 2 => 8, _ => 4 }
+    match dtypa {
+        2 => 8,
+        _ => 4,
+    }
 }
 
 fn parse_bruker_usize(map: &BTreeMap<String, String>, key: &str) -> Option<usize> {
@@ -407,9 +413,7 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     // Raw axes come from acquisition parameters only. Passing `procs` here
     // would leak processed `SW_p`/`OFFSET`/`SF` into a time-domain dataset.
     let raw_axis = build_bruker_axis(&acqus, None);
-    let indirect_axis = acqu2s
-        .as_ref()
-        .map(|a2| build_bruker_axis(a2, None));
+    let indirect_axis = acqu2s.as_ref().map(|a2| build_bruker_axis(a2, None));
 
     let group_delay = acqus
         .get("GRPDLY")
@@ -466,9 +470,9 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         let endian = bruker_endian(&acqus, "BYTORDA");
         let dtypa = bruker_dtypa(&acqus, "DTYPA");
         let word = bruker_word_size(dtypa);
-        let row_bytes = td_direct.checked_mul(word).ok_or_else(|| {
-            bruker_malformed("TD * word size overflows".to_string())
-        })?;
+        let row_bytes = td_direct
+            .checked_mul(word)
+            .ok_or_else(|| bruker_malformed("TD * word size overflows".to_string()))?;
         let padded_stride = row_bytes.div_ceil(1024) * 1024;
         let declared_rows = acqu2s
             .as_ref()
@@ -476,9 +480,9 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
             .filter(|&n| n > 0);
         let (rows, stride) = match declared_rows {
             Some(rows) => {
-                let contig = rows.checked_mul(row_bytes).ok_or_else(|| {
-                    bruker_malformed("declared ser shape overflows".to_string())
-                })?;
+                let contig = rows
+                    .checked_mul(row_bytes)
+                    .ok_or_else(|| bruker_malformed("declared ser shape overflows".to_string()))?;
                 // Last row may omit its trailing block padding.
                 let padded_min = (rows - 1)
                     .checked_mul(padded_stride)
@@ -557,9 +561,9 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
                         "acqus TD={td} is not a positive even real-value count"
                     )));
                 }
-                let needed = td.checked_mul(word).ok_or_else(|| {
-                    bruker_malformed("TD * word size overflows".to_string())
-                })?;
+                let needed = td
+                    .checked_mul(word)
+                    .ok_or_else(|| bruker_malformed("TD * word size overflows".to_string()))?;
                 if fid_bytes.len() < needed {
                     return Err(bruker_malformed(format!(
                         "fid truncated: TD={td} needs {needed} bytes, have {}",
@@ -579,7 +583,9 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         }
         let meta = make_meta(raw_axis, None, group_delay);
         let data: Vec<Complex64> = reals
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| Complex64::new(p[0], p[1]))
             .collect();
         return Ok(LoadedDataset::D1(Signal1D::new(data, Domain::Time, meta)));
@@ -648,7 +654,10 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
 /// `offset_ppm` is procs `OFFSET` verbatim: the ppm of the first processed
 /// point. Consumers derive the remaining points with the physical bin
 /// spacing `SW/N` (core `AxisMeta`), not `SW/(N-1)`.
-fn build_bruker_axis(acqu: &BTreeMap<String, String>, procs: Option<&BTreeMap<String, String>>) -> AxisMeta {
+fn build_bruker_axis(
+    acqu: &BTreeMap<String, String>,
+    procs: Option<&BTreeMap<String, String>>,
+) -> AxisMeta {
     let nucleus = procs
         .and_then(|p| p.get("AXNUC"))
         .filter(|s| !s.is_empty())
@@ -666,7 +675,11 @@ fn build_bruker_axis(acqu: &BTreeMap<String, String>, procs: Option<&BTreeMap<St
         .and_then(|p| p.get("SW_p"))
         .and_then(|s| s.parse::<f64>().ok())
         .or_else(|| acqu.get("SW_h").and_then(|s| s.parse::<f64>().ok()))
-        .or_else(|| acqu.get("SW").and_then(|s| s.parse::<f64>().ok()).map(|ppm| ppm * sf))
+        .or_else(|| {
+            acqu.get("SW")
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|ppm| ppm * sf)
+        })
         .unwrap_or(6000.0);
     let offset_ppm = procs
         .and_then(|p| p.get("OFFSET"))
@@ -686,19 +699,25 @@ fn build_bruker_axis(acqu: &BTreeMap<String, String>, procs: Option<&BTreeMap<St
 }
 
 fn bruker_endian(map: &BTreeMap<String, String>, key: &str) -> Endian {
-    match map.get(key).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0) {
+    match map
+        .get(key)
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0)
+    {
         1 => Endian::Big,
         _ => Endian::Little,
     }
 }
 
 fn bruker_dtypa(map: &BTreeMap<String, String>, key: &str) -> i32 {
-    map.get(key).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0)
+    map.get(key)
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0)
 }
 
 fn read_bruker_numbers(bytes: &[u8], endian: Endian, dtypa: i32, nc_proc: i32) -> Result<Vec<f64>> {
     let word = bruker_word_size(dtypa);
-    if bytes.len() % word != 0 {
+    if !bytes.len().is_multiple_of(word) {
         return Err(bruker_malformed(format!(
             "{} bytes is not a multiple of the {word}-byte DTYPA word",
             bytes.len()
@@ -755,9 +774,9 @@ mod tests {
 ##END=
 ";
         let mut fid = Vec::new();
-        for i in 0..8 {
-            fid.extend_from_slice(&((i as i32 + 1) * 100).to_le_bytes());
-            fid.extend_from_slice(&((-((i as i32) + 1)) * 50).to_le_bytes());
+        for i in 0i32..8 {
+            fid.extend_from_slice(&((i + 1) * 100).to_le_bytes());
+            fid.extend_from_slice(&((-(i + 1)) * 50).to_le_bytes());
         }
         tree.insert("acqus", acqus.as_bytes().to_vec());
         tree.insert("fid", fid);

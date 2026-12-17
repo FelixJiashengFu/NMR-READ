@@ -175,7 +175,12 @@ fn both_time_full_transform_matches_independent_dft_on_rectangles() {
         assert_eq!(out.f2_domain, Domain::Frequency, "{rows}x{cols} F2 domain");
         assert_eq!(out.f1_domain, Domain::Frequency, "{rows}x{cols} F1 domain");
         let expected = expected_mixed(&input, rows, cols, Domain::Time, Domain::Time, true);
-        assert_grid_close(&out.data, &expected, cols, &format!("both-time full {rows}x{cols}"));
+        assert_grid_close(
+            &out.data,
+            &expected,
+            cols,
+            &format!("both-time full {rows}x{cols}"),
+        );
     }
 }
 
@@ -276,12 +281,20 @@ fn partial_transform_without_f1_request_leaves_f1_in_time() {
     let sig = make2d(rows, cols, input.clone(), Domain::Time, Domain::Time);
     let out = fft_2d(&sig, false);
     assert_eq!(out.f2_domain, Domain::Frequency);
-    assert_eq!(out.f1_domain, Domain::Time, "unrequested F1 must stay in time domain");
+    assert_eq!(
+        out.f1_domain,
+        Domain::Time,
+        "unrequested F1 must stay in time domain"
+    );
 
     let expected = reference_transform(&input, rows, cols, true, false, true, true);
     assert_grid_close(&out.data, &expected, cols, "partial F2-only transform");
     let full = reference_transform(&input, rows, cols, true, true, true, true);
-    assert_grid_differs(&out.data, &full, "F1 must not be transformed when not requested");
+    assert_grid_differs(
+        &out.data,
+        &full,
+        "F1 must not be transformed when not requested",
+    );
 }
 
 #[test]
@@ -289,7 +302,13 @@ fn both_axes_already_frequency_is_exact_noop() {
     let (rows, cols) = (4usize, 7usize);
     let input = generic_matrix(rows, cols);
     for transform_f1 in [true, false] {
-        let sig = make2d(rows, cols, input.clone(), Domain::Frequency, Domain::Frequency);
+        let sig = make2d(
+            rows,
+            cols,
+            input.clone(),
+            Domain::Frequency,
+            Domain::Frequency,
+        );
         let out = fft_2d(&sig, transform_f1);
         assert_eq!(out.f2_domain, Domain::Frequency);
         assert_eq!(out.f1_domain, Domain::Frequency);
@@ -304,11 +323,7 @@ fn both_axes_already_frequency_is_exact_noop() {
 fn separable_pure_tones_land_on_expected_bins_with_closed_form_values() {
     // (rows, signed F1 bin, cols, signed F2 bin) covering even, odd, and
     // carrier-bin (0) cases.
-    let cases = [
-        (8usize, -2i32, 6usize, 2i32),
-        (7, 3, 5, -1),
-        (5, 0, 6, -2),
-    ];
+    let cases = [(8usize, -2i32, 6usize, 2i32), (7, 3, 5, -1), (5, 0, 6, -2)];
     for (case_idx, &(rows, mr, cols, mc)) in cases.iter().enumerate() {
         let amp = 1.3 + 0.2 * case_idx as f64;
         let phase = -0.4 + 0.5 * case_idx as f64;
@@ -316,8 +331,8 @@ fn separable_pure_tones_land_on_expected_bins_with_closed_form_values() {
         for r in 0..rows {
             for c in 0..cols {
                 let angle = phase
-                    + TAU * (mr as f64 * r as f64 / rows as f64
-                        + mc as f64 * c as f64 / cols as f64);
+                    + TAU
+                        * (mr as f64 * r as f64 / rows as f64 + mc as f64 * c as f64 / cols as f64);
                 input.push(cis(angle) * amp);
             }
         }
@@ -330,13 +345,21 @@ fn separable_pure_tones_land_on_expected_bins_with_closed_form_values() {
         // Sign convention: positive bins sit downfield of the carrier index
         // (smaller display index), negative bins upfield of it.
         match mr.cmp(&0) {
-            std::cmp::Ordering::Less => assert!(peak_r > rows / 2, "{ctx}: negative F1 bin upfield"),
-            std::cmp::Ordering::Greater => assert!(peak_r < rows / 2, "{ctx}: positive F1 bin downfield"),
+            std::cmp::Ordering::Less => {
+                assert!(peak_r > rows / 2, "{ctx}: negative F1 bin upfield")
+            }
+            std::cmp::Ordering::Greater => {
+                assert!(peak_r < rows / 2, "{ctx}: positive F1 bin downfield")
+            }
             std::cmp::Ordering::Equal => assert_eq!(peak_r, rows / 2, "{ctx}: carrier F1 bin"),
         }
         match mc.cmp(&0) {
-            std::cmp::Ordering::Less => assert!(peak_c > cols / 2, "{ctx}: negative F2 bin upfield"),
-            std::cmp::Ordering::Greater => assert!(peak_c < cols / 2, "{ctx}: positive F2 bin downfield"),
+            std::cmp::Ordering::Less => {
+                assert!(peak_c > cols / 2, "{ctx}: negative F2 bin upfield")
+            }
+            std::cmp::Ordering::Greater => {
+                assert!(peak_c < cols / 2, "{ctx}: positive F2 bin downfield")
+            }
             std::cmp::Ordering::Equal => assert_eq!(peak_c, cols / 2, "{ctx}: carrier F2 bin"),
         }
 
@@ -362,13 +385,16 @@ fn separable_pure_tones_land_on_expected_bins_with_closed_form_values() {
             ((if on_peak { n as f64 } else { 0.0 }) - 0.5) / (n as f64).sqrt()
         };
         let closed_form = |out_r: usize, out_c: usize| -> Complex64 {
-            Complex64::from_polar(amp, phase)
-                * factor(rows, mr, out_r)
-                * factor(cols, mc, out_c)
+            Complex64::from_polar(amp, phase) * factor(rows, mr, out_r) * factor(cols, mc, out_c)
         };
         let probe_r = (peak_r + 1) % rows;
         let probe_c = (peak_c + 1) % cols;
-        for (out_r, out_c) in [(peak_r, peak_c), (peak_r, probe_c), (probe_r, peak_c), (0, 0)] {
+        for (out_r, out_c) in [
+            (peak_r, peak_c),
+            (peak_r, probe_c),
+            (probe_r, peak_c),
+            (0, 0),
+        ] {
             let got = out.data[out_r * cols + out_c];
             let want = closed_form(out_r, out_c);
             assert!(
@@ -376,8 +402,8 @@ fn separable_pure_tones_land_on_expected_bins_with_closed_form_values() {
                 "{ctx}: at row {out_r} col {out_c}: got {got}, closed form {want}"
             );
         }
-        let peak_want = amp * (rows as f64 - 0.5) / (rows as f64).sqrt()
-            * (cols as f64 - 0.5) / (cols as f64).sqrt();
+        let peak_want = amp * (rows as f64 - 0.5) / (rows as f64).sqrt() * (cols as f64 - 0.5)
+            / (cols as f64).sqrt();
         assert!(
             (out.data[peak_idx].norm() - peak_want).abs() < TOL,
             "{ctx}: peak magnitude {} vs closed form {peak_want}",

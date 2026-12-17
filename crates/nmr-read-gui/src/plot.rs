@@ -201,21 +201,20 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
                         .width(1.4),
                 );
             }
-            if *show_bl {
-                if let Some(bl) = &sig.baseline {
-                    if bl.len() == x_vals.len() {
-                        let pts: PlotPoints = x_vals
-                            .iter()
-                            .zip(bl.iter())
-                            .map(|(&x, &b)| [x, b])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(format!("{label} (Baseline)"), pts)
-                                .color(Color32::from_rgb(0xef, 0x53, 0x50))
-                                .width(1.2),
-                        );
-                    }
-                }
+            if *show_bl
+                && let Some(bl) = &sig.baseline
+                && bl.len() == x_vals.len()
+            {
+                let pts: PlotPoints = x_vals
+                    .iter()
+                    .zip(bl.iter())
+                    .map(|(&x, &b)| [x, b])
+                    .collect();
+                plot_ui.line(
+                    Line::new(format!("{label} (Baseline)"), pts)
+                        .color(Color32::from_rgb(0xef, 0x53, 0x50))
+                        .width(1.2),
+                );
             }
             if let Some(pk_list) = peaks {
                 let pk_pts: PlotPoints = pk_list

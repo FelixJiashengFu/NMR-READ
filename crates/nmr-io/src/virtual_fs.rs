@@ -62,7 +62,11 @@ impl VirtualTree {
         let suffix = format!("/{norm}");
         self.files
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&norm) || k.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()))
+            .find(|(k, _)| {
+                k.eq_ignore_ascii_case(&norm)
+                    || k.to_ascii_lowercase()
+                        .ends_with(&suffix.to_ascii_lowercase())
+            })
             .map(|(_, v)| v.as_slice())
     }
 
@@ -82,7 +86,12 @@ impl VirtualTree {
             }
             let raw_name = file.name()?.to_string();
             // Skip macOS AppleDouble / metadata noise
-            if raw_name.contains("__MACOSX") || raw_name.rsplit('/').next().is_some_and(|f| f.starts_with("._")) {
+            if raw_name.contains("__MACOSX")
+                || raw_name
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|f| f.starts_with("._"))
+            {
                 continue;
             }
             const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
@@ -99,7 +108,9 @@ impl VirtualTree {
             if !norm.is_empty() && tree.files.contains_key(&norm) {
                 return Err(NmrIoError::Malformed {
                     format: "ZIP archive",
-                    detail: format!("Duplicate entry '{raw_name}'; refusing to silently keep only one copy"),
+                    detail: format!(
+                        "Duplicate entry '{raw_name}'; refusing to silently keep only one copy"
+                    ),
                 });
             }
             let mut buf = Vec::with_capacity(file.size() as usize);
@@ -118,18 +129,27 @@ impl VirtualTree {
 fn pick_single_file(tree: &VirtualTree) -> Option<(&String, &Vec<u8>)> {
     fn is_noise(path: &str) -> bool {
         path.contains("__MACOSX")
-            || path.rsplit('/').next().is_some_and(|f| f.starts_with("._") || f.eq_ignore_ascii_case("Thumbs.db"))
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|f| f.starts_with("._") || f.eq_ignore_ascii_case("Thumbs.db"))
     }
     fn score(name: &str, bytes: &[u8]) -> i32 {
         let lower = name.to_ascii_lowercase();
         let mut s = 0;
-        for ext in [".jdx", ".dx", ".ft1", ".ft2", ".ft3", ".fid", ".ser", ".ucsf", ".jdf", ".nmrml", ".csv", ".tsv"] {
+        for ext in [
+            ".jdx", ".dx", ".ft1", ".ft2", ".ft3", ".fid", ".ser", ".ucsf", ".jdf", ".nmrml",
+            ".csv", ".tsv",
+        ] {
             if lower.ends_with(ext) {
                 s = s.max(2);
             }
         }
         if bytes.starts_with(b"PK\x03\x04")
-            || (bytes.len() >= 8 && (&bytes[0..8] == b"JEOL.NMR" || &bytes[0..8] == b"RMN.LOEJ" || &bytes[0..8] == b"UCSF NMR"))
+            || (bytes.len() >= 8
+                && (&bytes[0..8] == b"JEOL.NMR"
+                    || &bytes[0..8] == b"RMN.LOEJ"
+                    || &bytes[0..8] == b"UCSF NMR"))
             || pipe::looks_like_nmrpipe(bytes)
         {
             s = s.max(3);
@@ -152,7 +172,8 @@ fn pick_single_file(tree: &VirtualTree) -> Option<(&String, &Vec<u8>)> {
         }
     }
     // No non-noise entry: keep legacy first-entry behaviour.
-    best.map(|(n, b, _)| (n, b)).or_else(|| tree.files.iter().next())
+    best.map(|(n, b, _)| (n, b))
+        .or_else(|| tree.files.iter().next())
 }
 
 fn normalize_rel_path(p: &str) -> String {
@@ -216,10 +237,13 @@ pub fn load_from_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
     }
 
     // NMRPipe (2048-byte header)
-    if pipe::looks_like_nmrpipe(bytes) || lower.ends_with(".ft1") || lower.ends_with(".ft2") || lower.ends_with(".fid") {
-        if let Ok(ds) = pipe::load_nmrpipe_bytes(filename, bytes) {
-            return Ok(ds);
-        }
+    if (pipe::looks_like_nmrpipe(bytes)
+        || lower.ends_with(".ft1")
+        || lower.ends_with(".ft2")
+        || lower.ends_with(".fid"))
+        && let Ok(ds) = pipe::load_nmrpipe_bytes(filename, bytes)
+    {
+        return Ok(ds);
     }
 
     // Text-based formats: JCAMP-DX, nmrML, CSV/TSV
@@ -234,7 +258,11 @@ pub fn load_from_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
         if head.contains("<nmrML") || lower.ends_with(".nmrml") {
             return nmrml::load_nmrml_str(filename, text).map(LoadedDataset::D1);
         }
-        if head.contains("##JCAMP-DX") || head.contains("##XYDATA") || lower.ends_with(".dx") || lower.ends_with(".jdx") {
+        if head.contains("##JCAMP-DX")
+            || head.contains("##XYDATA")
+            || lower.ends_with(".dx")
+            || lower.ends_with(".jdx")
+        {
             return jcamp::load_jcamp_str(filename, text).map(LoadedDataset::D1);
         }
         if lower.ends_with(".csv") || lower.ends_with(".tsv") || lower.ends_with(".txt") {
@@ -264,7 +292,10 @@ pub fn load_from_path(path: impl AsRef<std::path::Path>) -> Result<LoadedDataset
         .unwrap_or("dataset");
     if name.eq_ignore_ascii_case("2rr") || name.eq_ignore_ascii_case("1r") {
         // A bare processed binary is meaningful only with sibling parameters.
-        let folder = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str());
+        let folder = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str());
         let mut tree = VirtualTree::new(folder.unwrap_or(name));
         tree.insert(name, std::fs::read(path)?);
         let siblings = if name.eq_ignore_ascii_case("2rr") {
@@ -298,17 +329,16 @@ fn collect_dir_files(
             if max_depth > 0 {
                 collect_dir_files(root, &p, tree, max_depth - 1)?;
             }
-        } else if p.is_file() {
-            if let Ok(rel) = p.strip_prefix(root) {
-                let rel_str = rel.to_string_lossy();
-                // Skip giant unused sub-files unless relevant
-                if let Ok(meta) = entry.metadata() {
-                    if meta.len() <= 256 * 1024 * 1024 {
-                        if let Ok(data) = std::fs::read(&p) {
-                            tree.insert(rel_str.as_ref(), data);
-                        }
-                    }
-                }
+        } else if p.is_file()
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            let rel_str = rel.to_string_lossy();
+            // Skip giant unused sub-files unless relevant
+            if let Ok(meta) = entry.metadata()
+                && meta.len() <= 256 * 1024 * 1024
+                && let Ok(data) = std::fs::read(&p)
+            {
+                tree.insert(rel_str.as_ref(), data);
             }
         }
     }
@@ -349,7 +379,11 @@ mod tests {
                 ("exp/._spec.jdx", b"AppleDouble noise".to_vec()),
                 ("exp/spec.jdx", minimal_jcamp()),
             ];
-            let ordered: Vec<_> = if reverse { entries.iter().rev().cloned().collect() } else { entries };
+            let ordered: Vec<_> = if reverse {
+                entries.iter().rev().cloned().collect()
+            } else {
+                entries
+            };
             for (name, bytes) in ordered {
                 tree.insert(name, bytes);
             }

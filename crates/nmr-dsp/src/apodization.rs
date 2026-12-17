@@ -55,7 +55,11 @@ pub fn apply_apodization(sig: &Signal1D, cfg: &ApodizationConfig) -> (Signal1D, 
 
     for (i, c) in out.data.iter_mut().enumerate() {
         let t = i as f64 * dt;
-        let frac = if n > 1 { i as f64 / (n - 1) as f64 } else { 0.0 };
+        let frac = if n > 1 {
+            i as f64 / (n - 1) as f64
+        } else {
+            0.0
+        };
         let w = match cfg.window {
             WindowType::Exponential => (-PI * cfg.lb_hz * t).exp(),
             WindowType::LorentzToGauss => {
@@ -97,7 +101,7 @@ pub fn savitzky_golay_smooth(sig: &Signal1D, half_window: usize, poly_order: usi
     let mut cache: Vec<Option<Vec<f64>>> = vec![None; win];
 
     let mut out = sig.clone();
-    for i in 0..n {
+    for (i, slot) in out.data.iter_mut().enumerate() {
         let start = i.saturating_sub(hw).min(n - win);
         let eval_offset = i - start;
         if cache[eval_offset].is_none() {
@@ -108,7 +112,7 @@ pub fn savitzky_golay_smooth(sig: &Signal1D, half_window: usize, poly_order: usi
         for (k, &c) in coeffs.iter().enumerate() {
             acc += sig.data[start + k] * c;
         }
-        out.data[i] = acc;
+        *slot = acc;
     }
     if sig.domain == Domain::Frequency {
         out.domain = Domain::Frequency;

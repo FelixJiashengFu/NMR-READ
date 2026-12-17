@@ -37,7 +37,10 @@ impl<'a> BinReader<'a> {
         if pos > self.data.len() {
             return Err(NmrIoError::Malformed {
                 format: self.format,
-                detail: format!("Seek offset {pos} exceeds buffer length {}", self.data.len()),
+                detail: format!(
+                    "Seek offset {pos} exceeds buffer length {}",
+                    self.data.len()
+                ),
             });
         }
         self.pos = pos;
@@ -49,10 +52,13 @@ impl<'a> BinReader<'a> {
     }
 
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.pos.checked_add(n).ok_or_else(|| NmrIoError::Malformed {
-            format: self.format,
-            detail: "Integer overflow reading bytes".to_string(),
-        })?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| NmrIoError::Malformed {
+                format: self.format,
+                detail: "Integer overflow reading bytes".to_string(),
+            })?;
         if end > self.data.len() {
             return Err(NmrIoError::Malformed {
                 format: self.format,

@@ -24,5 +24,7 @@ pub use fft::{dc_offset_correction, fft_1d, fft_2d, ifft_1d, zero_fill};
 pub use multiscan::{add_complex_noise, average_scans, wavelet_denoise_scans};
 pub use peaks::{integrate_region, integrated_area_ppm, pick_peaks};
 pub use phase::{auto_phase_entropy, phase_correct};
-pub use synthetic::{MultipletPeak, SyntheticPreset, generate_synthetic_2d_cosy, generate_synthetic_fid};
-pub use wavelet::{ThresholdMode, WaveletFamily, WaveletConfig, wavelet_denoise};
+pub use synthetic::{
+    MultipletPeak, SyntheticPreset, generate_synthetic_2d_cosy, generate_synthetic_fid,
+};
+pub use wavelet::{ThresholdMode, WaveletConfig, WaveletFamily, wavelet_denoise};

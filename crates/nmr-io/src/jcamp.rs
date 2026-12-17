@@ -54,7 +54,12 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
                 if key == "PAGE" {
                     // e.g. ##PAGE= N=1 or ##PAGE= SYMBOL= R
                     if let Some(idx) = val.to_ascii_uppercase().find("SYMBOL=") {
-                        current_page_symbol = val[idx + 7..].split(',').next().unwrap_or("Y").trim().to_string();
+                        current_page_symbol = val[idx + 7..]
+                            .split(',')
+                            .next()
+                            .unwrap_or("Y")
+                            .trim()
+                            .to_string();
                     } else if let Some(idx) = val.to_ascii_uppercase().find("N=") {
                         current_page_symbol = format!("PAGE_{}", val[idx + 2..].trim());
                     }
@@ -104,9 +109,16 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         .map(|s| s.trim().to_ascii_uppercase())
         .unwrap_or_default();
     if data_type.contains("INFRARED")
-        || ["CM-1", "CM^-1", "WAVENUMBER", "NANOMETER", "NANOMETRE", "MICROMETER"]
-            .iter()
-            .any(|u| x_units.contains(u))
+        || [
+            "CM-1",
+            "CM^-1",
+            "WAVENUMBER",
+            "NANOMETER",
+            "NANOMETRE",
+            "MICROMETER",
+        ]
+        .iter()
+        .any(|u| x_units.contains(u))
     {
         return Err(NmrIoError::Malformed {
             format: "JCAMP-DX",
@@ -141,8 +153,18 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
             (0usize, Some(1usize))
         }
     } else {
-        let reals: Vec<usize> = pages.iter().enumerate().filter(|(_, p)| is_real_sym(&p.0)).map(|(i, _)| i).collect();
-        let imags: Vec<usize> = pages.iter().enumerate().filter(|(_, p)| is_imag_sym(&p.0)).map(|(i, _)| i).collect();
+        let reals: Vec<usize> = pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_real_sym(&p.0))
+            .map(|(i, _)| i)
+            .collect();
+        let imags: Vec<usize> = pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_imag_sym(&p.0))
+            .map(|(i, _)| i)
+            .collect();
         if reals.len() == 1 && imags.len() == 1 {
             (reals[0], Some(imags[0]))
         } else {
@@ -151,24 +173,32 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
                 detail: format!(
                     "Expected at most one Real and one Imaginary page, found {} pages ({})",
                     pages.len(),
-                    pages.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", ")
+                    pages
+                        .iter()
+                        .map(|p| p.0.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             });
         }
     };
     let n = pages[re_idx].1.len();
-    if let Some(ii) = im_idx {
-        if pages[ii].1.len() != n {
-            return Err(NmrIoError::Malformed {
-                format: "JCAMP-DX",
-                detail: format!(
-                    "Real page has {n} points but Imaginary page has {} points; refusing to pad or truncate",
-                    pages[ii].1.len()
-                ),
-            });
-        }
+    if let Some(ii) = im_idx
+        && pages[ii].1.len() != n
+    {
+        return Err(NmrIoError::Malformed {
+            format: "JCAMP-DX",
+            detail: format!(
+                "Real page has {n} points but Imaginary page has {} points; refusing to pad or truncate",
+                pages[ii].1.len()
+            ),
+        });
     }
-    if let Some(np) = headers.get("NPOINTS").and_then(|s| parse_first_f64(s)).filter(|v| *v > 0.0) {
+    if let Some(np) = headers
+        .get("NPOINTS")
+        .and_then(|s| parse_first_f64(s))
+        .filter(|v| *v > 0.0)
+    {
         let np = np as usize;
         if np != n && np != n * pages.len() {
             return Err(NmrIoError::Malformed {
@@ -181,7 +211,11 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         Some(ii) => (0..n)
             .map(|i| Complex64::new(pages[re_idx].1[i], pages[ii].1[i]))
             .collect(),
-        None => pages[re_idx].1.iter().map(|&r| Complex64::new(r, 0.0)).collect(),
+        None => pages[re_idx]
+            .1
+            .iter()
+            .map(|&r| Complex64::new(r, 0.0))
+            .collect(),
     };
 
     let sf = headers
@@ -195,10 +229,12 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
     let first_hdr = page_firstx.or_else(|| headers.get("FIRSTX").and_then(|s| parse_first_f64(s)));
     let last_hdr = page_lastx.or_else(|| headers.get("LASTX").and_then(|s| parse_first_f64(s)));
     let delta_hdr = page_deltax.or_else(|| headers.get("DELTAX").and_then(|s| parse_first_f64(s)));
-    if domain == Domain::Time && delta_hdr.is_none() && (first_hdr.is_none() || last_hdr.is_none()) {
+    if domain == Domain::Time && delta_hdr.is_none() && (first_hdr.is_none() || last_hdr.is_none())
+    {
         return Err(NmrIoError::Malformed {
             format: "JCAMP-DX",
-            detail: "Time-domain JCAMP-DX without FIRSTX/LASTX or DELTAX cannot give a dwell time".to_string(),
+            detail: "Time-domain JCAMP-DX without FIRSTX/LASTX or DELTAX cannot give a dwell time"
+                .to_string(),
         });
     }
     let (first_x, last_x) = match (first_hdr, last_hdr, delta_hdr) {
@@ -232,13 +268,22 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
             return Err(malformed("Invalid frequency axis width".into()));
         }
         let sw_ppm = sw_hz / sf;
-        let left = if is_hz { first_x.max(last_x) / sf } else { first_x.max(last_x) };
+        let left = if is_hz {
+            first_x.max(last_x) / sf
+        } else {
+            first_x.max(last_x)
+        };
         let carrier = left - (n / 2) as f64 * sw_ppm / n.max(1) as f64;
         (sw_hz, Some(left), carrier)
     } else {
-        let unit_scale = seconds_per_unit.or(x_units.is_empty().then_some(1.0))
+        let unit_scale = seconds_per_unit
+            .or(x_units.is_empty().then_some(1.0))
             .ok_or_else(|| malformed(format!("Unsupported FID time unit '{x_units}'")))?;
-        let dt = if n > 1 { (last_x - first_x) / (n - 1) as f64 } else { delta_hdr.unwrap_or(1.0) } * unit_scale;
+        let dt = if n > 1 {
+            (last_x - first_x) / (n - 1) as f64
+        } else {
+            delta_hdr.unwrap_or(1.0)
+        } * unit_scale;
         if !dt.is_finite() || dt <= 0.0 {
             return Err(malformed("Expected a positive dwell time".into()));
         }
@@ -289,7 +334,10 @@ fn parse_first_f64(s: &str) -> Option<f64> {
 }
 
 fn malformed(detail: String) -> NmrIoError {
-    NmrIoError::Malformed { format: "JCAMP-DX", detail }
+    NmrIoError::Malformed {
+        format: "JCAMP-DX",
+        detail,
+    }
 }
 
 /// Consume one AFFN number token starting at `i` (sign, digits, optional
@@ -335,7 +383,8 @@ fn consume_affn_number(chars: &[char], i: &mut usize) -> Result<f64> {
         }
     }
     let tok: String = chars[start..*i].iter().collect();
-    tok.parse::<f64>().map_err(|_| malformed(format!("Invalid AFFN number '{tok}'")))
+    tok.parse::<f64>()
+        .map_err(|_| malformed(format!("Invalid AFFN number '{tok}'")))
 }
 
 fn is_affn_separator(c: char) -> bool {
@@ -355,7 +404,9 @@ fn scan_affn_numbers(text: &str) -> Result<Vec<f64>> {
         } else if c.is_ascii_digit() || matches!(c, '+' | '-' | '.') {
             vals.push(consume_affn_number(&chars, &mut i)?);
         } else {
-            return Err(malformed(format!("Unexpected character '{c}' in JCAMP-DX data line")));
+            return Err(malformed(format!(
+                "Unexpected character '{c}' in JCAMP-DX data line"
+            )));
         }
     }
     Ok(vals)
@@ -408,7 +459,9 @@ fn parse_asdf_xy_line(line: &str) -> Result<Vec<f64>> {
         }
         if let Some(dup_first) = dup_digit(ch) {
             if y_vals.is_empty() {
-                return Err(malformed("ASDF DUP repeat before any data value".to_string()));
+                return Err(malformed(
+                    "ASDF DUP repeat before any data value".to_string(),
+                ));
             }
             let mut count_str = dup_first.to_string();
             i += 1;
@@ -436,7 +489,9 @@ fn parse_asdf_xy_line(line: &str) -> Result<Vec<f64>> {
                 num_str.push(chars[i]);
                 i += 1;
             }
-            let parsed: f64 = num_str.parse().map_err(|_| malformed(format!("Invalid ASDF token '{num_str}'")))?;
+            let parsed: f64 = num_str
+                .parse()
+                .map_err(|_| malformed(format!("Invalid ASDF token '{num_str}'")))?;
             if is_dif {
                 let d = parsed.round() as i64;
                 last_val += d as f64;
@@ -457,7 +512,9 @@ fn parse_asdf_xy_line(line: &str) -> Result<Vec<f64>> {
             continue;
         }
 
-        return Err(malformed(format!("Unexpected character '{ch}' in ASDF data line")));
+        return Err(malformed(format!(
+            "Unexpected character '{ch}' in ASDF data line"
+        )));
     }
 
     Ok(y_vals)
@@ -520,12 +577,19 @@ pub fn write_jcamp_dx(sig: &Signal1D) -> String {
     let _ = writeln!(out, "##XUNITS= {x_units}");
     let _ = writeln!(out, "##DATA CLASS= NTUPLES");
     let _ = writeln!(out, "##.OBSERVE NUCLEUS= ^{}", sig.meta.axis.nucleus);
-    let _ = writeln!(out, "##.OBSERVE FREQUENCY= {:.6}", sig.meta.axis.spectrometer_freq_mhz);
+    let _ = writeln!(
+        out,
+        "##.OBSERVE FREQUENCY= {:.6}",
+        sig.meta.axis.spectrometer_freq_mhz
+    );
     let _ = writeln!(out, "##NTUPLES= {data_type}");
     let _ = writeln!(out, "##VAR_NAME=  X, REAL, IMAG");
     let _ = writeln!(out, "##SYMBOL=    X, R, I");
     let _ = writeln!(out, "##VAR_DIM=   {n}, {n}, {n}");
-    let _ = writeln!(out, "##UNITS=     {x_units}, ARBITRARY UNITS, ARBITRARY UNITS");
+    let _ = writeln!(
+        out,
+        "##UNITS=     {x_units}, ARBITRARY UNITS, ARBITRARY UNITS"
+    );
     let _ = writeln!(out, "##FIRST=     {first_x:.10e}, 0, 0");
     let _ = writeln!(out, "##LAST=      {last_x:.10e}, 0, 0");
     let _ = writeln!(out, "##XFACTOR=   1.0");
@@ -535,8 +599,16 @@ pub fn write_jcamp_dx(sig: &Signal1D) -> String {
     let _ = writeln!(out, "##NPOINTS=   {n}");
 
     for (page_idx, sym, getter) in [
-        (1, "R", Box::new(|c: Complex64| c.re) as Box<dyn Fn(Complex64) -> f64>),
-        (2, "I", Box::new(|c: Complex64| c.im) as Box<dyn Fn(Complex64) -> f64>),
+        (
+            1,
+            "R",
+            Box::new(|c: Complex64| c.re) as Box<dyn Fn(Complex64) -> f64>,
+        ),
+        (
+            2,
+            "I",
+            Box::new(|c: Complex64| c.im) as Box<dyn Fn(Complex64) -> f64>,
+        ),
     ] {
         let _ = writeln!(out, "##PAGE= N={page_idx} SYMBOL={sym}");
         let _ = writeln!(out, "##DATA TABLE= (X++(Y..Y)), XYDATA");
@@ -651,7 +723,10 @@ mod tests {
             );
             let sig = load_jcamp_str("t.jdx", &dx).unwrap();
             assert_eq!(sig.data[0].re, if first < last { 5.0 } else { 1.0 });
-            assert!((sig.meta.axis.spectral_width_hz - 5000.0).abs() < 1e-6, "{first}->{last}");
+            assert!(
+                (sig.meta.axis.spectral_width_hz - 5000.0).abs() < 1e-6,
+                "{first}->{last}"
+            );
             assert!((sig.meta.axis.offset_ppm.unwrap() - 10.0).abs() < 1e-9);
             // Coherent carrier: 10 - floor(5/2) * 12.5/5 = 5.0.
             assert!((sig.meta.axis.carrier_ppm - 5.0).abs() < 1e-9);
@@ -691,12 +766,18 @@ mod tests {
 
     #[test]
     fn roundtrip_jcamp_time_domain_dwell_and_axis() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "FID".into();
+        let mut meta = AcquisitionParams {
+            title: "FID".into(),
+            ..Default::default()
+        };
         meta.axis.spectral_width_hz = 4000.0; // dwell 250 us
         meta.axis.spectrometer_freq_mhz = 400.0;
         let sig = Signal1D::new(
-            vec![Complex64::new(1.0, 2.0), Complex64::new(3.0, 4.0), Complex64::new(5.0, 6.0)],
+            vec![
+                Complex64::new(1.0, 2.0),
+                Complex64::new(3.0, 4.0),
+                Complex64::new(5.0, 6.0),
+            ],
             Domain::Time,
             meta,
         );
@@ -710,8 +791,10 @@ mod tests {
 
     #[test]
     fn roundtrip_jcamp_frequency_axis_endpoints() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "Spec".into();
+        let mut meta = AcquisitionParams {
+            title: "Spec".into(),
+            ..Default::default()
+        };
         meta.axis.spectrometer_freq_mhz = 600.0;
         meta.axis.spectral_width_hz = 7200.0; // 12 ppm
         meta.axis.offset_ppm = Some(11.25);
@@ -725,8 +808,14 @@ mod tests {
         // FIRSTX/LASTX are actual sample coordinates via index_to_ppm.
         let first = sig.meta.axis.index_to_ppm(0, 2);
         let last = sig.meta.axis.index_to_ppm(1, 2);
-        assert!(text.contains(&format!("##FIRSTX=    {first:.10e}")), "{text}");
-        assert!(text.contains(&format!("##LASTX=     {last:.10e}")), "{text}");
+        assert!(
+            text.contains(&format!("##FIRSTX=    {first:.10e}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("##LASTX=     {last:.10e}")),
+            "{text}"
+        );
         let loaded = load_jcamp_str("spec.jdx", &text).unwrap();
         assert!((loaded.meta.axis.offset_ppm.unwrap() - 11.25).abs() < 1e-9);
         // SW recovered as sampled span * N/(N-1), not the span itself.
@@ -736,8 +825,10 @@ mod tests {
 
     #[test]
     fn roundtrip_jcamp_dx() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "Roundtrip".into();
+        let meta = AcquisitionParams {
+            title: "Roundtrip".into(),
+            ..Default::default()
+        };
         let sig = Signal1D::new(
             vec![Complex64::new(1.5, -0.5), Complex64::new(2.25, 0.75)],
             Domain::Frequency,

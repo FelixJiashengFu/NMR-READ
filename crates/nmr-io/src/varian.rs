@@ -53,12 +53,12 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     let fid_bytes = tree
         .get("fid")
         .ok_or_else(|| NmrIoError::MissingFile("fid".into()))?;
-    let procpar = tree
-        .get("procpar")
-        .map(parse_procpar)
-        .unwrap_or_default();
+    let procpar = tree.get("procpar").map(parse_procpar).unwrap_or_default();
 
-    let malformed = |detail: String| NmrIoError::Malformed { format: "Varian", detail };
+    let malformed = |detail: String| NmrIoError::Malformed {
+        format: "Varian",
+        detail,
+    };
 
     let mut r = BinReader::new(fid_bytes, Endian::Big, "Varian");
     let nblocks_i = r.read_i32()?;
@@ -95,13 +95,18 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     }
     let (nblocks, ntraces, np) = (nblocks_i as usize, ntraces_i as usize, np_i as usize);
     let nbheaders = (nbheaders_i as usize).max(1);
-    let elem_size: usize = if (status & S_FLOAT) != 0 || (status & S_32) != 0 { 4 } else { 2 };
+    let elem_size: usize = if (status & S_FLOAT) != 0 || (status & S_32) != 0 {
+        4
+    } else {
+        2
+    };
     if ebytes != 0 && ebytes as usize != elem_size {
         return Err(malformed(format!(
             "ebytes={ebytes} disagrees with status-derived element size {elem_size}"
         )));
     }
-    let trace_bytes = np.checked_mul(elem_size)
+    let trace_bytes = np
+        .checked_mul(elem_size)
         .ok_or_else(|| malformed("np * ebytes overflows".to_string()))?;
     if tbytes != 0 && tbytes as usize != trace_bytes {
         return Err(malformed(format!(
@@ -110,7 +115,11 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     }
     let block_bytes = nbheaders
         .checked_mul(28)
-        .and_then(|h| ntraces.checked_mul(trace_bytes).and_then(|t| h.checked_add(t)))
+        .and_then(|h| {
+            ntraces
+                .checked_mul(trace_bytes)
+                .and_then(|t| h.checked_add(t))
+        })
         .ok_or_else(|| malformed("block size overflows".to_string()))?;
     if bbytes != 0 && bbytes as usize != block_bytes {
         return Err(malformed(format!(
@@ -133,7 +142,8 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     }
 
     let complex_pts = np / 2;
-    let total_traces = nblocks.checked_mul(ntraces)
+    let total_traces = nblocks
+        .checked_mul(ntraces)
         .ok_or_else(|| malformed("trace count overflows".to_string()))?;
     let mut all_data = Vec::with_capacity(total_traces * complex_pts);
 
@@ -180,7 +190,10 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
     let car_ppm = ((sw / 2.0) - rfl + rfp) / sf;
-    let nucleus = procpar.get("tn").cloned().unwrap_or_else(|| "1H".to_string());
+    let nucleus = procpar
+        .get("tn")
+        .cloned()
+        .unwrap_or_else(|| "1H".to_string());
     let num_scans = procpar
         .get("nt")
         .and_then(|s| s.split_whitespace().next())

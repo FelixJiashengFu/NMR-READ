@@ -83,7 +83,7 @@ flowchart LR
 
 ## 3. 类型安全节点图求值引擎 · Typed DAG Node-Graph Engine
 
-[`crates/nmr-read-gui/src/nodes.rs`](../crates/nmr-read-gui/src/nodes.rs) 与 [`engine.rs`](../crates/nmr-read-gui/src/engine.rs) 构成编译期类型检查的交互式处理管线（共 20 类节点）：
+[`crates/nmr-read-gui/src/nodes/`](../crates/nmr-read-gui/src/nodes/) 与 [`engine/`](../crates/nmr-read-gui/src/engine/) 构成编译期类型检查的交互式处理管线（共 20 类节点）：
 
 1. **三色类型端口（`PinKind`）**：
    - 青蓝色 **`Signal1D`**：承载 1D 时域 FID 或频域复数谱（含 `AxisMeta` 与可选 `baseline` 叠加数组）。
