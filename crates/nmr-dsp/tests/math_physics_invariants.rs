@@ -15,11 +15,17 @@ use std::f64::consts::TAU;
 fn test_bloch_pascal_multiplet_exact_pole_counts_and_weights() {
     let eth_mults = preset_multiplets(SyntheticPreset::Ethanol);
     let eth_poles: usize = eth_mults.iter().map(|m| m.multiplicity_n + 1).sum();
-    assert_eq!(eth_poles, 9, "Ethanol has 1 + 3 + 4 + 1 = 9 multiplet lines");
+    assert_eq!(
+        eth_poles, 9,
+        "Ethanol has 1 + 3 + 4 + 1 = 9 multiplet lines"
+    );
 
     let eb_mults = preset_multiplets(SyntheticPreset::Ethylbenzene);
     let eb_poles: usize = eb_mults.iter().map(|m| m.multiplicity_n + 1).sum();
-    assert_eq!(eb_poles, 13, "Ethylbenzene has 1 + 3 + 4 + 3 + 2 = 13 lines");
+    assert_eq!(
+        eb_poles, 13,
+        "Ethylbenzene has 1 + 3 + 4 + 3 + 2 = 13 lines"
+    );
 
     let eth_fid = generate_synthetic_fid(SyntheticPreset::Ethanol, 512, 500.0, 10.0, 5.0, 0.0, 1);
     let expected_eth_t0: f64 = eth_mults.iter().map(|m| m.amplitude).sum();
@@ -255,8 +261,15 @@ fn test_savitzky_golay_moment_preservation() {
 fn test_acme_auto_phase_recovers_zero_and_first_order() {
     // Ethylbenzene has multiplets spanning 0.0..7.28 ppm across both sides of the 5.0 ppm
     // carrier, uniquely constraining both phi0 and phi1 under ACME entropy minimization.
-    let fid =
-        generate_synthetic_fid(SyntheticPreset::Ethylbenzene, 1024, 500.0, 10.0, 5.0, 0.0, 1);
+    let fid = generate_synthetic_fid(
+        SyntheticPreset::Ethylbenzene,
+        1024,
+        500.0,
+        10.0,
+        5.0,
+        0.0,
+        1,
+    );
     let spec = fft_1d(&fid, true);
     let distorted = phase_correct(&spec, 75.0, -90.0, 0.5);
 
@@ -400,7 +413,8 @@ fn test_swt_perfect_reconstruction_and_mirror_padding() {
 #[test]
 fn test_cadzow_rank_recovery_ethanol_exact_rank9() {
     // Noiseless Ethanol FID has exactly 9 damped exponentials -> exact Hankel rank 9
-    let clean_fid = generate_synthetic_fid(SyntheticPreset::Ethanol, 256, 500.0, 10.0, 5.0, 0.0, 42);
+    let clean_fid =
+        generate_synthetic_fid(SyntheticPreset::Ethanol, 256, 500.0, 10.0, 5.0, 0.0, 42);
     let rec = cadzow_denoise(
         &clean_fid,
         &CadzowConfig {
@@ -435,7 +449,11 @@ fn test_cadzow_rank_recovery_ethanol_exact_rank9() {
     );
     let cad_spec = fft_1d(&cad_fid, true).real();
     let m = compute_metrics(&cad_spec, Some(&ref_spec));
-    assert!(m.snr_db > 90.0, "Expected Cadzow SNR > 90 dB, got {}", m.snr_db);
+    assert!(
+        m.snr_db > 90.0,
+        "Expected Cadzow SNR > 90 dB, got {}",
+        m.snr_db
+    );
     assert!(
         m.ssim.unwrap() > 0.99,
         "Expected Cadzow SSIM > 0.99, got {:?}",

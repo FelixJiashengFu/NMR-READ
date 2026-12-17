@@ -98,7 +98,11 @@ pub fn auto_phase_entropy(sig: &Signal1D, allow_first_order: bool) -> (Signal1D,
         while improved && iters < 20 {
             improved = false;
             iters += 1;
-            let dp1_opts: &[f64] = if allow_first_order { &[-step, 0.0, step] } else { &[0.0] };
+            let dp1_opts: &[f64] = if allow_first_order {
+                &[-step, 0.0, step]
+            } else {
+                &[0.0]
+            };
             for dp0 in [-step, 0.0, step] {
                 for &dp1 in dp1_opts {
                     if dp0 == 0.0 && dp1 == 0.0 {
@@ -142,8 +146,16 @@ mod tests {
         let distorted = phase_correct(&sig, 63.0, 0.0, 0.5);
         let (fixed, p0, _p1) = auto_phase_entropy(&distorted, false);
         assert!((p0 + 63.0).abs() < 3.0, "Recovered p0={p0}");
-        let min_re = fixed.data.iter().map(|c| c.re).fold(f64::INFINITY, f64::min);
-        let max_re = fixed.data.iter().map(|c| c.re).fold(f64::NEG_INFINITY, f64::max);
+        let min_re = fixed
+            .data
+            .iter()
+            .map(|c| c.re)
+            .fold(f64::INFINITY, f64::min);
+        let max_re = fixed
+            .data
+            .iter()
+            .map(|c| c.re)
+            .fold(f64::NEG_INFINITY, f64::max);
         assert!(max_re > 0.9 && min_re > -0.1);
     }
 }

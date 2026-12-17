@@ -136,10 +136,18 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
             detail: "Unsupported dimension order in fdata header".into(),
         });
     }
-    if ndim == 2 && !(if transposed { f2_quad_real_only } else { f1_quad_real_only }) {
+    if ndim == 2
+        && !(if transposed {
+            f2_quad_real_only
+        } else {
+            f1_quad_real_only
+        })
+    {
         return Err(NmrIoError::Malformed {
             format: "NMRPipe",
-            detail: "Interleaved indirect quadrature cannot be represented by a single complex matrix".into(),
+            detail:
+                "Interleaved indirect quadrature cannot be represented by a single complex matrix"
+                    .into(),
         });
     }
 
@@ -188,7 +196,11 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         let first1_ppm = pipe_first_sample_ppm(orig1, sw1, sf1, n1);
         let car1 = fdata[IDX_FDF1CAR] as f64;
         Some(AxisMeta {
-            nucleus: if f1_label.is_empty() { "1H".into() } else { f1_label },
+            nucleus: if f1_label.is_empty() {
+                "1H".into()
+            } else {
+                f1_label
+            },
             spectrometer_freq_mhz: sf1,
             spectral_width_hz: sw1,
             offset_ppm: f1_ft.then_some(first1_ppm),
@@ -206,7 +218,11 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         },
         format: NmrFormat::NmrPipe,
         axis: AxisMeta {
-            nucleus: if f2_label.is_empty() { "1H".into() } else { f2_label },
+            nucleus: if f2_label.is_empty() {
+                "1H".into()
+            } else {
+                f2_label
+            },
             spectrometer_freq_mhz: sf2,
             spectral_width_hz: sw2,
             offset_ppm: offset2_ppm,
@@ -245,12 +261,18 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
     }
 
     if ndim == 1 {
-        let domain = if f2_ft { Domain::Frequency } else { Domain::Time };
+        let domain = if f2_ft {
+            Domain::Frequency
+        } else {
+            Domain::Time
+        };
         let multi = if f2_quad_real_only { 1 } else { 2 };
-        let expected = size.checked_mul(multi).ok_or_else(|| NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: "FDSIZE overflow computing expected 1D payload length".to_string(),
-        })?;
+        let expected = size
+            .checked_mul(multi)
+            .ok_or_else(|| NmrIoError::Malformed {
+                format: "NMRPipe",
+                detail: "FDSIZE overflow computing expected 1D payload length".to_string(),
+            })?;
         if vals.len() != expected {
             return Err(NmrIoError::Malformed {
                 format: "NMRPipe",
@@ -273,10 +295,12 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
     } else {
         let is_real_only = (transposed && f1_quad_real_only) || (!transposed && f2_quad_real_only);
         let multi = if is_real_only { 1 } else { 2 };
-        let stride = size.checked_mul(multi).ok_or_else(|| NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: "FDSIZE overflow computing 2D row stride".to_string(),
-        })?;
+        let stride = size
+            .checked_mul(multi)
+            .ok_or_else(|| NmrIoError::Malformed {
+                format: "NMRPipe",
+                detail: "FDSIZE overflow computing 2D row stride".to_string(),
+            })?;
         if stride == 0 || vals.len() % stride != 0 {
             return Err(NmrIoError::Malformed {
                 format: "NMRPipe",
@@ -325,8 +349,16 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
             actual_rows,
             size,
             data,
-            if stored_direct_ft { Domain::Frequency } else { Domain::Time },
-            if stored_indirect_ft { Domain::Frequency } else { Domain::Time },
+            if stored_direct_ft {
+                Domain::Frequency
+            } else {
+                Domain::Time
+            },
+            if stored_indirect_ft {
+                Domain::Frequency
+            } else {
+                Domain::Time
+            },
             meta,
         )))
     }
@@ -344,13 +376,20 @@ pub fn write_nmrpipe_1d(sig: &Signal1D) -> Vec<u8> {
     fdata[IDX_FDSPECNUM] = 1.0;
     fdata[IDX_FDQUADFLAG] = 0.0;
     fdata[IDX_FDF2QUADFLAG] = 0.0; // complex
-    fdata[IDX_FDF2FTFLAG] = if sig.domain == Domain::Frequency { 1.0 } else { 0.0 };
+    fdata[IDX_FDF2FTFLAG] = if sig.domain == Domain::Frequency {
+        1.0
+    } else {
+        0.0
+    };
     fdata[IDX_FDF2SW] = sig.meta.axis.spectral_width_hz as f32;
     fdata[IDX_FDF2OBS] = sig.meta.axis.spectrometer_freq_mhz as f32;
     fdata[IDX_FDF2CAR] = sig.meta.axis.carrier_ppm as f32;
     // ORIG is the last *sampled* point in Hz (ppm * OBS), via index_to_ppm —
     // not the SW-wide right edge one bin beyond the last sample.
-    fdata[IDX_FDF2ORIG] = (sig.meta.axis.index_to_ppm(sig.len().saturating_sub(1), sig.len())
+    fdata[IDX_FDF2ORIG] = (sig
+        .meta
+        .axis
+        .index_to_ppm(sig.len().saturating_sub(1), sig.len())
         * sig.meta.axis.spectrometer_freq_mhz) as f32;
 
     let mut out = Vec::with_capacity(FDATA_BYTES + sig.len() * 8);
@@ -442,7 +481,8 @@ mod tests {
     #[test]
     fn nmrpipe_2d_partial_row_is_an_error() {
         let mut bytes = pipe_header(Endian::Little, 2.0, 4.0, 2.0);
-        bytes[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4].copy_from_slice(&1.0f32.to_le_bytes());
+        bytes[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4]
+            .copy_from_slice(&1.0f32.to_le_bytes());
         // 2 real rows of 4 expected; supply 4 + 2 floats.
         for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
             push_f32(&mut bytes, Endian::Little, v);
@@ -453,7 +493,8 @@ mod tests {
     #[test]
     fn nmrpipe_2d_complete_real_rows_load_all_rows() {
         let mut bytes = pipe_header(Endian::Little, 2.0, 3.0, 2.0);
-        bytes[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4].copy_from_slice(&1.0f32.to_le_bytes());
+        bytes[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4]
+            .copy_from_slice(&1.0f32.to_le_bytes());
         bytes[IDX_FDQUADFLAG * 4..IDX_FDQUADFLAG * 4 + 4].copy_from_slice(&1.0f32.to_le_bytes());
         for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
             push_f32(&mut bytes, Endian::Little, v);
@@ -477,7 +518,10 @@ mod tests {
             push_f32(&mut bytes, Endian::Big, v);
         }
         assert!(looks_like_nmrpipe(&bytes));
-        let sig = load_nmrpipe_bytes("t.ft1", &bytes).unwrap().into_1d().unwrap();
+        let sig = load_nmrpipe_bytes("t.ft1", &bytes)
+            .unwrap()
+            .into_1d()
+            .unwrap();
         assert!((sig.data[0].re - 1.0).abs() < 1e-9);
         assert!((sig.data[0].im + 3.0).abs() < 1e-9);
         assert!((sig.data[1].im + 4.0).abs() < 1e-9);
@@ -492,7 +536,10 @@ mod tests {
         for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] {
             push_f32(&mut bytes, Endian::Little, v);
         }
-        let sig = load_nmrpipe_bytes("t.ft1", &bytes).unwrap().into_1d().unwrap();
+        let sig = load_nmrpipe_bytes("t.ft1", &bytes)
+            .unwrap()
+            .into_1d()
+            .unwrap();
         assert!((sig.meta.axis.offset_ppm.unwrap() - 7.5).abs() < 1e-9);
         // The acquisition carrier is independent of the processed axis origin.
         assert_eq!(sig.meta.axis.carrier_ppm, 0.0);
@@ -505,7 +552,9 @@ mod tests {
     fn nmrpipe_2d_complex_rows_are_unappended_per_row() {
         // Oracle bytes: each 3-point row stores Re[3] then Im[3]; stride 6.
         let mut bytes = pipe_header(Endian::Little, 2.0, 3.0, 2.0);
-        for v in [1.0f32, 2.0, 3.0, 10.0, 20.0, 30.0, 4.0, 5.0, 6.0, 40.0, 50.0, 60.0] {
+        for v in [
+            1.0f32, 2.0, 3.0, 10.0, 20.0, 30.0, 4.0, 5.0, 6.0, 40.0, 50.0, 60.0,
+        ] {
             push_f32(&mut bytes, Endian::Little, v);
         }
         match load_nmrpipe_bytes("t.ft2", &bytes).unwrap() {
@@ -523,13 +572,22 @@ mod tests {
     fn transposed_axes_follow_stored_columns_and_rows() {
         let mut bytes = pipe_header(Endian::Little, 2.0, 3.0, 2.0);
         for (index, value) in [
-            (IDX_FDTRANSPOSED, 1f32), (IDX_FDDIMORDER1, 1.), (IDX_FDDIMORDER1+1, 2.),
-            (IDX_FDF1QUADFLAG, 1.), (IDX_FDF2QUADFLAG, 1.), (IDX_FDF1FTFLAG, 1.),
-            (IDX_FDF2FTFLAG, 0.), (IDX_FDF1OBS, 100.), (IDX_FDF1SW, 600.), (IDX_FDF1ORIG, 200.),
+            (IDX_FDTRANSPOSED, 1f32),
+            (IDX_FDDIMORDER1, 1.),
+            (IDX_FDDIMORDER1 + 1, 2.),
+            (IDX_FDF1QUADFLAG, 1.),
+            (IDX_FDF2QUADFLAG, 1.),
+            (IDX_FDF1FTFLAG, 1.),
+            (IDX_FDF2FTFLAG, 0.),
+            (IDX_FDF1OBS, 100.),
+            (IDX_FDF1SW, 600.),
+            (IDX_FDF1ORIG, 200.),
         ] {
-            bytes[index*4..index*4+4].copy_from_slice(&value.to_le_bytes());
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
-        for value in 1..=6 { push_f32(&mut bytes, Endian::Little, value as f32); }
+        for value in 1..=6 {
+            push_f32(&mut bytes, Endian::Little, value as f32);
+        }
         let LoadedDataset::D2(sig) = load_nmrpipe_bytes("tp.ft2", &bytes).unwrap() else {
             panic!("expected 2D");
         };
@@ -539,7 +597,7 @@ mod tests {
         assert_eq!(sig.f2_domain, Domain::Frequency);
         assert_eq!(sig.f1_domain, Domain::Time);
         assert_eq!(sig.data[3].re, 4.);
-        bytes[IDX_FDF2QUADFLAG*4..IDX_FDF2QUADFLAG*4+4].copy_from_slice(&0f32.to_le_bytes());
+        bytes[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4].copy_from_slice(&0f32.to_le_bytes());
         assert!(load_nmrpipe_bytes("tp-indirect-quadrature.ft2", &bytes).is_err());
     }
 
@@ -557,11 +615,21 @@ mod tests {
             meta,
         );
         let bytes = write_nmrpipe_1d(&sig);
-        let orig = f32::from_le_bytes(bytes[IDX_FDF2ORIG * 4..IDX_FDF2ORIG * 4 + 4].try_into().unwrap());
+        let orig = f32::from_le_bytes(
+            bytes[IDX_FDF2ORIG * 4..IDX_FDF2ORIG * 4 + 4]
+                .try_into()
+                .unwrap(),
+        );
         let expected = (sig.meta.axis.index_to_ppm(3, 4) * 400.0) as f32;
-        assert!((orig - expected).abs() < 1e-3, "ORIG={orig} expected {expected}");
+        assert!(
+            (orig - expected).abs() < 1e-3,
+            "ORIG={orig} expected {expected}"
+        );
         // And it round-trips back to the same first sampled coordinate.
-        let loaded = load_nmrpipe_bytes("t.ft1", &bytes).unwrap().into_1d().unwrap();
+        let loaded = load_nmrpipe_bytes("t.ft1", &bytes)
+            .unwrap()
+            .into_1d()
+            .unwrap();
         assert!((loaded.meta.axis.offset_ppm.unwrap() - 7.5).abs() < 1e-6);
     }
 
@@ -574,7 +642,10 @@ mod tests {
         meta.axis.offset_ppm = Some(11.0);
         meta.axis.carrier_ppm = 5.0;
         let sig = Signal1D::new(vec![Complex64::new(1.0, 2.0)], Domain::Frequency, meta);
-        let loaded = load_nmrpipe_bytes("t.ft1", &write_nmrpipe_1d(&sig)).unwrap().into_1d().unwrap();
+        let loaded = load_nmrpipe_bytes("t.ft1", &write_nmrpipe_1d(&sig))
+            .unwrap()
+            .into_1d()
+            .unwrap();
         assert!((loaded.meta.axis.left_ppm() - 11.0).abs() < 1e-6);
         assert!((loaded.meta.axis.right_ppm() + 1.0).abs() < 1e-6);
     }
@@ -594,7 +665,10 @@ mod tests {
         );
         let bytes = write_nmrpipe_1d(&sig);
         assert!(looks_like_nmrpipe(&bytes));
-        let loaded = load_nmrpipe_bytes("test.ft1", &bytes).unwrap().into_1d().unwrap();
+        let loaded = load_nmrpipe_bytes("test.ft1", &bytes)
+            .unwrap()
+            .into_1d()
+            .unwrap();
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded.domain, Domain::Frequency);
         assert_eq!(loaded.meta.title, "PipeTest");

@@ -80,7 +80,12 @@ fn assert_offset(sig: &Signal1D, expected_first_ppm: f64) {
         .axis
         .offset_ppm
         .expect("explicit first-sample offset_ppm must be present");
-    assert_close(offset, expected_first_ppm, 1e-9, "offset_ppm (first sample)");
+    assert_close(
+        offset,
+        expected_first_ppm,
+        1e-9,
+        "offset_ppm (first sample)",
+    );
 }
 
 /// Build a minimal JCAMP-DX NTUPLES text fixture (AFFN, R page then I page).
@@ -248,7 +253,15 @@ fn into_1d(ds: LoadedDataset) -> Signal1D {
 fn jcamp_even_length_spectrum_matches_hand_axis_and_data() {
     // N=8, FIRSTX=12 LASTX=5 (first/last samples): step -1 ppm,
     // SW = 8 * 1 ppm * 400 MHz = 3200 Hz.
-    let text = jcamp_fixture(12.0, 5.0, 400.0, "PPM", "NMR SPECTRUM", &EVEN8_RE, &EVEN8_IM);
+    let text = jcamp_fixture(
+        12.0,
+        5.0,
+        400.0,
+        "PPM",
+        "NMR SPECTRUM",
+        &EVEN8_RE,
+        &EVEN8_IM,
+    );
     let sig = load_jcamp_str("even8.jdx", &text).expect("JCAMP even spectrum must parse");
     assert_eq!(sig.domain, Domain::Frequency);
     assert_eq!(sig.meta.format, NmrFormat::JcampDx);
@@ -282,7 +295,12 @@ fn jcamp_fid_dwell_time_and_data() {
     let sig = load_jcamp_str("fid5.jdx", &text).expect("JCAMP FID must parse");
     assert_eq!(sig.domain, Domain::Time);
     assert_data(&sig, &re, &im, 1e-9);
-    assert_close(sig.meta.axis.spectral_width_hz, 1000.0, 1e-6, "SW Hz from dwell");
+    assert_close(
+        sig.meta.axis.spectral_width_hz,
+        1000.0,
+        1e-6,
+        "SW Hz from dwell",
+    );
     assert_close(sig.meta.axis.dwell_time_s(), 0.001, 1e-12, "dwell s");
     assert_time_axis(&sig, &[0.0, 0.001, 0.002, 0.003, 0.004], 1e-12);
 }
@@ -293,7 +311,10 @@ fn nmrpipe_handbuilt_odd_spectrum_matches_hand_axis_and_data() {
     let re = [-6.5, 2.25, 11.0, -0.5, 4.75];
     let im = [1.5, -9.25, 3.0, 8.5, -2.25];
     let bytes = pipe_fixture(4000.0, 400.0, 10.0, 2000.0, true, &re, &im);
-    assert!(looks_like_nmrpipe(&bytes), "hand fixture must be recognised");
+    assert!(
+        looks_like_nmrpipe(&bytes),
+        "hand fixture must be recognised"
+    );
     let sig = into_1d(load_nmrpipe_bytes("hand5.ft1", &bytes).expect("Pipe spectrum must parse"));
     assert_eq!(sig.domain, Domain::Frequency);
     assert_eq!(sig.meta.format, NmrFormat::NmrPipe);
@@ -315,11 +336,7 @@ fn nmrpipe_handbuilt_even_fid_dwell_and_data() {
     assert_data(&sig, &re, &im, 1e-6);
     assert_close(sig.meta.axis.spectral_width_hz, 2000.0, 1e-6, "SW Hz");
     assert_close(sig.meta.axis.dwell_time_s(), 0.0005, 1e-12, "dwell s");
-    assert_time_axis(
-        &sig,
-        &[0.0, 0.0005, 0.001, 0.0015, 0.002, 0.0025],
-        1e-12,
-    );
+    assert_time_axis(&sig, &[0.0, 0.0005, 0.001, 0.0015, 0.002, 0.0025], 1e-12);
 }
 
 fn make_signal(
@@ -361,9 +378,8 @@ fn writer_roundtrips_preserve_data_axis_and_dwell() {
     let spec = make_signal(Domain::Frequency, 400.0, 2400.0, Some(9.0), 6.0, &re6, &im6);
     let axis6 = [9.0, 8.0, 7.0, 6.0, 5.0, 4.0];
 
-    let pipe = into_1d(
-        load_nmrpipe_bytes("rt6.ft1", &write_nmrpipe_1d(&spec)).expect("Pipe round-trip"),
-    );
+    let pipe =
+        into_1d(load_nmrpipe_bytes("rt6.ft1", &write_nmrpipe_1d(&spec)).expect("Pipe round-trip"));
     assert_eq!(pipe.domain, Domain::Frequency);
     assert_data(&pipe, &re6, &im6, 1e-6);
     assert_close(pipe.meta.axis.spectral_width_hz, 2400.0, 1e-6, "Pipe SW Hz");
@@ -374,7 +390,12 @@ fn writer_roundtrips_preserve_data_axis_and_dwell() {
     let jcamp = load_jcamp_str("rt6.jdx", &jcamp_text).expect("JCAMP round-trip");
     assert_eq!(jcamp.domain, Domain::Frequency);
     assert_data(&jcamp, &re6, &im6, 1e-6);
-    assert_close(jcamp.meta.axis.spectral_width_hz, 2400.0, 1e-6, "JCAMP SW Hz");
+    assert_close(
+        jcamp.meta.axis.spectral_width_hz,
+        2400.0,
+        1e-6,
+        "JCAMP SW Hz",
+    );
     assert_offset(&jcamp, 9.0);
     assert_ppm_axis(&jcamp, &axis6, 1e-9);
 
@@ -389,24 +410,45 @@ fn writer_roundtrips_preserve_data_axis_and_dwell() {
     );
     assert_eq!(pipe_fid.domain, Domain::Time);
     assert_data(&pipe_fid, &re7, &im7, 1e-6);
-    assert_close(pipe_fid.meta.axis.dwell_time_s(), 0.0005, 1e-12, "Pipe dwell s");
+    assert_close(
+        pipe_fid.meta.axis.dwell_time_s(),
+        0.0005,
+        1e-12,
+        "Pipe dwell s",
+    );
     assert_time_axis(&pipe_fid, &times7, 1e-12);
 
-    let jcamp_fid =
-        load_jcamp_str("rt7.jdx", &write_jcamp_dx(&fid)).expect("JCAMP FID round-trip");
+    let jcamp_fid = load_jcamp_str("rt7.jdx", &write_jcamp_dx(&fid)).expect("JCAMP FID round-trip");
     assert_eq!(jcamp_fid.domain, Domain::Time);
     assert_data(&jcamp_fid, &re7, &im7, 1e-6);
-    assert_close(jcamp_fid.meta.axis.dwell_time_s(), 0.0005, 1e-9, "JCAMP dwell s");
-    assert_close(jcamp_fid.meta.axis.spectral_width_hz, 2000.0, 1e-3, "JCAMP FID SW Hz");
+    assert_close(
+        jcamp_fid.meta.axis.dwell_time_s(),
+        0.0005,
+        1e-9,
+        "JCAMP dwell s",
+    );
+    assert_close(
+        jcamp_fid.meta.axis.spectral_width_hz,
+        2000.0,
+        1e-3,
+        "JCAMP FID SW Hz",
+    );
     assert_time_axis(&jcamp_fid, &times7, 1e-9);
 }
 
 #[test]
 fn zip_single_file_and_nested_zip_workflows() {
     // Single-file ZIP with a wrapper folder, via the generic dispatcher.
-    let jcamp_bytes =
-        jcamp_fixture(12.0, 5.0, 400.0, "PPM", "NMR SPECTRUM", &EVEN8_RE, &EVEN8_IM)
-            .into_bytes();
+    let jcamp_bytes = jcamp_fixture(
+        12.0,
+        5.0,
+        400.0,
+        "PPM",
+        "NMR SPECTRUM",
+        &EVEN8_RE,
+        &EVEN8_IM,
+    )
+    .into_bytes();
     let zip = zip_fixture(&[("exp/spec.jdx", &jcamp_bytes)]);
     let sig = into_1d(load_from_bytes("exp.zip", &zip).expect("single-file ZIP must load"));
     assert_data(&sig, &EVEN8_RE, &EVEN8_IM, 1e-9);

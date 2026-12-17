@@ -196,7 +196,12 @@ fn pascal_row(n: usize) -> Vec<f64> {
 }
 
 /// Generate a synthetic 2D COSY-like time-domain matrix (`rows × cols`) for 2D FFT and heatmap visualization.
-pub fn generate_synthetic_2d_cosy(rows: usize, cols: usize, noise_sigma: f64, seed: u64) -> Signal2D {
+pub fn generate_synthetic_2d_cosy(
+    rows: usize,
+    cols: usize,
+    noise_sigma: f64,
+    seed: u64,
+) -> Signal2D {
     let r_n = rows.max(16);
     let c_n = cols.max(16);
     let sf = 500.0;

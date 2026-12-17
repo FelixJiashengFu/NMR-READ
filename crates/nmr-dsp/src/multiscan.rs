@@ -50,7 +50,12 @@ pub fn add_complex_noise(sig: &Signal1D, sigma: f64, seed: u64) -> Signal1D {
 }
 
 /// Generate a multi-scan [`SignalSet`] by adding independent noise realizations to a base scan.
-pub fn generate_noisy_scans(base: &Signal1D, num_scans: usize, sigma: f64, base_seed: u64) -> SignalSet {
+pub fn generate_noisy_scans(
+    base: &Signal1D,
+    num_scans: usize,
+    sigma: f64,
+    base_seed: u64,
+) -> SignalSet {
     let scans = (0..num_scans.max(1))
         .map(|k| {
             add_complex_noise(
@@ -69,9 +74,7 @@ pub fn generate_noisy_scans(base: &Signal1D, num_scans: usize, sigma: f64, base_
 const AXIS_REL_TOL: f64 = 1e-6;
 
 fn rel_close(a: f64, b: f64) -> bool {
-    a.is_finite()
-        && b.is_finite()
-        && (a - b).abs() <= AXIS_REL_TOL * a.abs().max(b.abs()).max(1.0)
+    a.is_finite() && b.is_finite() && (a - b).abs() <= AXIS_REL_TOL * a.abs().max(b.abs()).max(1.0)
 }
 
 /// Whether two axes place every sample at the same physical coordinate.
@@ -158,11 +161,7 @@ pub fn average_scans(set: &SignalSet) -> Option<Signal1D> {
 
 /// Apply Stationary Wavelet Denoising independently to every scan in a [`SignalSet`].
 pub fn wavelet_denoise_scans(set: &SignalSet, cfg: &WaveletConfig) -> SignalSet {
-    let scans = set
-        .scans
-        .iter()
-        .map(|s| wavelet_denoise(s, cfg))
-        .collect();
+    let scans = set.scans.iter().map(|s| wavelet_denoise(s, cfg)).collect();
     SignalSet::new(scans)
 }
 

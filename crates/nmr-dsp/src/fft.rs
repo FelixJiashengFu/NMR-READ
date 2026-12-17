@@ -225,7 +225,12 @@ mod tests {
         // Peak bin must satisfy axis.hz_at(bin) ~= f0 (within a bin), and for
         // bin-centred tones exactly.
         let sw_hz = 5000.0;
-        for (n, f0) in [(256usize, 1000.0f64), (255, 1000.0), (255, -2000.0), (256, 0.0)] {
+        for (n, f0) in [
+            (256usize, 1000.0f64),
+            (255, 1000.0),
+            (255, -2000.0),
+            (256, 0.0),
+        ] {
             let dt = 1.0 / sw_hz;
             let mut meta = AcquisitionParams::default();
             meta.axis.spectral_width_hz = sw_hz;
@@ -319,7 +324,9 @@ mod tests {
         let col = Signal2D::new(
             4,
             1,
-            (0..4).map(|i| Complex64::new(i as f64 + 1.0, 0.5 * i as f64)).collect(),
+            (0..4)
+                .map(|i| Complex64::new(i as f64 + 1.0, 0.5 * i as f64))
+                .collect(),
             Domain::Time,
             Domain::Time,
             AcquisitionParams::default(),
@@ -332,7 +339,9 @@ mod tests {
         let row = Signal2D::new(
             1,
             4,
-            (0..4).map(|i| Complex64::new(i as f64 + 1.0, -0.25 * i as f64)).collect(),
+            (0..4)
+                .map(|i| Complex64::new(i as f64 + 1.0, -0.25 * i as f64))
+                .collect(),
             Domain::Time,
             Domain::Time,
             AcquisitionParams::default(),

@@ -55,7 +55,11 @@ pub fn apply_apodization(sig: &Signal1D, cfg: &ApodizationConfig) -> (Signal1D, 
 
     for (i, c) in out.data.iter_mut().enumerate() {
         let t = i as f64 * dt;
-        let frac = if n > 1 { i as f64 / (n - 1) as f64 } else { 0.0 };
+        let frac = if n > 1 {
+            i as f64 / (n - 1) as f64
+        } else {
+            0.0
+        };
         let w = match cfg.window {
             WindowType::Exponential => (-PI * cfg.lb_hz * t).exp(),
             WindowType::LorentzToGauss => {

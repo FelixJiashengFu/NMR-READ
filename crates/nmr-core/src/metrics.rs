@@ -175,7 +175,9 @@ mod tests {
 
     #[test]
     fn mad_noise_estimator_ignores_nonfinite_samples() {
-        let mut sig: Vec<f64> = (0..200).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let mut sig: Vec<f64> = (0..200)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
         sig[10] = f64::NAN;
         sig[50] = f64::INFINITY;
         let sigma = estimate_noise_sigma(&sig);
@@ -185,7 +187,9 @@ mod tests {
     #[test]
     fn mad_noise_estimator_accurate_on_deterministic_sawtooth_noise() {
         // Constant zero signal + alternating +/- 0.5 has abs diff = 1.0
-        let sig: Vec<f64> = (0..200).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let sig: Vec<f64> = (0..200)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
         let sigma = estimate_noise_sigma(&sig);
         assert!(sigma > 0.5 && sigma < 1.5);
     }

@@ -6,6 +6,4 @@ pub mod signal;
 
 pub use metrics::{QualityMetrics, compute_metrics, estimate_noise_sigma};
 pub use peaks::{IntegralRegion, Peak, PeakList};
-pub use signal::{
-    AcquisitionParams, AxisMeta, Domain, NmrFormat, Signal1D, Signal2D, SignalSet,
-};
+pub use signal::{AcquisitionParams, AxisMeta, Domain, NmrFormat, Signal1D, Signal2D, SignalSet};

@@ -37,11 +37,8 @@ pub fn arpls_baseline(y: &[f64], lambda: f64, max_iter: usize) -> Vec<f64> {
             break;
         }
         let mean_d = neg_diffs.iter().sum::<f64>() / neg_diffs.len() as f64;
-        let var_d = neg_diffs
-            .iter()
-            .map(|&d| (d - mean_d).powi(2))
-            .sum::<f64>()
-            / neg_diffs.len() as f64;
+        let var_d =
+            neg_diffs.iter().map(|&d| (d - mean_d).powi(2)).sum::<f64>() / neg_diffs.len() as f64;
         let std_d = var_d.sqrt().max(1e-12);
 
         let mut weight_diff = 0.0_f64;
@@ -210,7 +207,9 @@ pub fn subtract_baseline(sig: &Signal1D, method: BaselineMethod, param: f64) -> 
     let y = sig.real();
     let bl = match method {
         BaselineMethod::ArPls => arpls_baseline(&y, param.max(10.0), 25),
-        BaselineMethod::Polynomial => polynomial_baseline(&y, param.round().clamp(1.0, 8.0) as usize, 10),
+        BaselineMethod::Polynomial => {
+            polynomial_baseline(&y, param.round().clamp(1.0, 8.0) as usize, 10)
+        }
     };
     let mut out = sig.clone();
     for (c, &b) in out.data.iter_mut().zip(bl.iter()) {
