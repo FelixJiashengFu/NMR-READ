@@ -101,7 +101,7 @@ pub fn savitzky_golay_smooth(sig: &Signal1D, half_window: usize, poly_order: usi
     let mut cache: Vec<Option<Vec<f64>>> = vec![None; win];
 
     let mut out = sig.clone();
-    for i in 0..n {
+    for (i, slot) in out.data.iter_mut().enumerate() {
         let start = i.saturating_sub(hw).min(n - win);
         let eval_offset = i - start;
         if cache[eval_offset].is_none() {
@@ -112,7 +112,7 @@ pub fn savitzky_golay_smooth(sig: &Signal1D, half_window: usize, poly_order: usi
         for (k, &c) in coeffs.iter().enumerate() {
             acc += sig.data[start + k] * c;
         }
-        out.data[i] = acc;
+        *slot = acc;
     }
     if sig.domain == Domain::Frequency {
         out.domain = Domain::Frequency;

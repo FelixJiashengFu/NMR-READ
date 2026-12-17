@@ -237,14 +237,13 @@ pub fn load_from_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
     }
 
     // NMRPipe (2048-byte header)
-    if pipe::looks_like_nmrpipe(bytes)
+    if (pipe::looks_like_nmrpipe(bytes)
         || lower.ends_with(".ft1")
         || lower.ends_with(".ft2")
-        || lower.ends_with(".fid")
+        || lower.ends_with(".fid"))
+        && let Ok(ds) = pipe::load_nmrpipe_bytes(filename, bytes)
     {
-        if let Ok(ds) = pipe::load_nmrpipe_bytes(filename, bytes) {
-            return Ok(ds);
-        }
+        return Ok(ds);
     }
 
     // Text-based formats: JCAMP-DX, nmrML, CSV/TSV
@@ -330,17 +329,16 @@ fn collect_dir_files(
             if max_depth > 0 {
                 collect_dir_files(root, &p, tree, max_depth - 1)?;
             }
-        } else if p.is_file() {
-            if let Ok(rel) = p.strip_prefix(root) {
-                let rel_str = rel.to_string_lossy();
-                // Skip giant unused sub-files unless relevant
-                if let Ok(meta) = entry.metadata() {
-                    if meta.len() <= 256 * 1024 * 1024 {
-                        if let Ok(data) = std::fs::read(&p) {
-                            tree.insert(rel_str.as_ref(), data);
-                        }
-                    }
-                }
+        } else if p.is_file()
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            let rel_str = rel.to_string_lossy();
+            // Skip giant unused sub-files unless relevant
+            if let Ok(meta) = entry.metadata()
+                && meta.len() <= 256 * 1024 * 1024
+                && let Ok(data) = std::fs::read(&p)
+            {
+                tree.insert(rel_str.as_ref(), data);
             }
         }
     }

@@ -583,7 +583,9 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         }
         let meta = make_meta(raw_axis, None, group_delay);
         let data: Vec<Complex64> = reals
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| Complex64::new(p[0], p[1]))
             .collect();
         return Ok(LoadedDataset::D1(Signal1D::new(data, Domain::Time, meta)));
@@ -715,7 +717,7 @@ fn bruker_dtypa(map: &BTreeMap<String, String>, key: &str) -> i32 {
 
 fn read_bruker_numbers(bytes: &[u8], endian: Endian, dtypa: i32, nc_proc: i32) -> Result<Vec<f64>> {
     let word = bruker_word_size(dtypa);
-    if bytes.len() % word != 0 {
+    if !bytes.len().is_multiple_of(word) {
         return Err(bruker_malformed(format!(
             "{} bytes is not a multiple of the {word}-byte DTYPA word",
             bytes.len()
@@ -772,9 +774,9 @@ mod tests {
 ##END=
 ";
         let mut fid = Vec::new();
-        for i in 0..8 {
-            fid.extend_from_slice(&((i as i32 + 1) * 100).to_le_bytes());
-            fid.extend_from_slice(&((-((i as i32) + 1)) * 50).to_le_bytes());
+        for i in 0i32..8 {
+            fid.extend_from_slice(&((i + 1) * 100).to_le_bytes());
+            fid.extend_from_slice(&((-(i + 1)) * 50).to_le_bytes());
         }
         tree.insert("acqus", acqus.as_bytes().to_vec());
         tree.insert("fid", fid);

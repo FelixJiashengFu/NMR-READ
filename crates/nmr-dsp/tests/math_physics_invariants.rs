@@ -125,8 +125,10 @@ fn test_bruker_fractional_group_delay_shift_exact() {
         *val /= n as f64;
     }
 
-    let mut meta = AcquisitionParams::default();
-    meta.group_delay = Some(delay);
+    let meta = AcquisitionParams {
+        group_delay: Some(delay),
+        ..Default::default()
+    };
     let sig = Signal1D::new(delayed, Domain::Time, meta);
     let recovered = remove_digital_filter(&sig, None);
     assert!(recovered.digital_filter_removed);

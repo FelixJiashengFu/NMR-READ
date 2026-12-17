@@ -84,7 +84,7 @@ pub fn pick_peaks(
             kept.push(c);
         }
     }
-    kept.sort_by(|a, b| a.index.cmp(&b.index));
+    kept.sort_by_key(|a| a.index);
 
     PeakList {
         peaks: kept,

@@ -183,16 +183,16 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         }
     };
     let n = pages[re_idx].1.len();
-    if let Some(ii) = im_idx {
-        if pages[ii].1.len() != n {
-            return Err(NmrIoError::Malformed {
-                format: "JCAMP-DX",
-                detail: format!(
-                    "Real page has {n} points but Imaginary page has {} points; refusing to pad or truncate",
-                    pages[ii].1.len()
-                ),
-            });
-        }
+    if let Some(ii) = im_idx
+        && pages[ii].1.len() != n
+    {
+        return Err(NmrIoError::Malformed {
+            format: "JCAMP-DX",
+            detail: format!(
+                "Real page has {n} points but Imaginary page has {} points; refusing to pad or truncate",
+                pages[ii].1.len()
+            ),
+        });
     }
     if let Some(np) = headers
         .get("NPOINTS")
@@ -766,8 +766,10 @@ mod tests {
 
     #[test]
     fn roundtrip_jcamp_time_domain_dwell_and_axis() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "FID".into();
+        let mut meta = AcquisitionParams {
+            title: "FID".into(),
+            ..Default::default()
+        };
         meta.axis.spectral_width_hz = 4000.0; // dwell 250 us
         meta.axis.spectrometer_freq_mhz = 400.0;
         let sig = Signal1D::new(
@@ -789,8 +791,10 @@ mod tests {
 
     #[test]
     fn roundtrip_jcamp_frequency_axis_endpoints() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "Spec".into();
+        let mut meta = AcquisitionParams {
+            title: "Spec".into(),
+            ..Default::default()
+        };
         meta.axis.spectrometer_freq_mhz = 600.0;
         meta.axis.spectral_width_hz = 7200.0; // 12 ppm
         meta.axis.offset_ppm = Some(11.25);
@@ -821,8 +825,10 @@ mod tests {
 
     #[test]
     fn roundtrip_jcamp_dx() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "Roundtrip".into();
+        let meta = AcquisitionParams {
+            title: "Roundtrip".into(),
+            ..Default::default()
+        };
         let sig = Signal1D::new(
             vec![Complex64::new(1.5, -0.5), Complex64::new(2.25, 0.75)],
             Domain::Frequency,

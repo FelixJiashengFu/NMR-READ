@@ -46,7 +46,7 @@ pub fn looks_like_nmrpipe(bytes: &[u8]) -> bool {
         let _ = endian;
         let ndim = fdata[IDX_FDDIMCOUNT];
         let size = fdata[IDX_FDSIZE];
-        ndim >= 1.0 && ndim <= 4.0 && size >= 1.0 && size.fract() == 0.0
+        (1.0..=4.0).contains(&ndim) && size >= 1.0 && size.fract() == 0.0
     } else {
         false
     }
@@ -240,7 +240,7 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
 
     // Read all remaining float32 values after 2048-byte header
     let payload = &bytes[FDATA_BYTES..];
-    if payload.len() % 4 != 0 {
+    if !payload.len().is_multiple_of(4) {
         return Err(NmrIoError::Malformed {
             format: "NMRPipe",
             detail: format!(
@@ -470,8 +470,10 @@ mod tests {
 
     #[test]
     fn nmrpipe_partial_float_at_eof_is_an_error() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "T".into();
+        let meta = AcquisitionParams {
+            title: "T".into(),
+            ..Default::default()
+        };
         let sig = Signal1D::new(vec![Complex64::new(1.0, 2.0)], Domain::Frequency, meta);
         let mut bytes = write_nmrpipe_1d(&sig);
         bytes.push(0xAB); // half of the next float32
@@ -603,8 +605,10 @@ mod tests {
 
     #[test]
     fn write_nmrpipe_orig_is_last_sampled_hz() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "T".into();
+        let mut meta = AcquisitionParams {
+            title: "T".into(),
+            ..Default::default()
+        };
         meta.axis.spectrometer_freq_mhz = 400.0;
         meta.axis.spectral_width_hz = 4000.0;
         meta.axis.offset_ppm = Some(7.5);
@@ -635,8 +639,10 @@ mod tests {
 
     #[test]
     fn roundtrip_nmrpipe_axis_offset_preserved() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "Axis".into();
+        let mut meta = AcquisitionParams {
+            title: "Axis".into(),
+            ..Default::default()
+        };
         meta.axis.spectrometer_freq_mhz = 600.0;
         meta.axis.spectral_width_hz = 7200.0;
         meta.axis.offset_ppm = Some(11.0);
@@ -652,8 +658,10 @@ mod tests {
 
     #[test]
     fn roundtrip_nmrpipe_1d() {
-        let mut meta = AcquisitionParams::default();
-        meta.title = "PipeTest".into();
+        let meta = AcquisitionParams {
+            title: "PipeTest".into(),
+            ..Default::default()
+        };
         let sig = Signal1D::new(
             vec![
                 Complex64::new(1.0, -2.0),

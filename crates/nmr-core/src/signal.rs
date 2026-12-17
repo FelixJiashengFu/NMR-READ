@@ -222,7 +222,7 @@ pub struct Signal1D {
 
 impl Signal1D {
     pub fn new(data: Vec<Complex64>, domain: Domain, meta: AcquisitionParams) -> Self {
-        let digital_filter_removed = meta.group_delay.map_or(true, |d| d <= 0.0);
+        let digital_filter_removed = meta.group_delay.is_none_or(|d| d <= 0.0);
         Self {
             data,
             domain,

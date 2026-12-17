@@ -58,21 +58,21 @@ pub fn load_nmrml_str(filename: &str, xml: &str) -> Result<Signal1D> {
                 } else if local == "effectiveExcitationFrequency" || local == "irradiationFrequency"
                 {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == "value" {
-                            if let Ok(v) = attr.value.parse::<f64>() {
-                                // Convert Hz -> MHz if large
-                                sf_mhz = if v > 1e5 { v / 1e6 } else { v };
-                                vendor_params.insert(local.to_string(), v.to_string());
-                            }
+                        if attr.key.as_ref() == "value"
+                            && let Ok(v) = attr.value.parse::<f64>()
+                        {
+                            // Convert Hz -> MHz if large
+                            sf_mhz = if v > 1e5 { v / 1e6 } else { v };
+                            vendor_params.insert(local.to_string(), v.to_string());
                         }
                     }
                 } else if local == "sweepWidth" {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == "value" {
-                            if let Ok(v) = attr.value.parse::<f64>() {
-                                sw_hz = v;
-                                vendor_params.insert("sweepWidth".to_string(), v.to_string());
-                            }
+                        if attr.key.as_ref() == "value"
+                            && let Ok(v) = attr.value.parse::<f64>()
+                        {
+                            sw_hz = v;
+                            vendor_params.insert("sweepWidth".to_string(), v.to_string());
                         }
                     }
                 } else if local == "acquisitionParameterSet" {

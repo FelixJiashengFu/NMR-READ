@@ -150,13 +150,13 @@ pub fn iswt_1d(approx_final: &[f64], details: &[Vec<f64>], family: WaveletFamily
         let d = &details[level];
         let mut rec = vec![0.0; n];
         // Average over the two cosets (equivalent to inverse of redundant undecimated filterbank)
-        for i in 0..n {
+        for (i, slot) in rec.iter_mut().enumerate() {
             let mut sum = 0.0;
             for k in 0..m {
                 let idx = (i + n - ((k * step) % n)) % n;
                 sum += lo[k] * approx[idx] + hi[k] * d[idx];
             }
-            rec[i] = 0.5 * sum;
+            *slot = 0.5 * sum;
         }
         approx = rec;
     }

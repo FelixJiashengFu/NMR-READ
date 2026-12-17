@@ -96,9 +96,9 @@ pub fn ifft_1d(sig: &Signal1D) -> Signal1D {
     }
     let half = n / 2;
     let mut buf = vec![Complex64::new(0.0, 0.0); n];
-    for k in 0..n {
+    for (k, slot) in buf.iter_mut().enumerate() {
         let i = (half + n - k) % n;
-        buf[k] = sig.data[i];
+        *slot = sig.data[i];
     }
 
     let mut planner = FftPlanner::<f64>::new();

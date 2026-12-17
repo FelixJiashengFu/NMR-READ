@@ -81,8 +81,10 @@ mod tests {
                 *slot = Complex64::from_polar((-0.2 * t).exp(), 1.3 * t);
             }
         }
-        let mut meta = AcquisitionParams::default();
-        meta.group_delay = Some(delay);
+        let meta = AcquisitionParams {
+            group_delay: Some(delay),
+            ..Default::default()
+        };
         let sig = Signal1D::new(fid, Domain::Time, meta);
         let clean = remove_digital_filter(&sig, None);
         assert_eq!(clean.len(), n - 10);
@@ -101,8 +103,10 @@ mod tests {
                 *slot = Complex64::from_polar((-0.2 * t).exp(), 1.3 * t);
             }
         }
-        let mut meta = AcquisitionParams::default();
-        meta.group_delay = Some(10.0);
+        let meta = AcquisitionParams {
+            group_delay: Some(10.0),
+            ..Default::default()
+        };
         let sig = Signal1D::new(fid, Domain::Time, meta);
         assert!(!sig.digital_filter_removed);
 

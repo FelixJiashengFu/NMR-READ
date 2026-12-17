@@ -166,7 +166,7 @@ fn row_boundaries_are_excluded_from_noise_and_plateaus_do_not_fill_the_table() {
             .peaks
             .is_empty()
     );
-    for (i, line) in p.data.chunks_exact_mut(8).enumerate() {
+    for (i, line) in p.data.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         for (j, z) in line.iter_mut().enumerate() {
             z.re = 1000. * i as f64 + [1., 2., 3., 4., 5., 7., 9., 11.][j];
         }

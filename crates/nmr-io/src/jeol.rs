@@ -355,7 +355,7 @@ mod tests {
         buf[9] = 1; // major
         buf[12] = 1; // ndim
         buf[13] = 0b1000_0000; // x exists
-        buf[14] = (0 << 6) | 1; // float64, one_d
+        buf[14] = 1; // float64 (0 << 6), one_d (1)
         buf[24] = 3; // x axis complex
         // title at offset 48 (after 8+1+1+2+1+1+1+1+8+8+16 = 48)
         buf[48..57].copy_from_slice(b"Ethanol1H");
