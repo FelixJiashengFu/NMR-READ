@@ -162,7 +162,7 @@ fn top_k_svd_lanczos(
             }
         }
         let alpha = norm(&u);
-        if alpha < 1e-13 {
+        if !alpha.is_finite() || alpha < 1e-13 {
             break;
         }
         for ui in &mut u {
@@ -188,7 +188,7 @@ fn top_k_svd_lanczos(
             }
         }
         let beta = norm(&v_next);
-        if beta < 1e-13 {
+        if !beta.is_finite() || beta < 1e-13 {
             break;
         }
         for vi in &mut v_next {
@@ -214,7 +214,9 @@ fn top_k_svd_lanczos(
             b_mat[(i, i + 1)] = betas[i];
         }
     }
-    let svd = b_mat.thin_svd().expect("bidiagonal thin SVD");
+    let Ok(svd) = b_mat.thin_svd() else {
+        return Vec::new();
+    };
     let u_small = svd.U();
     let v_small = svd.V();
     let s_diag = svd.S();
@@ -291,10 +293,15 @@ fn reconstruct_antidiagonal_fft(
 /// than silently distorted.
 pub fn cadzow_denoise(sig: &Signal1D, cfg: &CadzowConfig) -> Signal1D {
     let n = sig.len();
-    if n < 12 || sig.domain != Domain::Time {
+    if n < 12 || sig.domain != Domain::Time || sig.data.iter().any(|c| !c.is_finite()) {
         return sig.clone();
     }
-    let rows = ((n as f64) * cfg.pencil_fraction.clamp(0.15, 0.5))
+    let pencil_fraction = if cfg.pencil_fraction.is_finite() {
+        cfg.pencil_fraction
+    } else {
+        CadzowConfig::default().pencil_fraction
+    };
+    let rows = ((n as f64) * pencil_fraction.clamp(0.15, 0.5))
         .round()
         .clamp(4.0, (n / 2) as f64) as usize;
     let cols = n - rows + 1;
@@ -306,7 +313,11 @@ pub fn cadzow_denoise(sig: &Signal1D, cfg: &CadzowConfig) -> Signal1D {
         if triplets.is_empty() {
             break;
         }
-        current = reconstruct_antidiagonal_fft(n, rows, cols, &triplets);
+        let next = reconstruct_antidiagonal_fft(n, rows, cols, &triplets);
+        if next.iter().any(|c| !c.is_finite()) {
+            break;
+        }
+        current = next;
     }
 
     let mut out = sig.clone();
@@ -390,5 +401,61 @@ mod tests {
         let out = cadzow_denoise(&sig, &CadzowConfig::default());
         assert_eq!(out.data, sig.data);
         assert_eq!(out.domain, Domain::Frequency);
+    }
+
+    #[test]
+    fn non_finite_samples_do_not_panic_and_return_unchanged() {
+        let mut nan_fid = vec![Complex64::new(1.0, 0.0); 32];
+        nan_fid[7] = Complex64::new(f64::NAN, 0.0);
+        let nan_sig = Signal1D::new(nan_fid, Domain::Time, AcquisitionParams::default());
+        let nan_out = cadzow_denoise(&nan_sig, &CadzowConfig::default());
+        assert_eq!(nan_out.len(), nan_sig.len());
+        assert!(nan_out.data[7].re.is_nan());
+
+        let mut inf_fid = vec![Complex64::new(1.0, -0.5); 32];
+        inf_fid[12] = Complex64::new(0.0, f64::INFINITY);
+        let inf_sig = Signal1D::new(inf_fid, Domain::Time, AcquisitionParams::default());
+        let inf_out = cadzow_denoise(&inf_sig, &CadzowConfig::default());
+        assert_eq!(inf_out.data, inf_sig.data);
+    }
+
+    #[test]
+    fn extreme_magnitudes_overflowing_norms_do_not_panic() {
+        let fid: Vec<Complex64> = (0..32)
+            .map(|i| Complex64::new(1e200 * ((i as f64) * 0.1 + 1.0), -1e200))
+            .collect();
+        let sig = Signal1D::new(fid.clone(), Domain::Time, AcquisitionParams::default());
+        let out = cadzow_denoise(&sig, &CadzowConfig::default());
+        assert_eq!(out.len(), fid.len());
+        assert!(out.data.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn non_finite_pencil_fraction_falls_back_to_default() {
+        let n = 64;
+        let fid: Vec<Complex64> = (0..n)
+            .map(|i| {
+                let t = i as f64 * 0.01;
+                Complex64::from_polar((-1.5 * t).exp(), 12.0 * t)
+            })
+            .collect();
+        let sig = Signal1D::new(fid.clone(), Domain::Time, AcquisitionParams::default());
+        for bad_fraction in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let denoised = cadzow_denoise(
+                &sig,
+                &CadzowConfig {
+                    rank: 2,
+                    iterations: 2,
+                    pencil_fraction: bad_fraction,
+                },
+            );
+            assert!(denoised.data.iter().all(|c| c.is_finite()));
+            let max_err = fid
+                .iter()
+                .zip(denoised.data.iter())
+                .map(|(a, b)| (*a - *b).norm())
+                .fold(0.0_f64, f64::max);
+            assert!(max_err < 1e-6, "fraction={bad_fraction}, max_err={max_err}");
+        }
     }
 }

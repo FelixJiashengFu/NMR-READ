@@ -607,4 +607,58 @@ mod tests {
         let res = eval(&snarl);
         assert!(err_of(&res, bad).contains("point count is 0"));
     }
+
+    #[test]
+    fn invalid_synthetic1d_parameters_are_rejected() {
+        let cases = [
+            (0.0, 10.0, 5.0, 0.0, "spectrometer frequency"),
+            (-500.0, 10.0, 5.0, 0.0, "spectrometer frequency"),
+            (f64::NAN, 10.0, 5.0, 0.0, "spectrometer frequency"),
+            (500.0, 0.0, 5.0, 0.0, "sweep width"),
+            (500.0, -10.0, 5.0, 0.0, "sweep width"),
+            (500.0, f64::INFINITY, 5.0, 0.0, "sweep width"),
+            (500.0, 10.0, f64::NAN, 0.0, "carrier"),
+            (500.0, 10.0, 5.0, -0.1, "noise sigma"),
+            (500.0, 10.0, 5.0, f64::INFINITY, "noise sigma"),
+        ];
+        for (sf_mhz, sw_ppm, carrier_ppm, noise_sigma, expected_substr) in cases {
+            let mut snarl = Snarl::new();
+            let bad = snarl.insert_node(
+                pos2(0.0, 0.0),
+                NmrNode::Synthetic1D {
+                    preset: nmr_dsp::SyntheticPreset::TwoPeaks,
+                    points: 128,
+                    sf_mhz,
+                    sw_ppm,
+                    carrier_ppm,
+                    noise_sigma,
+                    seed: 3,
+                },
+            );
+            let cadzow = snarl.insert_node(
+                pos2(0.0, 0.0),
+                NmrNode::CadzowDenoise {
+                    config: nmr_dsp::CadzowConfig::default(),
+                },
+            );
+            snarl.connect(
+                OutPinId {
+                    node: bad,
+                    output: 0,
+                },
+                InPinId {
+                    node: cadzow,
+                    input: 0,
+                },
+            );
+            let res = eval(&snarl);
+            let err = err_of(&res, bad);
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in '{err}'"
+            );
+            assert!(!res.outputs.contains_key(&bad));
+            assert!(err_of(&res, cadzow).contains("upstream node"));
+        }
+    }
 }

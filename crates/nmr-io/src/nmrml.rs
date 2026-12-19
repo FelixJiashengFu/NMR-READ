@@ -227,7 +227,15 @@ fn read_samples<const N: usize>(
             bytes.len()
         )));
     }
-    Ok(samples.iter().copied().map(decode).collect())
+    let mut out = Vec::with_capacity(samples.len());
+    for chunk in samples {
+        let sample = decode(*chunk);
+        if !sample.is_finite() {
+            return Err(malformed("Non-finite sample value in binary payload"));
+        }
+        out.push(sample);
+    }
+    Ok(out)
 }
 
 fn decode_samples(raw: &[u8], format: &str, is_fid: bool) -> Result<Vec<Complex64>> {
@@ -347,5 +355,25 @@ mod tests {
         assert!((sig.meta.axis.spectrometer_freq_mhz - 500.13).abs() < 1e-6);
         assert!((sig.data[1].re - 3.0).abs() < 1e-9);
         assert!((sig.data[1].im - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn non_finite_binary_samples_are_rejected() {
+        for bad_f32 in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let f32_raw: Vec<u8> = [1.0f32, bad_f32]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            assert!(decode_samples(&f32_raw, "float32", false).is_err());
+            assert!(decode_samples(&f32_raw, "complex64", true).is_err());
+        }
+        for bad_f64 in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let f64_raw: Vec<u8> = [1.0f64, bad_f64]
+                .into_iter()
+                .flat_map(f64::to_le_bytes)
+                .collect();
+            assert!(decode_samples(&f64_raw, "float64", false).is_err());
+            assert!(decode_samples(&f64_raw, "complex128", true).is_err());
+        }
     }
 }

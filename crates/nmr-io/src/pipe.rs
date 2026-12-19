@@ -257,6 +257,12 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
             Endian::Little => f32::from_le_bytes(b),
             Endian::Big => f32::from_be_bytes(b),
         };
+        if !v.is_finite() {
+            return Err(NmrIoError::Malformed {
+                format: "NMRPipe",
+                detail: "Non-finite intensity value in NMRPipe payload".to_string(),
+            });
+        }
         vals.push(v as f64);
     }
 
@@ -682,5 +688,24 @@ mod tests {
         assert_eq!(loaded.meta.title, "PipeTest");
         assert!((loaded.data[1].re - 3.5).abs() < 1e-6);
         assert!((loaded.data[1].im - 4.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nmrpipe_non_finite_payload_is_rejected() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bytes_1d = pipe_header(Endian::Little, 1.0, 2.0, 1.0);
+            for v in [1.0f32, bad, 3.0, 4.0] {
+                push_f32(&mut bytes_1d, Endian::Little, v);
+            }
+            assert!(load_nmrpipe_bytes("bad.fid", &bytes_1d).is_err());
+
+            let mut bytes_2d = pipe_header(Endian::Little, 2.0, 2.0, 2.0);
+            bytes_2d[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4]
+                .copy_from_slice(&1.0f32.to_le_bytes());
+            for v in [1.0f32, 2.0, 3.0, bad] {
+                push_f32(&mut bytes_2d, Endian::Little, v);
+            }
+            assert!(load_nmrpipe_bytes("bad.ft2", &bytes_2d).is_err());
+        }
     }
 }

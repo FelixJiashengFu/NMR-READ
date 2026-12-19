@@ -56,6 +56,8 @@ jobs:
         run: cargo check --locked -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
       - name: Install Trunk
         uses: jetli/trunk-action@v0.5.0
+        with:
+          version: v0.22.2
       - name: Build Wasm bundle
         run: |
           trunk build --locked --release --public-url "/NMR-READ/"
