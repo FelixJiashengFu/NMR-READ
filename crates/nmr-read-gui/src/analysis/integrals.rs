@@ -1,6 +1,7 @@
 use super::{Action, CYAN, GOLD, MINT, observe_frequency, spectrum_plot, trace};
-use egui::{Color32, DragValue, Ui};
-use egui_plot::{Line, PlotPoint, PlotPoints, Span, Text, VLine};
+use crate::a11y;
+use egui::{DragValue, Ui};
+use egui_plot::{Line, LineStyle, PlotPoint, PlotPoints, Span, Text, VLine};
 use nmr_core::Signal1D;
 use nmr_dsp::measure::{
     MeasureOptions, Measurement, Region, auto_regions, measurements_csv, quantify,
@@ -13,6 +14,10 @@ pub(super) struct Integrals {
     regions: Vec<Region>,
     pub(super) opts: MeasureOptions,
     padding: f64,
+    #[serde(skip)]
+    new_from_ppm: f64,
+    #[serde(skip)]
+    new_to_ppm: f64,
     #[serde(skip)]
     start: Option<f64>,
     #[serde(skip)]
@@ -31,6 +36,8 @@ impl Default for Integrals {
             regions: Vec::new(),
             opts: MeasureOptions::default(),
             padding: 0.04,
+            new_from_ppm: 2.0,
+            new_to_ppm: 1.0,
             start: None,
             zoom: None,
             cached: None,
@@ -81,21 +88,30 @@ impl Integrals {
         });
     }
 
+    fn add_region(&mut self, from_ppm: f64, to_ppm: f64) -> bool {
+        if !from_ppm.is_finite() || !to_ppm.is_finite() || (from_ppm - to_ppm).abs() < 1e-10 {
+            self.notice = "From ppm and To ppm must be distinct finite values.".into();
+            return false;
+        }
+        self.remember();
+        let mut n = self.regions.len() + 1;
+        while self.regions.iter().any(|r| r.label == format!("R{n}")) {
+            n += 1;
+        }
+        self.regions.push(Region {
+            label: format!("R{n}"),
+            from_ppm: from_ppm.max(to_ppm),
+            to_ppm: from_ppm.min(to_ppm),
+        });
+        true
+    }
+
     fn click(&mut self, ppm: f64) {
         if let Some(a) = self.start.take() {
             if (ppm - a).abs() < 1e-10 {
                 return;
             }
-            self.remember();
-            let mut n = self.regions.len() + 1;
-            while self.regions.iter().any(|r| r.label == format!("R{n}")) {
-                n += 1;
-            }
-            self.regions.push(Region {
-                label: format!("R{n}"),
-                from_ppm: a.max(ppm),
-                to_ppm: a.min(ppm),
-            });
+            self.add_region(a, ppm);
         } else {
             self.start = Some(ppm);
         }
@@ -110,28 +126,56 @@ impl Integrals {
         let mut reset = false;
         let old = self.opts;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Auto regions").on_hover_text("Replace regions with merged windows around positive lines. Undo restores the previous list.").clicked() {
-                match auto_regions(s,self.opts.snr,self.padding) {
+            let auto_resp = a11y::action_button(ui, "Auto regions");
+            a11y::accessible_tooltip(
+                &auto_resp,
+                "Replace regions with merged windows around positive lines. Undo restores the previous list.",
+            );
+            if auto_resp.clicked() {
+                match auto_regions(s, self.opts.snr, self.padding) {
                     Ok(v) if !v.is_empty() => {
                         self.remember();
                         self.regions = v;
                         self.opts.reference = None;
                     }
-                    Ok(_) => self.notice = "No lines detected. Lower the threshold or check phasing.".into(),
+                    Ok(_) => {
+                        self.notice =
+                            "No lines detected. Lower the threshold or check phasing.".into()
+                    }
                     Err(e) => self.notice = e,
                 }
             }
-            ui.add(DragValue::new(&mut self.opts.snr).speed(0.1).range(0.1..=100000.).prefix("SNR ≥ "));
-            ui.add(DragValue::new(&mut self.padding).speed(0.001).range(0.00001..=1000.)
-                .prefix("Padding ").suffix(" ppm"));
+            ui.add(
+                DragValue::new(&mut self.opts.snr)
+                    .speed(0.1)
+                    .range(0.1..=100000.)
+                    .prefix("SNR ≥ "),
+            );
+            ui.add(
+                DragValue::new(&mut self.padding)
+                    .speed(0.001)
+                    .range(0.00001..=1000.)
+                    .prefix("Padding ")
+                    .suffix(" ppm"),
+            );
             ui.separator();
-            ui.checkbox(&mut self.opts.local_baseline,"Local baseline")
-                .on_hover_text("Subtract the straight line through the two endpoint intensities of each interval.");
-            observe_frequency(ui,&mut self.opts.sf_mhz);
+            let bl_resp = ui.checkbox(&mut self.opts.local_baseline, "Local baseline");
+            a11y::accessible_tooltip(
+                &bl_resp,
+                "Subtract the straight line through the two endpoint intensities of each interval.",
+            );
+            observe_frequency(ui, &mut self.opts.sf_mhz);
             ui.separator();
-            if let Some((_,value)) = &mut self.opts.reference {
-                ui.add(DragValue::new(value).speed(0.1).range(0.00001..=1e9).prefix("Ref = "));
-                if ui.button("Unlink").clicked() { self.opts.reference = None; }
+            if let Some((_, value)) = &mut self.opts.reference {
+                ui.add(
+                    DragValue::new(value)
+                        .speed(0.1)
+                        .range(0.00001..=1e9)
+                        .prefix("Ref = "),
+                );
+                if a11y::action_button(ui, "Unlink").clicked() {
+                    self.opts.reference = None;
+                }
             } else {
                 ui.weak("Select a Ref row to normalize");
             }
@@ -142,16 +186,39 @@ impl Integrals {
                     GOLD,
                     format!("Start {a:.5} ppm   ·   Click the other boundary"),
                 );
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if a11y::action_button(ui, "Cancel").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
                     self.start = None;
                 }
             } else {
                 ui.colored_label(
                     CYAN,
-                    "Click two boundaries on the real spectrum to add a region.",
+                    "Click two boundaries on the real spectrum or enter From/To ppm to add a region.",
                 );
             }
-            reset = ui.button("Full range").clicked();
+            ui.add(
+                DragValue::new(&mut self.new_from_ppm)
+                    .speed(0.01)
+                    .min_decimals(2)
+                    .max_decimals(5)
+                    .prefix("From ")
+                    .suffix(" ppm"),
+            );
+            ui.add(
+                DragValue::new(&mut self.new_to_ppm)
+                    .speed(0.01)
+                    .min_decimals(2)
+                    .max_decimals(5)
+                    .prefix("To ")
+                    .suffix(" ppm"),
+            );
+            if a11y::action_button(ui, "Add region").clicked()
+                && self.add_region(self.new_from_ppm, self.new_to_ppm)
+            {
+                ui.ctx().request_repaint();
+            }
+            reset = a11y::action_button(ui, "Full range").clicked();
             if ui
                 .add_enabled(!self.regions.is_empty(), egui::Button::new("Clear"))
                 .clicked()
@@ -195,55 +262,61 @@ impl Integrals {
         if reset {
             plot = plot.reset();
         }
-        let hit = plot
-            .show(ui, |p| {
-                for (i, r) in self.regions.iter().enumerate() {
-                    let color = if self.opts.reference.is_some_and(|(idx, _)| idx == i) {
-                        GOLD
+        let plot_resp = plot.show(ui, |p| {
+            for (i, r) in self.regions.iter().enumerate() {
+                let is_ref = self.opts.reference.is_some_and(|(idx, _)| idx == i);
+                let color = if is_ref { GOLD } else { MINT };
+                let (a, b) = (r.from_ppm, r.to_ppm);
+                if self.regions.len() <= 12 {
+                    let base_caption = self
+                        .cached
+                        .as_ref()
+                        .and_then(|v| v.as_ref().ok())
+                        .and_then(|v| v.get(i))
+                        .and_then(|v| v.relative)
+                        .map_or_else(|| r.label.clone(), |v| format!("{}   {v:.2}", r.label));
+                    let caption = if is_ref {
+                        format!("[Ref] {base_caption}")
                     } else {
-                        MINT
+                        base_caption
                     };
-                    let (a, b) = (r.from_ppm, r.to_ppm);
-                    if self.regions.len() <= 12 {
-                        let caption = self
-                            .cached
-                            .as_ref()
-                            .and_then(|v| v.as_ref().ok())
-                            .and_then(|v| v.get(i))
-                            .and_then(|v| v.relative)
-                            .map_or_else(|| r.label.clone(), |v| format!("{}   {v:.2}", r.label));
-                        p.text(
-                            Text::new(
-                                format!("region {i}"),
-                                PlotPoint::new(-0.5 * (a + b), top * 1.08),
-                                caption,
-                            )
-                            .color(color),
-                        );
-                    }
-                    p.span(
-                        Span::new(&r.label, -a.max(b)..=-a.min(b))
-                            .fill(color.gamma_multiply(0.14))
-                            .border((1., color.gamma_multiply(0.7))),
+                    p.text(
+                        Text::new(
+                            format!("region {i}"),
+                            PlotPoint::new(-0.5 * (a + b), top * 1.08),
+                            caption,
+                        )
+                        .color(color),
                     );
                 }
-                p.line(trace(s, false));
-                if let Some(x) = self.start {
-                    p.vline(VLine::new("First limit", -x).color(GOLD));
-                }
-                if let Some((a, b)) = self.zoom.take() {
-                    let margin = 0.15 * (a - b).abs();
-                    if margin > 0.0 {
-                        p.set_plot_bounds_x(-a.max(b) - margin..=-a.min(b) + margin);
-                    }
-                }
-                if p.response().clicked() {
-                    p.pointer_coordinate().map(|v| -v.x)
+                let span = Span::new(&r.label, -a.max(b)..=-a.min(b))
+                    .fill(color.gamma_multiply(if is_ref { 0.20 } else { 0.14 }));
+                let span = if is_ref {
+                    span.border((2.0, GOLD)).border_style(LineStyle::Solid)
                 } else {
-                    None
+                    span.border((1.2, MINT))
+                        .border_style(LineStyle::dashed_dense())
+                };
+                p.span(span);
+            }
+            p.line(trace(s, false));
+            if let Some(x) = self.start {
+                p.vline(VLine::new("First limit", -x).color(GOLD));
+            }
+            if let Some((a, b)) = self.zoom.take() {
+                let margin = 0.15 * (a - b).abs();
+                if margin > 0.0 {
+                    p.set_plot_bounds_x(-a.max(b) - margin..=-a.min(b) + margin);
                 }
-            })
-            .inner;
+            }
+            if p.response().clicked() {
+                p.pointer_coordinate().map(|v| -v.x)
+            } else {
+                None
+            }
+        });
+        a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
+        let hit = plot_resp.inner;
         if let Some(x) = hit
             && (s.meta.axis.index_to_ppm(s.len() - 1, s.len())
                 ..=s.meta.axis.index_to_ppm(0, s.len()))
@@ -277,7 +350,7 @@ impl Integrals {
                 }
                 ui.weak("Signed area in intensity × ppm. Patterns and line spacings are estimates.");
             } else if let Err(e) = result {
-                ui.colored_label(Color32::LIGHT_RED,e.as_str());
+                a11y::error_label(ui, e.as_str());
             }
         });
         // Separate, independently scaled close-ups reveal splittings that
@@ -292,7 +365,12 @@ impl Integrals {
                 for (i, (row, col)) in rows.iter().zip(cols.iter_mut()).enumerate() {
                     let color = if row.is_reference { GOLD } else { MINT };
                     col.horizontal(|ui| {
-                        ui.colored_label(color, egui::RichText::new(&row.label).strong());
+                        let heading = if row.is_reference {
+                            format!("[Ref] {}", row.label)
+                        } else {
+                            row.label.clone()
+                        };
+                        ui.colored_label(color, egui::RichText::new(heading).strong());
                         let pattern = match row.suggestion.as_str() {
                             "s" => "Singlet",
                             "d" => "Doublet",
@@ -356,10 +434,15 @@ impl Integrals {
                         ui.end_row();
                         for (i, r) in self.regions.iter_mut().enumerate() {
                             ui.push_id(i, |ui| {
-                                if ui
-                                    .radio(self.opts.reference.is_some_and(|(idx, _)| idx == i), "")
-                                    .clicked()
-                                {
+                                let is_ref = self.opts.reference.is_some_and(|(idx, _)| idx == i);
+                                let ref_btn = ui.add(
+                                    egui::Button::selectable(
+                                        is_ref,
+                                        if is_ref { "● Ref" } else { "○ Set" },
+                                    )
+                                    .min_size(a11y::MIN_TARGET_SIZE),
+                                );
+                                if ref_btn.clicked() {
                                     self.opts.reference =
                                         Some((i, self.opts.reference.map_or(1., |(_, n)| n)));
                                     changed = true;
@@ -379,17 +462,35 @@ impl Integrals {
                                     .changed();
                             }
                             if let Some(row) = result.as_ref().ok().and_then(|v| v.get(i)) {
-                                ui.monospace(format!("{:.5e}", row.area))
-                                    .on_hover_text(format!(
+                                let area_resp = a11y::focusable_label(
+                                    ui,
+                                    egui::RichText::new(format!("{:.5e}", row.area)).monospace(),
+                                    false,
+                                );
+                                a11y::accessible_tooltip(
+                                    &area_resp,
+                                    format!(
                                         "Integrated {:.6} to {:.6} ppm",
                                         row.from_ppm, row.to_ppm
-                                    ));
+                                    ),
+                                );
+                                let rel_text = match (row.is_reference, row.relative) {
+                                    (true, Some(v)) => format!("[Ref] {v:.3}"),
+                                    (true, None) => "[Ref] —".into(),
+                                    (false, Some(v)) => format!("{v:.3}"),
+                                    (false, None) => "—".into(),
+                                };
                                 ui.colored_label(
                                     if row.is_reference { GOLD } else { MINT },
-                                    row.relative
-                                        .map_or_else(|| "—".into(), |v| format!("{v:.3}")),
+                                    rel_text,
                                 );
-                                ui.label(row.lines_ppm.len().to_string()).on_hover_text(
+                                let lines_resp = a11y::focusable_label(
+                                    ui,
+                                    row.lines_ppm.len().to_string(),
+                                    false,
+                                );
+                                a11y::accessible_tooltip(
+                                    &lines_resp,
                                     row.lines_ppm
                                         .iter()
                                         .take(50)
@@ -407,10 +508,10 @@ impl Integrals {
                                     ui.weak("—");
                                 }
                             }
-                            if ui.small_button("Zoom").clicked() {
+                            if a11y::action_button(ui, "Zoom").clicked() {
                                 self.zoom = Some((r.from_ppm, r.to_ppm));
                             }
-                            if ui.small_button("Remove").clicked() {
+                            if a11y::action_button(ui, "Remove").clicked() {
                                 remove = Some(i);
                             }
                             ui.end_row();
@@ -444,5 +545,18 @@ mod tests {
         assert_eq!(a.opts.reference, Some((0, 3.0)));
         a.remove(0);
         assert_eq!(a.opts.reference, None);
+    }
+
+    #[test]
+    fn keyboard_add_region_normalizes_bounds_and_rejects_empty() {
+        let mut a = Integrals::default();
+        assert!(!a.add_region(1.5, 1.5));
+        assert!(a.regions.is_empty());
+
+        assert!(a.add_region(1.1, 1.35));
+        assert_eq!(a.regions.len(), 1);
+        assert_eq!(a.regions[0].label, "R1");
+        assert_eq!(a.regions[0].from_ppm, 1.35);
+        assert_eq!(a.regions[0].to_ppm, 1.1);
     }
 }

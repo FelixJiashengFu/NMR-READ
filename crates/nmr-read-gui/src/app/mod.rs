@@ -1,12 +1,13 @@
+mod inspector;
 mod io;
 mod layout;
 mod viewer;
 
+use crate::a11y;
 use crate::analysis::{Analysis, Page};
 use crate::engine::{EvalResults, evaluate_graph, register_loaded_dataset};
 use crate::nodes::{NmrNode, NodeOutput, WorkflowPreset, build_preset_snarl};
 use crate::plot::PlotViewState;
-use egui::Color32;
 use egui_snarl::{NodeId, Snarl};
 use nmr_core::{Domain, Signal1D, Signal2D};
 use nmr_io::{LoadedDataset, load_from_virtual_tree};
@@ -52,7 +53,10 @@ pub struct NmrReadApp {
     pub eval: EvalResults,
     pub plot_state: PlotViewState,
     analysis: Analysis,
+    inspector: inspector::GraphInspectorState,
     fit_canvas: bool,
+    pending_pan: egui::Vec2,
+    pending_zoom: f32,
     pub dirty: bool,
     pub status_msg: String,
     rx: Receiver<AsyncLoadMsg>,
@@ -74,7 +78,10 @@ impl Default for NmrReadApp {
             eval,
             plot_state: PlotViewState::default(),
             analysis,
+            inspector: inspector::GraphInspectorState::default(),
             fit_canvas: true,
+            pending_pan: egui::Vec2::ZERO,
+            pending_zoom: 1.0,
             dirty: false,
             status_msg: "Demo  ·  Drop a file or ZIP to analyze your data".into(),
             rx,
@@ -86,24 +93,8 @@ impl Default for NmrReadApp {
 impl NmrReadApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
-        cc.egui_ctx.style_mut_of(egui::Theme::Dark, |style| {
-            let v = &mut style.visuals;
-            v.panel_fill = Color32::from_rgb(17, 25, 36);
-            v.window_fill = Color32::from_rgb(24, 35, 49);
-            v.extreme_bg_color = Color32::from_rgb(11, 18, 28);
-            v.faint_bg_color = Color32::from_rgb(23, 34, 48);
-            v.selection.bg_fill = Color32::from_rgb(21, 87, 112);
-            v.selection.stroke.color = Color32::from_rgb(121, 222, 245);
-            v.weak_text_color = Some(Color32::from_rgb(160, 179, 199));
-            v.widgets.inactive.weak_bg_fill = Color32::from_rgb(39, 56, 75);
-            v.widgets.inactive.bg_fill = Color32::from_rgb(39, 56, 75);
-            v.widgets.inactive.fg_stroke.color = Color32::from_rgb(218, 228, 240);
-            v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(201, 218, 233);
-            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(47, 78, 100);
-            style.spacing.item_spacing = egui::vec2(8.0, 5.0);
-            style.spacing.interact_size.y = 23.0;
-            style.spacing.button_padding = egui::vec2(8.0, 4.0);
-        });
+        cc.egui_ctx
+            .style_mut_of(egui::Theme::Dark, a11y::apply_dark_theme);
         Self::default()
     }
 

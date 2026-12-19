@@ -1,3 +1,4 @@
+pub mod a11y;
 mod analysis;
 pub mod app;
 pub mod engine;

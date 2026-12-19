@@ -1,19 +1,88 @@
+use crate::a11y;
 use crate::engine::EvalResults;
-use crate::nodes::{NmrNode, NodeOutput, PinKind};
+use crate::nodes::{NmrNode, NodeOutput};
 use egui::{Color32, Ui};
 use egui_snarl::{
-    InPin, NodeId, OutPin, Snarl,
-    ui::{PinInfo, SnarlPin, SnarlViewer},
+    InPin, InPinId, NodeId, OutPin, OutPinId, Snarl,
+    ui::{SnarlPin, SnarlViewer},
 };
 use nmr_dsp::{BaselineMethod, SyntheticPreset, ThresholdMode, WaveletFamily, WindowType};
 
 pub(super) struct NmrSnarlViewer<'a> {
     pub fit: Option<egui::Rect>,
+    pub view_rect: egui::Rect,
+    pub pan_delta: egui::Vec2,
+    pub zoom_factor: f32,
     pub dirty: &'a mut bool,
     pub status_msg: &'a mut String,
     pub eval: &'a EvalResults,
     pub dataset_keys_1d: Vec<String>,
     pub dataset_keys_2d: Vec<String>,
+}
+
+pub(super) fn apply_canvas_transform(
+    transform: &mut egui::emath::TSTransform,
+    view_rect: egui::Rect,
+    pan_delta: egui::Vec2,
+    zoom_factor: f32,
+) {
+    if pan_delta != egui::Vec2::ZERO {
+        transform.translation += pan_delta;
+    }
+    if (zoom_factor - 1.0).abs() > 1e-4 {
+        let new_scale = (transform.scaling * zoom_factor).clamp(0.2, 2.5);
+        let ratio = new_scale / transform.scaling;
+        let center = view_rect.center().to_vec2();
+        transform.translation = center + (transform.translation - center) * ratio;
+        transform.scaling = new_scale;
+    }
+}
+
+pub(super) fn connect_pins(
+    snarl: &mut Snarl<NmrNode>,
+    from: OutPinId,
+    to: InPinId,
+    status_msg: &mut String,
+) -> bool {
+    if from.node == to.node {
+        *status_msg = "Cannot connect a node to itself: that would create a cycle".into();
+        return false;
+    }
+    let Some((out_label, out_kind)) = snarl
+        .get_node(from.node)
+        .and_then(|n| n.output_pins().get(from.output).copied())
+    else {
+        *status_msg = "Error: Source pin is no longer available".into();
+        return false;
+    };
+    let Some((in_label, in_kind)) = snarl
+        .get_node(to.node)
+        .and_then(|n| n.input_pins().get(to.input).copied())
+    else {
+        *status_msg = "Error: Target pin is no longer available".into();
+        return false;
+    };
+    if out_kind != in_kind {
+        *status_msg = format!(
+            "Cannot connect '{out_label}' into '{in_label}': pin kinds differ ({} output into {} input)",
+            out_kind.label(),
+            in_kind.label(),
+        );
+        return false;
+    }
+    let existing: Vec<OutPinId> = snarl
+        .wires()
+        .filter_map(|(out_id, in_id)| (in_id == to).then_some(out_id))
+        .collect();
+    for remote in existing {
+        snarl.disconnect(remote, to);
+    }
+    snarl.connect(from, to);
+    *status_msg = format!(
+        "Connected #{} ({out_label}) → #{} ({in_label})",
+        from.node.0, to.node.0
+    );
+    true
 }
 
 impl NmrSnarlViewer<'_> {
@@ -406,37 +475,34 @@ fn show_dataset_selector(
     changed
 }
 
-fn pin_kind_label(kind: PinKind) -> &'static str {
-    match kind {
-        PinKind::Signal1D => "1D signal",
-        PinKind::Signal2D => "2D signal",
-        PinKind::PeakList => "peak list",
-    }
-}
-
 impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     fn current_transform(
         &mut self,
         transform: &mut egui::emath::TSTransform,
         snarl: &mut Snarl<NmrNode>,
     ) {
-        let Some(view) = self.fit.take() else {
-            return;
-        };
-        let mut bounds = egui::Rect::NOTHING;
-        for (pos, _) in snarl.nodes_pos() {
-            bounds.extend_with(pos);
-            bounds.extend_with(pos + egui::vec2(260., 230.));
+        if let Some(view) = self.fit.take() {
+            let mut bounds = egui::Rect::NOTHING;
+            for (pos, _) in snarl.nodes_pos() {
+                bounds.extend_with(pos);
+                bounds.extend_with(pos + egui::vec2(260., 230.));
+            }
+            if bounds.is_finite() {
+                let scale = ((view.size() - egui::vec2(34., 34.)) / bounds.size())
+                    .min_elem()
+                    .clamp(0.2, 1.1);
+                *transform = egui::emath::TSTransform::new(
+                    view.center().to_vec2() - bounds.center().to_vec2() * scale,
+                    scale,
+                );
+            }
         }
-        if bounds.is_finite() {
-            let scale = ((view.size() - egui::vec2(34., 34.)) / bounds.size())
-                .min_elem()
-                .clamp(0.2, 1.1);
-            *transform = egui::emath::TSTransform::new(
-                view.center().to_vec2() - bounds.center().to_vec2() * scale,
-                scale,
-            );
-        }
+        apply_canvas_transform(
+            transform,
+            self.view_rect,
+            std::mem::take(&mut self.pan_delta),
+            std::mem::replace(&mut self.zoom_factor, 1.0),
+        );
     }
 
     fn title(&mut self, node: &NmrNode) -> String {
@@ -458,8 +524,8 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         snarl: &mut Snarl<NmrNode>,
     ) -> impl SnarlPin + 'static {
         let (label, kind) = snarl[pin.id.node].input_pins()[pin.id.input];
-        ui.label(label);
-        PinInfo::circle().with_fill(kind.color())
+        ui.label(format!("{label} [{}]", kind.short_tag()));
+        kind.pin_info()
     }
 
     fn show_output(
@@ -469,8 +535,8 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         snarl: &mut Snarl<NmrNode>,
     ) -> impl SnarlPin + 'static {
         let (label, kind) = snarl[pin.id.node].output_pins()[pin.id.output];
-        ui.label(label);
-        PinInfo::circle().with_fill(kind.color())
+        ui.label(format!("{label} [{}]", kind.short_tag()));
+        kind.pin_info()
     }
 
     fn has_body(&mut self, _node: &NmrNode) -> bool {
@@ -522,7 +588,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
             };
 
             if let Some(err) = self.eval.errors.get(&node_id) {
-                ui.colored_label(Color32::LIGHT_RED, err);
+                a11y::error_label(ui, err);
             } else if let Some(ms) = self.eval.timings_ms.get(&node_id) {
                 ui.weak(format!("{ms:.2} ms"));
             }
@@ -552,26 +618,9 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     }
 
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NmrNode>) {
-        let (out_label, out_kind) = snarl[from.id.node].output_pins()[from.id.output];
-        let (in_label, in_kind) = snarl[to.id.node].input_pins()[to.id.input];
-        if from.id.node == to.id.node {
-            *self.status_msg = "Cannot connect a node to itself: that would create a cycle".into();
-            return;
+        if connect_pins(snarl, from.id, to.id, self.status_msg) {
+            *self.dirty = true;
         }
-        if out_kind != in_kind {
-            // Previously rejected silently; the drag appeared to do nothing.
-            *self.status_msg = format!(
-                "Cannot connect '{out_label}' into '{in_label}': pin kinds differ ({} output into {} input)",
-                pin_kind_label(out_kind),
-                pin_kind_label(in_kind),
-            );
-            return;
-        }
-        for &remote in &to.remotes {
-            snarl.disconnect(remote, to.id);
-        }
-        snarl.connect(from.id, to.id);
-        *self.dirty = true;
     }
 
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NmrNode>) {
