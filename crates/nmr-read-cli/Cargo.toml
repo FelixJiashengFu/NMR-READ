@@ -17,3 +17,6 @@ nmr-dsp = { path = "../nmr-dsp" }
 clap.workspace = true
 same-file = "1.0"
 serde_json.workspace = true
+
+[lints]
+workspace = true

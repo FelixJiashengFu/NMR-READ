@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 /// Parse a JEOL Delta (`.jdf`) binary file in pure Rust.
 ///
 /// The fixed header is big-endian. Its byte-order flag applies to parameters and sample data.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy JEOL .jdf binary parser; remove once header and data decoding are split"
+)]
 pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
     if bytes.len() < 1400 {
         return Err(NmrIoError::Malformed {

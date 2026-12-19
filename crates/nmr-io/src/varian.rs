@@ -49,6 +49,10 @@ pub fn parse_procpar(bytes: &[u8]) -> BTreeMap<String, String> {
 }
 
 /// Load a Varian/Agilent `.fid` directory (`fid` + `procpar`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy Varian/Agilent loader; remove once block decoding and axis setup are split"
+)]
 pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     let fid_bytes = tree
         .get("fid")

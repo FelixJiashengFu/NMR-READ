@@ -389,6 +389,10 @@ fn read_2rr(
 /// (real+imaginary), so a 1D FID has `TD/2` complex points; bytes beyond the
 /// declared `TD` words are disk padding, not samples. A declared shape whose
 /// bytes are missing is an error, never zero-filled.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy Bruker tree loader; remove once split into raw and processed helpers"
+)]
 pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
     let acqus = tree
         .get("acqus")

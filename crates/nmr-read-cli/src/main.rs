@@ -154,6 +154,10 @@ fn inspection_json(dataset: &LoadedDataset) -> serde_json::Value {
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy CLI command dispatcher; remove once subcommand handlers are extracted"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
