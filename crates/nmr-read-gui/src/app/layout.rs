@@ -1,8 +1,9 @@
 use super::NmrReadApp;
 use super::io::trigger_save_bytes;
+use super::metadata::MetadataTarget;
 use super::viewer::NmrSnarlViewer;
 use crate::analysis::{Action, Page};
-use crate::nodes::{NmrNode, WorkflowPreset};
+use crate::nodes::{NmrNode, NodeOutput, WorkflowPreset};
 use crate::plot::show_plot_dock;
 use egui::{Color32, Ui};
 use egui_snarl::{
@@ -28,12 +29,14 @@ impl eframe::App for NmrReadApp {
         }
         if self.analysis.page != Page::Workflow {
             self.show_analysis_page(ui, &ctx);
+            self.inspector.show(&ctx);
             return;
         }
 
         self.show_palette_panel(ui);
         self.show_plot_dock_panel(ui);
         self.show_graph_canvas(ui);
+        self.inspector.show(&ctx);
 
         if self.dirty {
             self.refresh_graph(&ctx);
@@ -209,6 +212,20 @@ impl NmrReadApp {
                         );
                         ctx.request_repaint();
                     }
+                    Action::Inspect(node_id) => {
+                        let target = match self.eval.outputs.get(&NodeId(node_id)) {
+                            Some(NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. }) => {
+                                Some(MetadataTarget::from_1d(s.meta.title.clone(), s))
+                            }
+                            Some(NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. }) => {
+                                Some(MetadataTarget::from_2d(s.meta.title.clone(), s))
+                            }
+                            _ => None,
+                        };
+                        if let Some(target) = target {
+                            self.inspector.open_target(target);
+                        }
+                    }
                 }
             }
         });
@@ -369,21 +386,37 @@ impl NmrReadApp {
         }
     }
 
-    fn show_palette_footer(&self, ui: &mut Ui) {
+    fn show_palette_footer(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.strong("Supported Formats");
         ui.small("Bruker (fid/ser/1r/2rr), Varian, JEOL (.jdf), Spinsolve (.1d/.dx), NMRPipe, Sparky (.ucsf), JCAMP-DX, nmrML, CSV, ZIP");
         if !self.datasets_1d.is_empty() || !self.datasets_2d.is_empty() {
             ui.separator();
             ui.strong("Loaded Datasets");
+            ui.weak("Click a dataset to inspect metadata");
+            let mut clicked = None;
             for (k, s) in &self.datasets_1d {
-                ui.small(format!("1D: {k} ({} pts, {:?})", s.len(), s.meta.format));
+                let text = format!("1D: {k} ({} pts, {:?})", s.len(), s.meta.format);
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(text).small()).frame(false))
+                    .on_hover_text("Click to inspect acquisition & vendor metadata")
+                    .clicked()
+                {
+                    clicked = Some(MetadataTarget::from_1d(k.clone(), s));
+                }
             }
             for (k, s) in &self.datasets_2d {
-                ui.small(format!(
-                    "2D: {k} ({}x{}, {:?})",
-                    s.rows, s.cols, s.meta.format
-                ));
+                let text = format!("2D: {k} ({}x{}, {:?})", s.rows, s.cols, s.meta.format);
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(text).small()).frame(false))
+                    .on_hover_text("Click to inspect acquisition & vendor metadata")
+                    .clicked()
+                {
+                    clicked = Some(MetadataTarget::from_2d(k.clone(), s));
+                }
+            }
+            if let Some(target) = clicked {
+                self.inspector.open_target(target);
             }
         }
     }

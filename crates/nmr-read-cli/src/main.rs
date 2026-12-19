@@ -1,6 +1,6 @@
 mod measure;
 use clap::{Parser, Subcommand, ValueEnum};
-use nmr_core::{Domain, compute_metrics};
+use nmr_core::{AcquisitionParams, AxisMeta, Domain, compute_metrics};
 use nmr_dsp::{
     ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode, WaveletConfig,
     WaveletFamily, apply_apodization, auto_phase_entropy, cadzow_denoise, dc_offset_correction,
@@ -53,6 +53,9 @@ enum Commands {
         /// Print machine-readable metadata. Axes follow shape order (F1, F2 for 2D).
         #[arg(long)]
         json: bool,
+        /// Print all raw vendor parameters in text mode.
+        #[arg(long)]
+        vendor: bool,
     },
     /// Process and denoise an NMR dataset with optional FFT, auto-phase, baseline, wavelet, and Cadzow
     Process {
@@ -150,15 +153,133 @@ fn inspection_json(dataset: &LoadedDataset) -> serde_json::Value {
     json!({
         "title": meta.title, "format": meta.format, "shape": shape, "domains": domains,
         "axes": axes, "num_scans": meta.num_scans, "group_delay": meta.group_delay,
-        "quality": quality
+        "vendor_params": &meta.vendor_params, "quality": quality
     })
+}
+
+fn format_axis_summary(axis: &AxisMeta) -> String {
+    let mut line = format!(
+        "{} | SF: {:.4} MHz | SW: {:.2} Hz ({:.3} ppm) | Carrier: {:.3} ppm",
+        axis.nucleus,
+        axis.spectrometer_freq_mhz,
+        axis.spectral_width_hz,
+        axis.sw_ppm(),
+        axis.carrier_ppm
+    );
+    if let Some(offset) = axis.offset_ppm {
+        line.push_str(&format!(" | Offset: {offset:.3} ppm"));
+    }
+    line
+}
+
+fn lookup_vendor_highlight(
+    params: &std::collections::BTreeMap<String, String>,
+    candidates: &[&str],
+) -> Option<String> {
+    for &key in candidates {
+        if let Some(val) = params
+            .get(key)
+            .or_else(|| {
+                params
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v)
+            })
+            .map(|v| {
+                let trimmed = v.trim();
+                trimmed
+                    .strip_prefix('<')
+                    .and_then(|s| s.strip_suffix('>'))
+                    .or_else(|| trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                    .or_else(|| {
+                        trimmed
+                            .strip_prefix('\'')
+                            .and_then(|s| s.strip_suffix('\''))
+                    })
+                    .unwrap_or(trimmed)
+                    .trim()
+            })
+            .filter(|v| !v.is_empty())
+        {
+            return Some(val.to_owned());
+        }
+    }
+    None
+}
+
+fn print_vendor_metadata(meta: &AcquisitionParams, show_all: bool) {
+    if meta.vendor_params.is_empty() {
+        println!("Vendor:  none (0 keys)");
+        return;
+    }
+
+    let mut highlights = Vec::new();
+    if let Some(pulse) = lookup_vendor_highlight(
+        &meta.vendor_params,
+        &[
+            "PULPROG",
+            "seqfil",
+            "experiment",
+            "Protocol",
+            ".PULSE SEQUENCE",
+            "$PULPROG",
+            "pulse_program",
+        ],
+    ) {
+        highlights.push(format!("Pulse: {pulse}"));
+    }
+    if let Some(solvent) = lookup_vendor_highlight(
+        &meta.vendor_params,
+        &["SOLVENT", "solvent", "Solvent", ".SOLVENT NAME", "$SOLVENT"],
+    ) {
+        highlights.push(format!("Solvent: {solvent}"));
+    }
+    if let Some(temp) = lookup_vendor_highlight(
+        &meta.vendor_params,
+        &[
+            "TE",
+            "temp",
+            "temp_set",
+            "temp_get",
+            "Temperature",
+            "Temp",
+            ".TEMPERATURE",
+            "$TE",
+        ],
+    ) {
+        highlights.push(format!("Temp: {temp}"));
+    }
+
+    let count = meta.vendor_params.len();
+    let unit = if count == 1 { "key" } else { "keys" };
+    if highlights.is_empty() {
+        if show_all {
+            println!("Vendor:  {count} {unit}");
+        } else {
+            println!("Vendor:  {count} {unit} (use --vendor to list all)");
+        }
+    } else if show_all {
+        println!("Vendor:  {count} {unit} ({})", highlights.join(", "));
+    } else {
+        println!(
+            "Vendor:  {count} {unit} ({}; use --vendor to list all)",
+            highlights.join(", ")
+        );
+    }
+
+    if show_all {
+        println!("Vendor Parameters:");
+        for (k, v) in &meta.vendor_params {
+            println!("  {k} = {v}");
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Quantify(options) => options.run()?,
-        Commands::Inspect { path, json } => {
+        Commands::Inspect { path, json, vendor } => {
             let ds = load_from_path(&path)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&inspection_json(&ds))?);
@@ -170,25 +291,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Format:  {:?}", s.meta.format);
                     println!("Domain:  {:?}", s.domain);
                     println!("Points:  {}", s.len());
-                    println!(
-                        "Nucleus: {} | SF: {:.4} MHz | SW: {:.2} Hz ({:.3} ppm) | Carrier: {:.3} ppm",
-                        s.meta.axis.nucleus,
-                        s.meta.axis.spectrometer_freq_mhz,
-                        s.meta.axis.spectral_width_hz,
-                        s.meta.axis.sw_ppm(),
-                        s.meta.axis.carrier_ppm
-                    );
+                    println!("Scans:   {}", s.meta.num_scans);
+                    println!("Nucleus: {}", format_axis_summary(&s.meta.axis));
                     if let Some(d) = s.meta.group_delay {
                         println!("Group Delay (GRPDLY): {d:.4} pts");
                     }
                     let m = compute_metrics(&s.real(), None);
                     println!("SNR: {:.2} dB (sigma={:.4e})", m.snr_db, m.noise_sigma);
+                    print_vendor_metadata(&s.meta, vendor);
                 }
                 LoadedDataset::D2(s2) => {
                     println!("Dataset: {} (2D)", s2.meta.title);
                     println!("Format:  {:?}", s2.meta.format);
                     println!("Shape:   {} rows (F1) x {} cols (F2)", s2.rows, s2.cols);
                     println!("Domains: F2={:?}, F1={:?}", s2.f2_domain, s2.f1_domain);
+                    println!("Scans:   {}", s2.meta.num_scans);
+                    println!("F2 Axis: {}", format_axis_summary(&s2.meta.axis));
+                    match &s2.meta.indirect_axis {
+                        Some(f1) => println!("F1 Axis: {}", format_axis_summary(f1)),
+                        None => println!("F1 Axis: unavailable"),
+                    }
+                    if let Some(d) = s2.meta.group_delay {
+                        println!("Group Delay (GRPDLY): {d:.4} pts");
+                    }
+                    print_vendor_metadata(&s2.meta, vendor);
                 }
             }
         }
