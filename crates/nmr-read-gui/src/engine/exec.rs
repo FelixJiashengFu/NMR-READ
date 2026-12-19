@@ -9,11 +9,12 @@ use nmr_dsp::{
     remove_digital_filter, savitzky_golay_smooth, subtract_baseline, wavelet_denoise, zero_fill,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub(super) struct ExecContext<'a> {
     pub incoming: &'a IncomingWires,
-    pub datasets_1d: &'a BTreeMap<String, Signal1D>,
-    pub datasets_2d: &'a BTreeMap<String, Signal2D>,
+    pub datasets_1d: &'a BTreeMap<String, Arc<Signal1D>>,
+    pub datasets_2d: &'a BTreeMap<String, Arc<Signal2D>>,
     pub results: &'a mut EvalResults,
 }
 
@@ -22,10 +23,10 @@ fn get_in_d1(
     outputs: &HashMap<NodeId, NodeOutput>,
     node_id: NodeId,
     pin_idx: usize,
-) -> Option<Signal1D> {
+) -> Option<Arc<Signal1D>> {
     let src = incoming.get(&(node_id, pin_idx))?;
     match outputs.get(src)? {
-        NodeOutput::D1(s) => Some(s.clone()),
+        NodeOutput::D1(s) => Some(Arc::clone(s)),
         _ => None,
     }
 }
@@ -35,10 +36,10 @@ fn get_in_d2(
     outputs: &HashMap<NodeId, NodeOutput>,
     node_id: NodeId,
     pin_idx: usize,
-) -> Option<Signal2D> {
+) -> Option<Arc<Signal2D>> {
     let src = incoming.get(&(node_id, pin_idx))?;
     match outputs.get(src)? {
-        NodeOutput::D2(s) => Some(s.clone()),
+        NodeOutput::D2(s) => Some(Arc::clone(s)),
         _ => None,
     }
 }
@@ -48,10 +49,10 @@ fn get_in_peaks(
     outputs: &HashMap<NodeId, NodeOutput>,
     node_id: NodeId,
     pin_idx: usize,
-) -> Option<PeakList> {
+) -> Option<Arc<PeakList>> {
     let src = incoming.get(&(node_id, pin_idx))?;
     match outputs.get(src)? {
-        NodeOutput::Peaks(p) => Some(p.clone()),
+        NodeOutput::Peaks(p) => Some(Arc::clone(p)),
         _ => None,
     }
 }
@@ -106,7 +107,7 @@ fn execute_source_node(
             carrier_ppm,
             noise_sigma,
             seed,
-        } => Some(NodeOutput::D1(generate_synthetic_fid(
+        } => Some(NodeOutput::D1(Arc::new(generate_synthetic_fid(
             *preset,
             *points,
             *sf_mhz,
@@ -114,21 +115,21 @@ fn execute_source_node(
             *carrier_ppm,
             *noise_sigma,
             *seed,
-        ))),
+        )))),
         NmrNode::Synthetic2DCosy {
             rows,
             cols,
             noise_sigma,
             seed,
-        } => Some(NodeOutput::D2(generate_synthetic_2d_cosy(
+        } => Some(NodeOutput::D2(Arc::new(generate_synthetic_2d_cosy(
             *rows,
             *cols,
             *noise_sigma,
             *seed,
-        ))),
+        )))),
         NmrNode::LoadedDataset1D { dataset_key } => {
             if let Some(s) = ctx.datasets_1d.get(dataset_key) {
-                Some(NodeOutput::D1(s.clone()))
+                Some(NodeOutput::D1(Arc::clone(s)))
             } else {
                 ctx.results
                     .errors
@@ -138,7 +139,7 @@ fn execute_source_node(
         }
         NmrNode::LoadedDataset2D { dataset_key } => {
             if let Some(s) = ctx.datasets_2d.get(dataset_key) {
-                Some(NodeOutput::D2(s.clone()))
+                Some(NodeOutput::D2(Arc::clone(s)))
             } else {
                 ctx.results
                     .errors
@@ -172,7 +173,7 @@ fn execute_conditioning_node(
         } => savitzky_golay_smooth(&signal, *half_window, *poly_order),
         _ => unreachable!(),
     };
-    Some(NodeOutput::D1(out))
+    Some(NodeOutput::D1(Arc::new(out)))
 }
 
 fn execute_spectral_node(
@@ -183,10 +184,10 @@ fn execute_spectral_node(
     match node {
         NmrNode::Fft1D { half_first_point } => {
             get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0)
-                .map(|s| NodeOutput::D1(fft_1d(&s, *half_first_point)))
+                .map(|s| NodeOutput::D1(Arc::new(fft_1d(&s, *half_first_point))))
         }
         NmrNode::Ifft1D => get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0)
-            .map(|s| NodeOutput::D1(ifft_1d(&s))),
+            .map(|s| NodeOutput::D1(Arc::new(ifft_1d(&s)))),
         NmrNode::PhaseCorrect {
             phi0_deg,
             phi1_deg,
@@ -199,7 +200,7 @@ fn execute_spectral_node(
             } else {
                 phase_correct(&s, *phi0_deg, *phi1_deg, *pivot_frac)
             };
-            NodeOutput::D1(out)
+            NodeOutput::D1(Arc::new(out))
         }),
         NmrNode::BaselineCorrect {
             method,
@@ -210,17 +211,18 @@ fn execute_spectral_node(
                 nmr_dsp::BaselineMethod::ArPls => 10.0_f64.powf(*lambda_exp),
                 nmr_dsp::BaselineMethod::Polynomial => *poly_degree as f64,
             };
-            NodeOutput::D1(subtract_baseline(&s, *method, param))
+            NodeOutput::D1(Arc::new(subtract_baseline(&s, *method, param)))
         }),
         NmrNode::Fft2D { transform_f1 } => {
             get_in_d2(ctx.incoming, &ctx.results.outputs, node_id, 0)
-                .map(|s| NodeOutput::D2(fft_2d(&s, *transform_f1)))
+                .map(|s| NodeOutput::D2(Arc::new(fft_2d(&s, *transform_f1))))
         }
         NmrNode::Reference1D {
             observed,
             target,
             sf_mhz,
-        } => get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0).and_then(|mut signal| {
+        } => get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0).and_then(|signal_arc| {
+            let mut signal = (*signal_arc).clone();
             let result = sf_mhz
                 .map_or(Ok(()), |sf| signal.set_observe_frequency(sf))
                 .and_then(|()| {
@@ -231,7 +233,7 @@ fn execute_spectral_node(
                     }
                 });
             match result {
-                Ok(()) => Some(NodeOutput::D1(signal)),
+                Ok(()) => Some(NodeOutput::D1(Arc::new(signal))),
                 Err(e) => {
                     ctx.results.errors.insert(node_id, e.into());
                     None
@@ -243,17 +245,13 @@ fn execute_spectral_node(
             fixed_ppm,
             projection,
         } => {
-            // Borrow the plane. A row extraction should never copy the matrix.
-            let src = ctx.incoming[&(node_id, 0)];
-            let Some(NodeOutput::D2(matrix)) = ctx.results.outputs.get(&src) else {
-                unreachable!()
-            };
+            let matrix = get_in_d2(ctx.incoming, &ctx.results.outputs, node_id, 0)?;
             let trace = match projection {
-                Some(mode) => nmr_dsp::plane::projection(matrix, *axis, *mode),
-                None => nmr_dsp::plane::slice(matrix, *axis, *fixed_ppm),
+                Some(mode) => nmr_dsp::plane::projection(&matrix, *axis, *mode),
+                None => nmr_dsp::plane::slice(&matrix, *axis, *fixed_ppm),
             };
             match trace {
-                Ok(s) => Some(NodeOutput::D1(s)),
+                Ok(s) => Some(NodeOutput::D1(Arc::new(s))),
                 Err(e) => {
                     ctx.results.errors.insert(node_id, e.into());
                     None
@@ -282,12 +280,12 @@ fn execute_analysis_node(
                 );
                 return None;
             }
-            Some(NodeOutput::Peaks(pick_peaks(
+            Some(NodeOutput::Peaks(Arc::new(pick_peaks(
                 &s,
                 *snr_threshold,
                 *min_separation_pts,
                 *use_magnitude,
-            )))
+            ))))
         }),
         NmrNode::CompareMetrics { .. } => {
             let test = get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0);

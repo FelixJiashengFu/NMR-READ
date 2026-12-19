@@ -6,6 +6,7 @@ use nmr_dsp::{
     WaveletFamily, WindowType,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub use presets::build_preset_snarl;
 
@@ -272,14 +273,14 @@ impl NmrNode {
 /// Runtime evaluated output value stored per graph node.
 #[derive(Debug, Clone)]
 pub enum NodeOutput {
-    D1(Signal1D),
-    D2(Signal2D),
-    Peaks(PeakList),
+    D1(Arc<Signal1D>),
+    D2(Arc<Signal2D>),
+    Peaks(Arc<PeakList>),
     Metrics(QualityMetrics),
     Plot1D {
         label: String,
-        signal: Signal1D,
-        peaks: Option<PeakList>,
+        signal: Arc<Signal1D>,
+        peaks: Option<Arc<PeakList>>,
         visible: bool,
         show_real: bool,
         show_imag: bool,
@@ -288,7 +289,7 @@ pub enum NodeOutput {
     },
     Plot2D {
         label: String,
-        matrix: Signal2D,
+        matrix: Arc<Signal2D>,
         visible: bool,
         use_magnitude: bool,
         floor_pct: f64,
