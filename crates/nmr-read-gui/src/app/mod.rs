@@ -912,4 +912,184 @@ mod tests {
             "bad workflow must not clear the graph"
         );
     }
+
+    #[test]
+    fn accesskit_tree_exposes_workflow_integrals_and_explorer_semantics() {
+        use egui::accesskit::{Live, Role};
+
+        fn run_tree(
+            ctx: &egui::Context,
+            mut f: impl FnMut(&mut egui::Ui),
+        ) -> Vec<egui::accesskit::Node> {
+            ctx.enable_accesskit();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| f(ui));
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .accesskit_update
+                .expect("AccessKit update should be present")
+                .nodes
+                .into_iter()
+                .map(|(_, node)| node)
+                .collect::<Vec<_>>()
+        }
+
+        // 1. Workflow view with all labeled node types + a node error.
+        let mut app = NmrReadApp::default();
+        app.analysis.page = Page::Workflow;
+        app.fit_canvas = false;
+        let nodes_to_add = [
+            NmrNode::default_synthetic_ethanol(),
+            NmrNode::LoadedDataset1D {
+                dataset_key: String::new(),
+            },
+            NmrNode::LoadedDataset2D {
+                dataset_key: String::new(),
+            },
+            NmrNode::default_apodization(),
+            NmrNode::default_wavelet(),
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::ArPls,
+                lambda_exp: 6.0,
+                poly_degree: 3,
+            },
+            NmrNode::Trace2D {
+                axis: nmr_dsp::plane::Axis::F2,
+                fixed_ppm: 4.0,
+                projection: None,
+            },
+            NmrNode::CompareMetrics {
+                label: "Cmp".into(),
+            },
+            NmrNode::SpectrumPlot1D {
+                label: "Plot1D".into(),
+                visible: true,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+            },
+            NmrNode::HeatmapPlot2D {
+                label: "Plot2D".into(),
+                visible: true,
+                use_magnitude: true,
+                floor_pct: 5.0,
+            },
+        ];
+        app.snarl = Snarl::new();
+        for (i, node) in nodes_to_add.into_iter().enumerate() {
+            let col = (i % 4) as f32;
+            let row = (i / 4) as f32;
+            let id = app
+                .snarl
+                .insert_node(egui::pos2(40.0 + col * 320.0, 40.0 + row * 280.0), node);
+            if i == 0 {
+                app.eval.errors.insert(id, "Synthetic node error".into());
+            }
+        }
+        let ctx = egui::Context::default();
+        let workflow_nodes = run_tree(&ctx, |ui| {
+            let c = ui.ctx().clone();
+            app.show_top_bar(ui, &c);
+            app.show_graph_canvas(ui);
+        });
+        for (role, label) in [
+            (Role::ComboBox, "Synthetic 1D preset"),
+            (Role::ComboBox, "1D dataset"),
+            (Role::ComboBox, "2D dataset"),
+            (Role::ComboBox, "Apodization window"),
+            (Role::ComboBox, "Wavelet family"),
+            (Role::ComboBox, "Wavelet threshold mode"),
+            (Role::ComboBox, "Baseline correction method"),
+            (Role::ComboBox, "Trace projection mode"),
+            (Role::TextInput, "Comparison label"),
+            (Role::TextInput, "1D spectrum plot label"),
+            (Role::TextInput, "2D heatmap plot label"),
+            (Role::CheckBox, "Visible"),
+            (Role::CheckBox, "Real"),
+            (Role::CheckBox, "Imaginary"),
+            (Role::CheckBox, "Magnitude"),
+            (Role::CheckBox, "Baseline"),
+            (Role::Alert, "Synthetic node error"),
+        ] {
+            assert!(
+                workflow_nodes
+                    .iter()
+                    .any(|n| n.role() == role && n.label() == Some(label)),
+                "Expected AccessKit node ({role:?}, {label:?}) in workflow view"
+            );
+        }
+
+        // 2. 1D Integrals view (Ethanol preset: CH3, CH2, OH).
+        let mut app_int = NmrReadApp::default();
+        let ctx_int = egui::Context::default();
+        let integrals_nodes = run_tree(&ctx_int, |ui| {
+            let c = ui.ctx().clone();
+            app_int.show_top_bar(ui, &c);
+            app_int.show_analysis_page(ui, &c);
+        });
+        for (role, label) in [
+            (Role::ComboBox, "1D spectrum source"),
+            (Role::RadioButton, "Set CH3 as reference region"),
+            (Role::TextInput, "Region name for CH3"),
+            (Role::SpinButton, "From ppm for CH3"),
+            (Role::SpinButton, "To ppm for CH3"),
+            (Role::Button, "Zoom to CH3"),
+            (Role::Button, "Remove CH3"),
+        ] {
+            assert!(
+                integrals_nodes
+                    .iter()
+                    .any(|n| n.role() == role && n.label() == Some(label)),
+                "Expected AccessKit node ({role:?}, {label:?}) in integrals view"
+            );
+        }
+
+        // 3. 2D Explorer view missing-F1-axis warning announces once politely.
+        let mut app_exp = NmrReadApp::default();
+        app_exp.preset(WorkflowPreset::Cosy2D);
+        app_exp.refresh_graph(&egui::Context::default());
+        app_exp.analysis.page = Page::Explorer;
+        for out in app_exp.eval.outputs.values_mut() {
+            match out {
+                NodeOutput::D2(m) | NodeOutput::Plot2D { matrix: m, .. } => {
+                    m.meta.indirect_axis = None;
+                }
+                _ => {}
+            }
+        }
+        let ctx_exp = egui::Context::default();
+        let exp_frame1 = run_tree(&ctx_exp, |ui| {
+            let c = ui.ctx().clone();
+            app_exp.show_analysis_page(ui, &c);
+        });
+        let warn1 = exp_frame1
+            .iter()
+            .find(|n| {
+                n.role() == Role::Status
+                    && n.label() == Some("Missing F1 axis. Cannot position peaks.")
+            })
+            .expect("Missing F1 axis warning should expose Role::Status");
+        assert_eq!(warn1.live(), Some(Live::Polite));
+
+        let exp_frame2 = run_tree(&ctx_exp, |ui| {
+            let c = ui.ctx().clone();
+            app_exp.show_analysis_page(ui, &c);
+        });
+        let warn2 = exp_frame2
+            .iter()
+            .find(|n| {
+                n.role() == Role::Status
+                    && n.label() == Some("Missing F1 axis. Cannot position peaks.")
+            })
+            .expect("Missing F1 axis warning should remain in tree");
+        assert_eq!(warn2.live(), Some(Live::Off));
+    }
 }

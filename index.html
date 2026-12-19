@@ -16,6 +16,21 @@
       color: #e6edf3;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
+    main {
+      width: 100%;
+      height: 100%;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
     canvas {
       display: block;
       width: 100%;
@@ -45,10 +60,19 @@
   </style>
 </head>
 <body>
-  <div id="loading" role="status">
-    <div class="spinner"></div>
-    <div>Loading <strong>NMR-READ</strong> WebAssembly Studio...</div>
-  </div>
-  <canvas id="nmr_read_canvas"></canvas>
+  <main>
+    <h1 class="sr-only">NMR-READ — Pure-Rust NMR Node Graph &amp; Denoising Studio</h1>
+    <div id="loading" role="status" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <div>Loading <strong>NMR-READ</strong> WebAssembly Studio...</div>
+    </div>
+    <canvas
+      id="nmr_read_canvas"
+      role="application"
+      aria-label="NMR-READ Studio workspace"
+    >
+      NMR-READ WebAssembly Studio requires an HTML5 canvas and WebGL-enabled browser.
+    </canvas>
+  </main>
 </body>
 </html>

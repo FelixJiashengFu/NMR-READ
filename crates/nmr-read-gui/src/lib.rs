@@ -1,3 +1,4 @@
+pub mod a11y;
 mod analysis;
 pub mod app;
 pub mod engine;
@@ -42,10 +43,16 @@ pub fn start_wasm() -> Result<(), wasm_bindgen::JsValue> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn show_startup_error(error: wasm_bindgen::JsValue) {
+    use wasm_bindgen::JsCast;
     if let Some(el) = web_sys::window()
         .and_then(|win| win.document())
         .and_then(|doc| doc.get_element_by_id("loading"))
     {
+        let _ = el.set_attribute("role", "alert");
+        let _ = el.set_attribute("aria-live", "assertive");
+        if let Ok(html_el) = el.clone().dyn_into::<web_sys::HtmlElement>() {
+            let _ = html_el.style().set_property("pointer-events", "auto");
+        }
         let detail = error.as_string().unwrap_or_else(|| format!("{error:?}"));
         el.set_text_content(Some(&format!("NMR-READ could not start: {detail}")));
     }
