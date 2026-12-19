@@ -298,6 +298,49 @@ pub fn quantify(
     Ok(rows)
 }
 
+/// Validate that a spectrum is a frequency-domain 1D signal whose nucleus
+/// matches the batch and whose sampled ppm axis covers every region.
+///
+/// Each input may have a different sample count, field strength, and ppm span.
+/// The same physical integration limits must be available in every spectrum.
+pub fn check_batch_axis(
+    sig: &Signal1D,
+    regions: &[Region],
+    nucleus: &mut Option<String>,
+) -> Result<(), String> {
+    if sig.domain != Domain::Frequency || sig.len() < 2 {
+        return Err(
+            "Batch inputs must be frequency-domain 1D spectra with at least two points.".into(),
+        );
+    }
+    let axis = &sig.meta.axis;
+    let label = axis
+        .nucleus
+        .replace([' ', '^', '<', '>'], "")
+        .to_ascii_uppercase();
+    if label.is_empty() {
+        return Err("Missing nucleus label for batch comparison.".into());
+    }
+    let first = nucleus.get_or_insert_with(|| label.clone());
+    if *first != label {
+        return Err(format!("Incompatible nucleus {label}. Expected {first}."));
+    }
+    let high = axis.index_to_ppm(0, sig.len());
+    let low = axis.index_to_ppm(sig.len() - 1, sig.len());
+    let tol = 64.0 * f64::EPSILON * high.abs().max(low.abs()).max(1.0);
+    for region in regions {
+        if region.from_ppm.max(region.to_ppm) > high + tol
+            || region.from_ppm.min(region.to_ppm) < low - tol
+        {
+            return Err(format!(
+                "Sampled axis {high:.6} to {low:.6} ppm does not fully cover region {}.",
+                region.label
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn measurements_csv(rows: &[Measurement]) -> String {
     let mut out = String::from(
         "label,from_ppm,to_ppm,area,relative,is_reference,local_baseline,sf_mhz,suggestion,spacing_hz,lines_ppm\n",
@@ -330,6 +373,39 @@ pub fn measurements_csv(rows: &[Measurement]) -> String {
             row.suggestion,
             number(row.spacing_hz)
         );
+    }
+    out
+}
+
+/// Format measurements for one or more named sources as CSV.
+///
+/// For a single source this matches [`measurements_csv`] with no `source` column.
+/// For multiple sources a leading `source` column is prepended to match CLI
+/// `quantify --also` output.
+pub fn batch_measurements_csv(samples: &[(&str, &[Measurement])]) -> String {
+    if let [(_, only)] = samples {
+        return measurements_csv(only);
+    }
+    let mut out = String::new();
+    for (source, rows) in samples {
+        let table = measurements_csv(rows);
+        let mut lines = table.lines();
+        let header = lines
+            .next()
+            .expect("measurements_csv always includes a header");
+        if out.is_empty() {
+            let _ = writeln!(out, "source,{header}");
+        }
+        let name = source.replace('"', "\"\"");
+        let prefix = if name.trim_start().starts_with(['=', '+', '-', '@']) {
+            "'"
+        } else {
+            ""
+        };
+        // Region labels cannot contain line breaks.
+        for line in lines {
+            let _ = writeln!(out, "\"{prefix}{name}\",{line}");
+        }
     }
     out
 }
