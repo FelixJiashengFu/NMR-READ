@@ -1,17 +1,34 @@
+use crate::a11y;
 use crate::engine::EvalResults;
 use crate::nodes::NodeOutput;
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
-use egui_plot::{HoverPosition, Legend, Line, Plot, PlotImage, PlotPoint, PlotPoints, Points};
+use egui_plot::{
+    HoverPosition, Legend, Line, LineStyle, Plot, PlotImage, PlotPoint, PlotPoints, Points,
+};
 use nmr_core::{AxisMeta, Domain, PeakList, Signal2D};
 use std::collections::HashMap;
 
-const PALETTE: &[Color32] = &[
+pub const PALETTE: &[Color32] = &[
     Color32::from_rgb(0x4f, 0xc3, 0xf7),
     Color32::from_rgb(0xff, 0x8a, 0x65),
     Color32::from_rgb(0x81, 0xc7, 0x84),
     Color32::from_rgb(0xf0, 0x62, 0x92),
     Color32::from_rgb(0xff, 0xd5, 0x4f),
 ];
+
+/// High-contrast imaginary trace palette (>= 3.00:1 against `EXTREME_BG`),
+/// paired with a dashed stroke instead of low-luminance dimming.
+pub const IMAGINARY_PALETTE: &[Color32] = &[
+    Color32::from_rgb(0x81, 0xd4, 0xfa),
+    Color32::from_rgb(0xff, 0xab, 0x91),
+    Color32::from_rgb(0xa5, 0xd6, 0xa7),
+    Color32::from_rgb(0xf4, 0x8f, 0xb1),
+    Color32::from_rgb(0xff, 0xe0, 0x82),
+];
+
+pub fn imaginary_trace_color(idx: usize) -> Color32 {
+    IMAGINARY_PALETTE[idx % IMAGINARY_PALETTE.len()]
+}
 
 /// Heatmap textures for the current graph evaluation, keyed by node id.
 #[derive(Default)]
@@ -151,7 +168,7 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
             }
         });
 
-    plot.show(ui, |plot_ui| {
+    let plot_resp = plot.show(ui, |plot_ui| {
         for (idx, (_id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
             shown.iter().enumerate()
         {
@@ -185,8 +202,9 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
                     .collect();
                 plot_ui.line(
                     Line::new(format!("{label} (Im)"), pts)
-                        .color(base_color.gamma_multiply(0.6))
-                        .width(1.0),
+                        .color(imaginary_trace_color(idx))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.4),
                 );
             }
             if *show_mag {
@@ -237,6 +255,7 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
             }
         }
     });
+    a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
 }
 
 fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
@@ -295,7 +314,7 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     let size = egui::vec2(f2.size as f32, f1.size as f32);
     let (f2_freq, f1_freq) = (f2.is_freq, f1.is_freq);
 
-    Plot::new("nmr_2d_heatmap")
+    let plot_resp = Plot::new("nmr_2d_heatmap")
         .label_formatter(move |pos| {
             let (HoverPosition::NearDataPoint { position, .. }
             | HoverPosition::Elsewhere { position }) = pos;
@@ -331,6 +350,7 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
         .show(ui, |plot_ui| {
             plot_ui.image(PlotImage::new(label, tex_handle.id(), center, size));
         });
+    a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
 }
 
 /// Plot-space placement (center + extent) for one heatmap axis.
@@ -697,5 +717,18 @@ mod tests {
         assert!(!one.is_freq);
         assert_eq!(one.center, 0.0);
         assert_eq!(one.size, dwell);
+    }
+
+    #[test]
+    fn all_imaginary_trace_colors_meet_wcag_non_text_contrast() {
+        assert_eq!(IMAGINARY_PALETTE.len(), PALETTE.len());
+        for idx in 0..PALETTE.len() {
+            let c = imaginary_trace_color(idx);
+            let ratio = a11y::contrast_ratio(c, a11y::EXTREME_BG);
+            assert!(
+                ratio >= 3.0,
+                "IMAGINARY_PALETTE[{idx}] ({c:?}) vs EXTREME_BG contrast {ratio:.2}:1 < 3.00:1"
+            );
+        }
     }
 }

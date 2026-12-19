@@ -1,6 +1,7 @@
 use super::NmrReadApp;
 use super::io::trigger_save_bytes;
 use super::viewer::NmrSnarlViewer;
+use crate::a11y;
 use crate::analysis::{Action, Page};
 use crate::nodes::{NmrNode, WorkflowPreset};
 use crate::plot::show_plot_dock;
@@ -32,6 +33,7 @@ impl eframe::App for NmrReadApp {
         }
 
         self.show_palette_panel(ui);
+        self.show_inspector_panel(ui);
         self.show_plot_dock_panel(ui);
         self.show_graph_canvas(ui);
 
@@ -60,11 +62,23 @@ impl NmrReadApp {
                 if ui.button("⟳ Re-run Graph").clicked() {
                     self.dirty = true;
                 }
+                if self.analysis.page == Page::Workflow
+                    && ui
+                        .add(
+                            egui::Button::selectable(self.inspector.open, "Connections & Nodes")
+                                .min_size(a11y::MIN_TARGET_SIZE),
+                        )
+                        .clicked()
+                {
+                    self.inspector.open = !self.inspector.open;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&self.status_msg).weak()).truncate(),
-                    )
-                    .on_hover_text(&self.status_msg);
+                    let status_resp = a11y::focusable_label(
+                        ui,
+                        egui::RichText::new(&self.status_msg).weak(),
+                        true,
+                    );
+                    a11y::accessible_tooltip(&status_resp, &self.status_msg);
                 });
             });
         });
@@ -222,11 +236,9 @@ impl NmrReadApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.heading("Node Palette");
-                        if ui
-                            .small_button("Fit")
-                            .on_hover_text("Recenter the graph")
-                            .clicked()
-                        {
+                        let fit_resp = a11y::action_button(ui, "Fit");
+                        a11y::accessible_tooltip(&fit_resp, "Recenter the graph");
+                        if fit_resp.clicked() {
                             self.fit_canvas = true;
                         }
                     });
@@ -400,8 +412,42 @@ impl NmrReadApp {
 
     fn show_graph_canvas(&mut self, ui: &mut Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
+            let canvas_rect = ui.available_rect_before_wrap();
+            let focus_resp = ui.interact(
+                canvas_rect,
+                ui.id().with("nmr_read_snarl_focus"),
+                egui::Sense::focusable_noninteractive(),
+            );
+            if focus_resp.has_focus() {
+                ui.input(|i| {
+                    if i.key_pressed(egui::Key::ArrowLeft) {
+                        self.pending_pan.x += 60.0;
+                    }
+                    if i.key_pressed(egui::Key::ArrowRight) {
+                        self.pending_pan.x -= 60.0;
+                    }
+                    if i.key_pressed(egui::Key::ArrowUp) {
+                        self.pending_pan.y += 60.0;
+                    }
+                    if i.key_pressed(egui::Key::ArrowDown) {
+                        self.pending_pan.y -= 60.0;
+                    }
+                    if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                        self.pending_zoom *= 1.15;
+                    }
+                    if i.key_pressed(egui::Key::Minus) {
+                        self.pending_zoom /= 1.15;
+                    }
+                    if i.key_pressed(egui::Key::Num0) {
+                        self.fit_canvas = true;
+                    }
+                });
+            }
             let mut viewer = NmrSnarlViewer {
-                fit: std::mem::take(&mut self.fit_canvas).then(|| ui.available_rect_before_wrap()),
+                fit: std::mem::take(&mut self.fit_canvas).then_some(canvas_rect),
+                view_rect: canvas_rect,
+                pan_delta: std::mem::take(&mut self.pending_pan),
+                zoom_factor: std::mem::replace(&mut self.pending_zoom, 1.0),
                 dirty: &mut self.dirty,
                 status_msg: &mut self.status_msg,
                 eval: &self.eval,
@@ -416,6 +462,7 @@ impl NmrReadApp {
                 .id_salt("nmr_read_snarl")
                 .style(style)
                 .show(&mut self.snarl, &mut viewer, ui);
+            a11y::draw_focus_ring(ui, canvas_rect, focus_resp.has_focus());
         });
     }
 }

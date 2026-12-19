@@ -25,6 +25,39 @@ impl PinKind {
             PinKind::PeakList => egui::Color32::from_rgb(0xff, 0xb7, 0x4d), // Amber
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PinKind::Signal1D => "1D signal",
+            PinKind::Signal2D => "2D signal",
+            PinKind::PeakList => "peak list",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            PinKind::Signal1D => "1D",
+            PinKind::Signal2D => "2D",
+            PinKind::PeakList => "PK",
+        }
+    }
+
+    pub fn shape_name(self) -> &'static str {
+        match self {
+            PinKind::Signal1D => "circle",
+            PinKind::Signal2D => "square",
+            PinKind::PeakList => "triangle",
+        }
+    }
+
+    pub fn pin_info(self) -> egui_snarl::ui::PinInfo {
+        let info = match self {
+            PinKind::Signal1D => egui_snarl::ui::PinInfo::circle(),
+            PinKind::Signal2D => egui_snarl::ui::PinInfo::square(),
+            PinKind::PeakList => egui_snarl::ui::PinInfo::triangle(),
+        };
+        info.with_fill(self.color())
+    }
 }
 
 /// Serializable node definitions for the NMR-READ processing graph.
@@ -301,4 +334,21 @@ pub enum WorkflowPreset {
     EthanolIntegration,
     PhaseAndBaseline,
     Cosy2D,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn pin_kinds_have_unique_shapes_and_text_cues() {
+        let kinds = [PinKind::Signal1D, PinKind::Signal2D, PinKind::PeakList];
+        let shapes: BTreeSet<_> = kinds.iter().map(|k| k.shape_name()).collect();
+        let tags: BTreeSet<_> = kinds.iter().map(|k| k.short_tag()).collect();
+        let labels: BTreeSet<_> = kinds.iter().map(|k| k.label()).collect();
+        assert_eq!(shapes.len(), kinds.len());
+        assert_eq!(tags.len(), kinds.len());
+        assert_eq!(labels.len(), kinds.len());
+    }
 }

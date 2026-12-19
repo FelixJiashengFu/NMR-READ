@@ -21,6 +21,10 @@
       width: 100%;
       height: 100%;
     }
+    #nmr_read_canvas:focus-visible {
+      outline: 3px solid #79def5;
+      outline-offset: -3px;
+    }
     #loading {
       position: fixed;
       inset: 0;
@@ -49,6 +53,6 @@
     <div class="spinner"></div>
     <div>Loading <strong>NMR-READ</strong> WebAssembly Studio...</div>
   </div>
-  <canvas id="nmr_read_canvas"></canvas>
+  <canvas id="nmr_read_canvas" tabindex="0" aria-label="NMR-READ Studio Canvas"></canvas>
 </body>
 </html>
