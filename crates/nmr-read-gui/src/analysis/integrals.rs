@@ -1,4 +1,5 @@
 use super::{Action, CYAN, GOLD, MINT, observe_frequency, spectrum_plot, trace};
+use crate::a11y;
 use egui::{Color32, DragValue, Ui};
 use egui_plot::{Line, PlotPoint, PlotPoints, Span, Text, VLine};
 use nmr_core::Signal1D;
@@ -187,7 +188,9 @@ impl Integrals {
             self.cached = None;
         }
         if !self.notice.is_empty() {
-            ui.colored_label(GOLD, &self.notice);
+            a11y::status_banner(ui, ("integrals_notice", id), GOLD, &self.notice);
+        } else {
+            a11y::clear_live_region(ui, ("integrals_notice", id));
         }
         let height = (ui.available_height() * 0.53).max(120.);
         let top = s.data.iter().map(|c| c.re).fold(0.0, f64::max);
@@ -268,6 +271,7 @@ impl Integrals {
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{} regions",self.regions.len()));
             if let Ok(rows) = result {
+                a11y::clear_live_region(ui, ("integrals_error", id));
                 if ui.button("Export CSV").clicked() {
                     download = Some(Action::Export("integrals.csv",measurements_csv(rows).into_bytes()));
                 }
@@ -277,7 +281,7 @@ impl Integrals {
                 }
                 ui.weak("Signed area in intensity × ppm. Patterns and line spacings are estimates.");
             } else if let Err(e) = result {
-                ui.colored_label(Color32::LIGHT_RED,e.as_str());
+                a11y::alert_banner(ui, ("integrals_error", id), Color32::LIGHT_RED, e.as_str());
             }
         });
         // Separate, independently scaled close-ups reveal splittings that
@@ -354,29 +358,43 @@ impl Integrals {
                             ui.strong(h);
                         }
                         ui.end_row();
+                        let region_names = a11y::contextual_region_names(
+                            self.regions.iter().map(|r| r.label.as_str()),
+                        );
                         for (i, r) in self.regions.iter_mut().enumerate() {
+                            let region_name = &region_names[i];
                             ui.push_id(i, |ui| {
-                                if ui
-                                    .radio(self.opts.reference.is_some_and(|(idx, _)| idx == i), "")
-                                    .clicked()
+                                if a11y::labeled_radio(
+                                    ui,
+                                    self.opts.reference.is_some_and(|(idx, _)| idx == i),
+                                    "",
+                                    format!("Set {region_name} as reference region"),
+                                )
+                                .clicked()
                                 {
                                     self.opts.reference =
                                         Some((i, self.opts.reference.map_or(1., |(_, n)| n)));
                                     changed = true;
                                 }
                             });
-                            changed |= ui
-                                .add(egui::TextEdit::singleline(&mut r.label).desired_width(94.))
+                            changed |= a11y::labeled_text_edit(
+                                ui,
+                                egui::TextEdit::singleline(&mut r.label).desired_width(94.),
+                                format!("Region name for {region_name}"),
+                            )
+                            .changed();
+                            for (bound_label, v) in
+                                [("From ppm", &mut r.from_ppm), ("To ppm", &mut r.to_ppm)]
+                            {
+                                changed |= a11y::labeled_drag_value(
+                                    ui,
+                                    DragValue::new(v)
+                                        .speed(0.0005)
+                                        .min_decimals(4)
+                                        .max_decimals(7),
+                                    format!("{bound_label} for {region_name}"),
+                                )
                                 .changed();
-                            for v in [&mut r.from_ppm, &mut r.to_ppm] {
-                                changed |= ui
-                                    .add(
-                                        DragValue::new(v)
-                                            .speed(0.0005)
-                                            .min_decimals(4)
-                                            .max_decimals(7),
-                                    )
-                                    .changed();
                             }
                             if let Some(row) = result.as_ref().ok().and_then(|v| v.get(i)) {
                                 ui.monospace(format!("{:.5e}", row.area))
@@ -407,10 +425,22 @@ impl Integrals {
                                     ui.weak("—");
                                 }
                             }
-                            if ui.small_button("Zoom").clicked() {
+                            if a11y::labeled_small_button(
+                                ui,
+                                "Zoom",
+                                format!("Zoom to {region_name}"),
+                            )
+                            .clicked()
+                            {
                                 self.zoom = Some((r.from_ppm, r.to_ppm));
                             }
-                            if ui.small_button("Remove").clicked() {
+                            if a11y::labeled_small_button(
+                                ui,
+                                "Remove",
+                                format!("Remove {region_name}"),
+                            )
+                            .clicked()
+                            {
                                 remove = Some(i);
                             }
                             ui.end_row();

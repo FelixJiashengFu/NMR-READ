@@ -1,3 +1,4 @@
+use crate::a11y;
 use crate::engine::EvalResults;
 use crate::nodes::{NmrNode, NodeOutput, PinKind};
 use egui::{Color32, Ui};
@@ -26,9 +27,13 @@ impl NmrSnarlViewer<'_> {
                 noise_sigma,
                 ..
             } => {
-                egui::ComboBox::from_id_salt(("syn_preset", node_id))
-                    .selected_text(format!("{preset:?}"))
-                    .show_ui(ui, |ui| {
+                a11y::labeled_combo_box(
+                    ui,
+                    ("syn_preset", node_id),
+                    "Synthetic 1D preset",
+                    format!("{preset:?}"),
+                    None,
+                    |ui| {
                         for p in [
                             SyntheticPreset::Ethanol,
                             SyntheticPreset::Ethylbenzene,
@@ -38,7 +43,8 @@ impl NmrSnarlViewer<'_> {
                                 changed = true;
                             }
                         }
-                    });
+                    },
+                );
                 changed |= ui
                     .add(
                         egui::Slider::new(points, 128..=65536)
@@ -70,6 +76,7 @@ impl NmrSnarlViewer<'_> {
                 changed |= show_dataset_selector(
                     ui,
                     ("ds1d", node_id),
+                    "1D dataset",
                     dataset_key,
                     &self.dataset_keys_1d,
                 );
@@ -78,6 +85,7 @@ impl NmrSnarlViewer<'_> {
                 changed |= show_dataset_selector(
                     ui,
                     ("ds2d", node_id),
+                    "2D dataset",
                     dataset_key,
                     &self.dataset_keys_2d,
                 );
@@ -115,9 +123,13 @@ impl NmrSnarlViewer<'_> {
                     .changed();
             }
             NmrNode::Apodization { config } => {
-                egui::ComboBox::from_id_salt(("apod", node_id))
-                    .selected_text(format!("{:?}", config.window))
-                    .show_ui(ui, |ui| {
+                a11y::labeled_combo_box(
+                    ui,
+                    ("apod", node_id),
+                    "Apodization window",
+                    format!("{:?}", config.window),
+                    None,
+                    |ui| {
                         for w in [
                             WindowType::Exponential,
                             WindowType::LorentzToGauss,
@@ -132,7 +144,8 @@ impl NmrSnarlViewer<'_> {
                                 changed = true;
                             }
                         }
-                    });
+                    },
+                );
                 changed |= ui
                     .add(egui::Slider::new(&mut config.lb_hz, -5.0..=15.0).text("LB (Hz)"))
                     .changed();
@@ -143,9 +156,13 @@ impl NmrSnarlViewer<'_> {
                     .changed();
             }
             NmrNode::WaveletDenoise { config } => {
-                egui::ComboBox::from_id_salt(("wav_fam", node_id))
-                    .selected_text(format!("{:?}", config.family))
-                    .show_ui(ui, |ui| {
+                a11y::labeled_combo_box(
+                    ui,
+                    ("wav_fam", node_id),
+                    "Wavelet family",
+                    format!("{:?}", config.family),
+                    None,
+                    |ui| {
                         for f in [
                             WaveletFamily::Haar,
                             WaveletFamily::Db2,
@@ -160,10 +177,15 @@ impl NmrSnarlViewer<'_> {
                                 changed = true;
                             }
                         }
-                    });
-                egui::ComboBox::from_id_salt(("wav_mode", node_id))
-                    .selected_text(format!("{:?}", config.mode))
-                    .show_ui(ui, |ui| {
+                    },
+                );
+                a11y::labeled_combo_box(
+                    ui,
+                    ("wav_mode", node_id),
+                    "Wavelet threshold mode",
+                    format!("{:?}", config.mode),
+                    None,
+                    |ui| {
                         for m in [
                             ThresholdMode::Soft,
                             ThresholdMode::Hard,
@@ -176,7 +198,8 @@ impl NmrSnarlViewer<'_> {
                                 changed = true;
                             }
                         }
-                    });
+                    },
+                );
                 changed |= ui
                     .add(egui::Slider::new(&mut config.levels, 1..=7).text("Levels"))
                     .changed();
@@ -286,15 +309,20 @@ impl NmrSnarlViewer<'_> {
                 lambda_exp,
                 poly_degree,
             } => {
-                egui::ComboBox::from_id_salt(("bl_method", node_id))
-                    .selected_text(format!("{method:?}"))
-                    .show_ui(ui, |ui| {
+                a11y::labeled_combo_box(
+                    ui,
+                    ("bl_method", node_id),
+                    "Baseline correction method",
+                    format!("{method:?}"),
+                    None,
+                    |ui| {
                         for m in [BaselineMethod::ArPls, BaselineMethod::Polynomial] {
                             if ui.selectable_value(method, m, format!("{m:?}")).changed() {
                                 changed = true;
                             }
                         }
-                    });
+                    },
+                );
                 match method {
                     BaselineMethod::ArPls => {
                         changed |= ui
@@ -333,7 +361,8 @@ impl NmrSnarlViewer<'_> {
                 changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
             }
             NmrNode::CompareMetrics { label } => {
-                changed |= ui.text_edit_singleline(label).changed();
+                changed |=
+                    a11y::labeled_text_edit_singleline(ui, label, "Comparison label").changed();
                 if let Some(NodeOutput::Metrics(m)) = self.eval.outputs.get(&node_id) {
                     ui.colored_label(
                         Color32::from_rgb(0x81, 0xc7, 0x84),
@@ -355,13 +384,22 @@ impl NmrSnarlViewer<'_> {
                 show_magnitude,
                 show_baseline,
             } => {
-                changed |= ui.text_edit_singleline(label).changed();
+                changed |= a11y::labeled_text_edit_singleline(ui, label, "1D spectrum plot label")
+                    .changed();
                 ui.horizontal(|ui| {
-                    changed |= ui.checkbox(visible, "Vis").changed();
-                    changed |= ui.checkbox(show_real, "Re").changed();
-                    changed |= ui.checkbox(show_imag, "Im").changed();
-                    changed |= ui.checkbox(show_magnitude, "|M|").changed();
-                    changed |= ui.checkbox(show_baseline, "BL").changed();
+                    changed |= a11y::checkbox_with_accessible_name(ui, visible, "Vis", "Visible")
+                        .changed();
+                    changed |=
+                        a11y::checkbox_with_accessible_name(ui, show_real, "Re", "Real").changed();
+                    changed |=
+                        a11y::checkbox_with_accessible_name(ui, show_imag, "Im", "Imaginary")
+                            .changed();
+                    changed |=
+                        a11y::checkbox_with_accessible_name(ui, show_magnitude, "|M|", "Magnitude")
+                            .changed();
+                    changed |=
+                        a11y::checkbox_with_accessible_name(ui, show_baseline, "BL", "Baseline")
+                            .changed();
                 });
             }
             NmrNode::HeatmapPlot2D {
@@ -370,7 +408,8 @@ impl NmrSnarlViewer<'_> {
                 use_magnitude,
                 floor_pct,
             } => {
-                changed |= ui.text_edit_singleline(label).changed();
+                changed |= a11y::labeled_text_edit_singleline(ui, label, "2D heatmap plot label")
+                    .changed();
                 changed |= ui.checkbox(visible, "Visible").changed();
                 changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
                 changed |= ui
@@ -386,23 +425,23 @@ impl NmrSnarlViewer<'_> {
 fn show_dataset_selector(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
+    accessible_name: &str,
     dataset_key: &mut String,
     keys: &[String],
 ) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(if dataset_key.is_empty() {
-            "Select..."
-        } else {
-            dataset_key.as_str()
-        })
-        .show_ui(ui, |ui| {
-            for k in keys {
-                if ui.selectable_value(dataset_key, k.clone(), k).changed() {
-                    changed = true;
-                }
+    let selected_text = if dataset_key.is_empty() {
+        "Select...".to_owned()
+    } else {
+        dataset_key.clone()
+    };
+    a11y::labeled_combo_box(ui, id_salt, accessible_name, selected_text, None, |ui| {
+        for k in keys {
+            if ui.selectable_value(dataset_key, k.clone(), k).changed() {
+                changed = true;
             }
-        });
+        }
+    });
     changed
 }
 
@@ -522,9 +561,12 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
             };
 
             if let Some(err) = self.eval.errors.get(&node_id) {
-                ui.colored_label(Color32::LIGHT_RED, err);
-            } else if let Some(ms) = self.eval.timings_ms.get(&node_id) {
-                ui.weak(format!("{ms:.2} ms"));
+                a11y::alert_banner(ui, ("node_error", node_id), Color32::LIGHT_RED, err);
+            } else {
+                a11y::clear_live_region(ui, ("node_error", node_id));
+                if let Some(ms) = self.eval.timings_ms.get(&node_id) {
+                    ui.weak(format!("{ms:.2} ms"));
+                }
             }
         });
         if changed {

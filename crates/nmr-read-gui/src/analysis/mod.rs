@@ -4,6 +4,7 @@ mod explorer;
 mod integrals;
 
 use crate::{
+    a11y,
     engine::EvalResults,
     nodes::{NmrNode, NodeOutput},
 };
@@ -176,14 +177,22 @@ impl Analysis {
                 .iter()
                 .find(|c| Some(c.1) == *selected)
                 .map_or("Select a spectrum", |c| c.2.as_str());
-            egui::ComboBox::from_id_salt(("analysis_source", two))
-                .width(278.0)
-                .selected_text(label)
-                .show_ui(ui, |ui| {
+            a11y::labeled_combo_box(
+                ui,
+                ("analysis_source", two),
+                if two {
+                    "2D spectrum source"
+                } else {
+                    "1D spectrum source"
+                },
+                label,
+                Some(278.0),
+                |ui| {
                     for (_, id, name) in &choices {
                         ui.selectable_value(selected, Some(*id), name);
                     }
-                });
+                },
+            );
             if let Some(id) = *selected {
                 match eval.outputs.get(&NodeId(id)) {
                     Some(NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. }) => {
@@ -210,12 +219,15 @@ impl Analysis {
         ui.separator();
         let id = (*selected)?;
         if !choices.iter().any(|c| c.1 == id) {
-            ui.colored_label(
+            a11y::status_banner(
+                ui,
+                ("analysis_unavailable", two),
                 GOLD,
                 "Selected output unavailable. Check missing files or choose another source.",
             );
             return None;
         }
+        a11y::clear_live_region(ui, ("analysis_unavailable", two));
         ui.push_id(("analysis", two, id), |ui| {
             match eval.outputs.get(&NodeId(id))? {
                 NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. } => {
@@ -261,13 +273,18 @@ pub fn trace_controls(ui: &mut Ui, axis: &mut Axis, mode: &mut Option<Projection
         (Some(Projection::MaxMagnitude), "Max magnitude"),
         (Some(Projection::Sum), "Complex sum"),
     ];
-    egui::ComboBox::from_id_salt("projection")
-        .selected_text(choices.iter().find(|x| x.0 == *mode).unwrap().1)
-        .show_ui(ui, |ui| {
+    a11y::labeled_combo_box(
+        ui,
+        "projection",
+        "Trace projection mode",
+        choices.iter().find(|x| x.0 == *mode).unwrap().1,
+        None,
+        |ui| {
             for (v, label) in choices {
                 ui.selectable_value(mode, v, label);
             }
-        });
+        },
+    );
     old != (*axis, *mode)
 }
 

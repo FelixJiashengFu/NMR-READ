@@ -1,6 +1,7 @@
 use super::NmrReadApp;
 use super::io::trigger_save_bytes;
 use super::viewer::NmrSnarlViewer;
+use crate::a11y;
 use crate::analysis::{Action, Page};
 use crate::nodes::{NmrNode, WorkflowPreset};
 use crate::plot::show_plot_dock;
@@ -42,7 +43,7 @@ impl eframe::App for NmrReadApp {
 }
 
 impl NmrReadApp {
-    fn show_top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    pub(super) fn show_top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::Panel::top("top_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.colored_label(
@@ -61,10 +62,7 @@ impl NmrReadApp {
                     self.dirty = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&self.status_msg).weak()).truncate(),
-                    )
-                    .on_hover_text(&self.status_msg);
+                    a11y::truncated_status_banner(ui, "top_bar_status", &self.status_msg);
                 });
             });
         });
@@ -185,7 +183,7 @@ impl NmrReadApp {
         }
     }
 
-    fn show_analysis_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    pub(super) fn show_analysis_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.;
             if let Some(action) = self.analysis.show(ui, &self.snarl, &self.eval) {
@@ -398,7 +396,7 @@ impl NmrReadApp {
             });
     }
 
-    fn show_graph_canvas(&mut self, ui: &mut Ui) {
+    pub(super) fn show_graph_canvas(&mut self, ui: &mut Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             let mut viewer = NmrSnarlViewer {
                 fit: std::mem::take(&mut self.fit_canvas).then(|| ui.available_rect_before_wrap()),

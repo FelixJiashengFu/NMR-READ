@@ -1,4 +1,5 @@
 use super::{Action, CYAN, GOLD, MINT, spectrum_plot, trace, trace_controls};
+use crate::a11y;
 use crate::plot::{build_2d_color_image, image_axis};
 use egui::{Color32, DragValue, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HLine, HoverPosition, Plot, PlotImage, PlotPoint, PlotPoints, Points, VLine};
@@ -56,9 +57,15 @@ impl Explorer {
     pub fn show(&mut self, ui: &mut Ui, id: usize, s: &Signal2D) -> Option<Action> {
         let mut download = None;
         let Some(a1) = &s.meta.indirect_axis else {
-            ui.colored_label(GOLD, "Missing F1 axis. Cannot position peaks.");
+            a11y::status_banner(
+                ui,
+                ("explorer_missing_f1", id),
+                GOLD,
+                "Missing F1 axis. Cannot position peaks.",
+            );
             return None;
         };
+        a11y::clear_live_region(ui, ("explorer_missing_f1", id));
         let a2 = &s.meta.axis;
         let old = self.cfg;
         let mut reset = false;
@@ -116,9 +123,12 @@ impl Explorer {
             .report
             .get_or_insert_with(|| plane::pick_peaks_2d(s, &self.cfg))
         {
-            Ok(v) => v,
+            Ok(v) => {
+                a11y::clear_live_region(ui, ("explorer_report_error", id));
+                v
+            }
             Err(e) => {
-                ui.colored_label(Color32::LIGHT_RED, *e);
+                a11y::alert_banner(ui, ("explorer_report_error", id), Color32::LIGHT_RED, e);
                 return None;
             }
         };
@@ -295,6 +305,7 @@ impl Explorer {
             });
             match result {
                 Ok(signal) => {
+                    a11y::clear_live_region(ui, ("explorer_trace_error", id));
                     if ui.button("Analyze trace").on_hover_text("Add a linked 1D node and open it in Integrals. Measurements use its real channel.").clicked() {
                         download = Some(Action::Extract { plane: id, axis:self.output, fixed_ppm:at, projection:self.mode });
                     }
@@ -308,7 +319,9 @@ impl Explorer {
                         "Magnitude preview"
                     } else { "Real preview" });
                 },
-                Err(e) => { ui.colored_label(Color32::LIGHT_RED,*e); }
+                Err(e) => {
+                    a11y::alert_banner(ui, ("explorer_trace_error", id), Color32::LIGHT_RED, e);
+                }
             }
         });
         if let Some(Ok(signal)) = &self.line {
