@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 nmr-core = { path = "../nmr-core" }
 nmr-io = { path = "../nmr-io" }
 nmr-dsp = { path = "../nmr-dsp" }
+nmr-workflow = { path = "../nmr-workflow" }
 num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
