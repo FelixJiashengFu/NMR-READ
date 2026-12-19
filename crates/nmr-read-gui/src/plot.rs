@@ -3,7 +3,10 @@ use crate::nodes::NodeOutput;
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HoverPosition, Legend, Line, Plot, PlotImage, PlotPoint, PlotPoints, Points};
 use nmr_core::{AxisMeta, Domain, PeakList, Signal2D};
+use nmr_dsp::plane::{Polarity, estimate_noise_sigma};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 const PALETTE: &[Color32] = &[
     Color32::from_rgb(0x4f, 0xc3, 0xf7),
@@ -13,12 +16,150 @@ const PALETTE: &[Color32] = &[
     Color32::from_rgb(0xff, 0xd5, 0x4f),
 ];
 
-/// Heatmap textures for the current graph evaluation, keyed by node id.
+/// Intensity transfer curve for 2D heatmap rendering (display only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum IntensityScale {
+    #[default]
+    Linear,
+    Sqrt,
+    Log,
+}
+
+impl IntensityScale {
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Sqrt, Self::Log];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Sqrt => "Sqrt",
+            Self::Log => "Log",
+        }
+    }
+
+    /// Map a normalized intensity `u` in `[0.0, 1.0]` through the selected transfer curve.
+    pub fn apply(self, u: f64) -> f64 {
+        let u = u.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => u,
+            Self::Sqrt => u.sqrt(),
+            // 3-decade logarithmic compression so 0.1% cross-peaks lift to ~10% brightness.
+            Self::Log => (1.0 + 1000.0 * u).ln() / 1001.0_f64.ln(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HeatmapStyle {
+    pub use_magnitude: bool,
+    pub floor_pct: f64,
+    pub ceil_pct: f64,
+    pub scale: IntensityScale,
+    pub opacity: f64,
+    pub palette_idx: usize,
+}
+
+impl HeatmapStyle {
+    pub fn cache_key(self) -> TextureCacheKey {
+        TextureCacheKey {
+            use_magnitude: self.use_magnitude,
+            floor_bits: self.floor_pct.to_bits(),
+            ceil_bits: self.ceil_pct.to_bits(),
+            scale: self.scale,
+            opacity_bits: self.opacity.to_bits(),
+            palette_idx: self.palette_idx,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TextureCacheKey {
+    use_magnitude: bool,
+    floor_bits: u64,
+    ceil_bits: u64,
+    scale: IntensityScale,
+    opacity_bits: u64,
+    palette_idx: usize,
+}
+
+pub(crate) fn layer_swatch_color(palette_idx: usize) -> Color32 {
+    match palette_idx % 5 {
+        0 => Color32::from_rgb(0xff, 0x8a, 0x3d),
+        1 => Color32::from_rgb(0x4f, 0xc3, 0xf7),
+        2 => Color32::from_rgb(0x81, 0xc7, 0x84),
+        3 => Color32::from_rgb(0xf0, 0x62, 0x92),
+        _ => Color32::from_rgb(0xff, 0xd5, 0x4f),
+    }
+}
+
+fn color_for_layer(palette_idx: usize, norm: f64, negative: bool) -> (u8, u8, u8) {
+    match (palette_idx % 5, negative) {
+        (0, false) => (
+            (255.0 * norm.powf(0.55)) as u8,
+            (255.0 * (norm.powf(1.35) * 0.9)) as u8,
+            (255.0 * (1.0 - (norm - 0.35).abs() * 1.6).max(0.06)) as u8,
+        ),
+        (0, true) => (
+            (60.0 * norm.powf(0.7)) as u8,
+            (140.0 * norm.powf(1.2)) as u8,
+            (255.0 * norm.powf(0.55)) as u8,
+        ),
+        (1, false) => (
+            (50.0 * norm.powf(1.4)) as u8,
+            (235.0 * norm.powf(0.65)) as u8,
+            (255.0 * norm.powf(0.5)) as u8,
+        ),
+        (1, true) => (
+            (235.0 * norm.powf(0.6)) as u8,
+            (70.0 * norm.powf(1.3)) as u8,
+            (220.0 * norm.powf(0.7)) as u8,
+        ),
+        (2, false) => (
+            (90.0 * norm.powf(1.3)) as u8,
+            (245.0 * norm.powf(0.55)) as u8,
+            (130.0 * norm.powf(0.9)) as u8,
+        ),
+        (2, true) => (
+            (255.0 * norm.powf(0.55)) as u8,
+            (150.0 * norm.powf(0.9)) as u8,
+            (55.0 * norm.powf(1.3)) as u8,
+        ),
+        (3, false) => (
+            (255.0 * norm.powf(0.55)) as u8,
+            (85.0 * norm.powf(1.2)) as u8,
+            (185.0 * norm.powf(0.7)) as u8,
+        ),
+        (3, true) => (
+            (80.0 * norm.powf(1.1)) as u8,
+            (170.0 * norm.powf(0.8)) as u8,
+            (255.0 * norm.powf(0.55)) as u8,
+        ),
+        (_, false) => (
+            (255.0 * norm.powf(0.5)) as u8,
+            (220.0 * norm.powf(0.75)) as u8,
+            (65.0 * norm.powf(1.4)) as u8,
+        ),
+        (_, true) => (
+            (155.0 * norm.powf(0.8)) as u8,
+            (105.0 * norm.powf(1.1)) as u8,
+            (255.0 * norm.powf(0.55)) as u8,
+        ),
+    }
+}
+
+/// Heatmap textures and cached noise estimates for the current graph evaluation, keyed by node id.
 #[derive(Default)]
 pub struct PlotViewState {
-    pub(crate) textures_2d: HashMap<usize, TextureHandle>,
+    pub(crate) textures_2d: HashMap<usize, (TextureCacheKey, TextureHandle)>,
+    pub(crate) noise_2d: HashMap<(usize, bool), f64>,
     pub active_tab: PlotTab,
     pub selected_peak_list: Option<PeakList>,
+}
+
+impl PlotViewState {
+    pub fn clear_caches(&mut self) {
+        self.textures_2d.clear();
+        self.noise_2d.clear();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -240,8 +381,7 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
 }
 
 fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
-    // Deterministic choice (lowest node id) when several heatmaps are
-    // visible; HashMap iteration previously picked one at random per frame.
+    // Deterministic layer ordering by node ID so overlay appearance never flickers across frames.
     let mut plots_2d: Vec<_> = eval
         .outputs
         .iter()
@@ -252,64 +392,142 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
                 visible: true,
                 use_magnitude,
                 floor_pct,
-            } => Some((id.0, label, matrix, *use_magnitude, *floor_pct)),
+                ceil_pct,
+                scale,
+                opacity,
+            } => Some((
+                id.0,
+                label.as_str(),
+                matrix,
+                *use_magnitude,
+                *floor_pct,
+                *ceil_pct,
+                *scale,
+                *opacity,
+            )),
             _ => None,
         })
         .collect();
     plots_2d.sort_by_key(|(id, ..)| *id);
 
-    let Some((id, label, matrix, use_mag, floor_pct)) = plots_2d.first().copied() else {
+    if plots_2d.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label("Connect a 2D dataset or Synthetic 2D COSY -> 2D FFT -> 2D Heatmap Plot.");
         });
         return;
-    };
-    if plots_2d.len() > 1 {
+    }
+
+    let target_domains = (plots_2d[0].2.f1_domain, plots_2d[0].2.f2_domain);
+    let compatible: Vec<_> = plots_2d
+        .iter()
+        .copied()
+        .filter(|(_, _, m, ..)| (m.f1_domain, m.f2_domain) == target_domains)
+        .collect();
+    let skipped = plots_2d.len() - compatible.len();
+    if skipped > 0 {
         ui.weak(format!(
-            "Showing '{label}' ({} visible 2D plots; lowest node id wins — hide the others to switch)",
-            plots_2d.len()
+            "Skipping {skipped} visible 2D plot(s) with different F1/F2 domains."
         ));
     }
-    if matrix.rows == 0 || matrix.cols == 0 || matrix.data.is_empty() {
+
+    let non_empty: Vec<_> = compatible
+        .into_iter()
+        .filter(|(_, _, m, ..)| m.rows > 0 && m.cols > 0 && !m.data.is_empty())
+        .collect();
+    if non_empty.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label("2D matrix is empty — nothing to display.");
         });
         return;
     }
 
-    let tex_handle = state.textures_2d.entry(id).or_insert_with(|| {
-        let img = build_2d_color_image(matrix, use_mag, floor_pct);
-        ui.ctx()
-            .load_texture(format!("nmr_matrix_{id}"), img, TextureOptions::LINEAR)
+    ui.horizontal_wrapped(|ui| {
+        for (layer_idx, (id, label, _, _, _, _, scale, opacity)) in non_empty.iter().enumerate() {
+            let swatch = layer_swatch_color(layer_idx);
+            ui.colored_label(swatch, "■");
+            ui.small(format!(
+                "#{id} {label} ({}, {:.0}%)",
+                scale.label(),
+                opacity.clamp(0.0, 1.0) * 100.0
+            ));
+            if layer_idx + 1 < non_empty.len() {
+                ui.separator();
+            }
+        }
     });
 
-    let f1_axis = matrix
-        .meta
-        .indirect_axis
-        .as_ref()
-        .unwrap_or(&matrix.meta.axis);
-    let f2 = image_axis(matrix.f2_domain, &matrix.meta.axis, matrix.cols);
-    let f1 = image_axis(matrix.f1_domain, f1_axis, matrix.rows);
+    let mut rendered_layers = Vec::with_capacity(non_empty.len());
+    let mut hover_layers = Vec::with_capacity(non_empty.len());
 
-    let center = PlotPoint::new(f2.center, f1.center);
-    let size = egui::vec2(f2.size as f32, f1.size as f32);
-    let (f2_freq, f1_freq) = (f2.is_freq, f1.is_freq);
+    for (layer_idx, &(id, label, matrix, use_mag, floor_pct, ceil_pct, scale, opacity)) in
+        non_empty.iter().enumerate()
+    {
+        let style = HeatmapStyle {
+            use_magnitude: use_mag,
+            floor_pct,
+            ceil_pct,
+            scale,
+            opacity,
+            palette_idx: layer_idx,
+        };
+        let cache_key = style.cache_key();
+        let tex_id = match state.textures_2d.get(&id) {
+            Some((k, handle)) if *k == cache_key => handle.id(),
+            _ => {
+                let img = build_2d_color_image(matrix, style);
+                let handle =
+                    ui.ctx()
+                        .load_texture(format!("nmr_matrix_{id}"), img, TextureOptions::LINEAR);
+                let tid = handle.id();
+                state.textures_2d.insert(id, (cache_key, handle));
+                tid
+            }
+        };
+
+        let noise_sigma = *state.noise_2d.entry((id, use_mag)).or_insert_with(|| {
+            let mode = if use_mag {
+                Polarity::Magnitude
+            } else {
+                Polarity::Both
+            };
+            estimate_noise_sigma(matrix, mode)
+        });
+
+        let f1_axis = matrix
+            .meta
+            .indirect_axis
+            .as_ref()
+            .unwrap_or(&matrix.meta.axis);
+        let f2 = image_axis(matrix.f2_domain, &matrix.meta.axis, matrix.cols);
+        let f1 = image_axis(matrix.f1_domain, f1_axis, matrix.rows);
+        rendered_layers.push((
+            label,
+            tex_id,
+            PlotPoint::new(f2.center, f1.center),
+            egui::vec2(f2.size as f32, f1.size as f32),
+            f1.is_freq,
+            f2.is_freq,
+        ));
+        hover_layers.push(HoverLayer {
+            label,
+            matrix,
+            use_magnitude: use_mag,
+            noise_sigma: (noise_sigma.is_finite() && noise_sigma > 0.0).then_some(noise_sigma),
+        });
+    }
+
+    let (_, _, _, _, f1_freq, f2_freq) = rendered_layers[0];
 
     Plot::new("nmr_2d_heatmap")
-        .label_formatter(move |pos| {
+        .label_formatter(|pos| {
             let (HoverPosition::NearDataPoint { position, .. }
             | HoverPosition::Elsewhere { position }) = pos;
-            let label = |v: f64, freq| {
-                if freq {
-                    format!("{:.5} ppm", -v)
-                } else {
-                    format!("{v:.6} s")
-                }
-            };
-            Some(format!(
-                "F1  {}\nF2  {}",
-                label(position.y, f1_freq),
-                label(position.x, f2_freq)
+            Some(format_2d_hover(
+                *position,
+                f1_freq,
+                f2_freq,
+                &hover_layers[0],
+                &hover_layers[1..],
             ))
         })
         .x_axis_label(if f2_freq { "F2 (ppm)" } else { "F2 (time, s)" })
@@ -329,8 +547,111 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
             }
         })
         .show(ui, |plot_ui| {
-            plot_ui.image(PlotImage::new(label, tex_handle.id(), center, size));
+            for &(label, tex_id, center, size, _, _) in &rendered_layers {
+                plot_ui.image(PlotImage::new(label, tex_id, center, size));
+            }
         });
+}
+
+pub(crate) struct HoverLayer<'a> {
+    pub label: &'a str,
+    pub matrix: &'a Signal2D,
+    pub use_magnitude: bool,
+    pub noise_sigma: Option<f64>,
+}
+
+pub(crate) fn nearest_bin_index(
+    domain: Domain,
+    axis: &AxisMeta,
+    n: usize,
+    plot_coord: f64,
+) -> Option<usize> {
+    if n == 0 || !plot_coord.is_finite() {
+        return None;
+    }
+    let idx_f = match domain {
+        Domain::Frequency => {
+            let step = axis.bin_width_ppm(n);
+            let first = axis.index_to_ppm(0, n);
+            if !step.is_finite() || step <= 0.0 || !first.is_finite() {
+                return None;
+            }
+            (first - (-plot_coord)) / step
+        }
+        Domain::Time => {
+            let dwell = axis.dwell_time_s();
+            if !dwell.is_finite() || dwell <= 0.0 {
+                return None;
+            }
+            plot_coord / dwell
+        }
+    };
+    (-0.5..=n as f64 - 0.5)
+        .contains(&idx_f)
+        .then(|| (idx_f.round() as usize).min(n - 1))
+}
+
+pub(crate) fn sample_2d_bin(matrix: &Signal2D, use_magnitude: bool, pos: PlotPoint) -> Option<f64> {
+    if matrix.rows == 0 || matrix.cols == 0 || matrix.data.is_empty() {
+        return None;
+    }
+    let f1_axis = matrix
+        .meta
+        .indirect_axis
+        .as_ref()
+        .unwrap_or(&matrix.meta.axis);
+    let f2_axis = &matrix.meta.axis;
+    let row = nearest_bin_index(matrix.f1_domain, f1_axis, matrix.rows, pos.y)?;
+    let col = nearest_bin_index(matrix.f2_domain, f2_axis, matrix.cols, pos.x)?;
+    let z = matrix
+        .data
+        .get(row.checked_mul(matrix.cols)?.checked_add(col)?)?;
+    let val = if use_magnitude { z.norm() } else { z.re };
+    val.is_finite().then_some(val)
+}
+
+pub(crate) fn format_2d_hover(
+    pos: PlotPoint,
+    f1_freq: bool,
+    f2_freq: bool,
+    primary: &HoverLayer<'_>,
+    overlays: &[HoverLayer<'_>],
+) -> String {
+    let mut out = String::new();
+    if f1_freq {
+        let _ = writeln!(out, "F1  {:.4} ppm", -pos.y);
+    } else {
+        let _ = writeln!(out, "F1  {:.6} s", pos.y);
+    }
+    if f2_freq {
+        let _ = write!(out, "F2  {:.4} ppm", -pos.x);
+    } else {
+        let _ = write!(out, "F2  {:.6} s", pos.x);
+    }
+
+    if let Some(val) = sample_2d_bin(primary.matrix, primary.use_magnitude, pos) {
+        let snr = primary
+            .noise_sigma
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(|s| val.abs() / s);
+        if overlays.is_empty() {
+            let _ = write!(out, "\nIntensity  {val:.4e}");
+            if let Some(snr) = snr {
+                let _ = write!(out, "\nSNR  {snr:.1}");
+            }
+        } else if let Some(snr) = snr {
+            let _ = write!(out, "\n{}: {val:.4e} (SNR {snr:.1})", primary.label);
+        } else {
+            let _ = write!(out, "\n{}: {val:.4e}", primary.label);
+        }
+    }
+
+    for ov in overlays {
+        if let Some(val) = sample_2d_bin(ov.matrix, ov.use_magnitude, pos) {
+            let _ = write!(out, "\n{}: {val:.4e}", ov.label);
+        }
+    }
+    out
 }
 
 /// Plot-space placement (center + extent) for one heatmap axis.
@@ -396,11 +717,7 @@ pub(crate) fn image_axis(domain: Domain, axis: &AxisMeta, n: usize) -> ImageAxis
     }
 }
 
-pub(crate) fn build_2d_color_image(
-    matrix: &Signal2D,
-    use_magnitude: bool,
-    floor_pct: f64,
-) -> ColorImage {
+pub(crate) fn build_2d_color_image(matrix: &Signal2D, style: HeatmapStyle) -> ColorImage {
     // Pool large planes by absolute maximum for display only. Preserve
     // narrow lines without exceeding common WebGL texture limits, and
     // always use the original bins for measurements and exports.
@@ -415,7 +732,9 @@ pub(crate) fn build_2d_color_image(
     }
     let mut values = vec![0.0_f32; width * height];
     let mut max_val = 0.0f64;
-    let value = |c: &num_complex::Complex64| if use_magnitude { c.norm() } else { c.re };
+    let value = |c: &num_complex::Complex64| {
+        if style.use_magnitude { c.norm() } else { c.re }
+    };
     for c in &matrix.data {
         let v = value(c);
         if v.is_finite() {
@@ -440,29 +759,27 @@ pub(crate) fn build_2d_color_image(
             }
         }
     }
-    let floor = floor_pct.clamp(0.0, 80.0) / 100.0;
+    let floor = style.floor_pct.clamp(0.0, 99.0) / 100.0;
+    let ceil = (style.ceil_pct / 100.0).clamp(floor + 1e-4, 1.0);
+    let opacity = style.opacity.clamp(0.0, 1.0);
     let mut pixels = Vec::with_capacity(values.len());
     for v in values {
         let v = f64::from(v);
-        let norm = ((v.abs() - floor) / (1.0 - floor)).clamp(0.0, 1.0);
-        let alpha = if norm <= 0.005 { 30 } else { 255 };
-        let (r, g, b) = if !use_magnitude && v < 0.0 {
-            // Signed display: negative peaks must not look like positive
-            // ones (the old code plotted |v| for both). Blue ramp for
-            // negative, warm ramp below for positive.
-            (
-                (60.0 * norm.powf(0.7)) as u8,
-                (140.0 * norm.powf(1.2)) as u8,
-                (255.0 * norm.powf(0.55)) as u8,
-            )
-        } else {
-            // Inferno-inspired perceptual ramp on dark background
-            (
-                (255.0 * (norm.powf(0.55))) as u8,
-                (255.0 * (norm.powf(1.35) * 0.9)) as u8,
-                (255.0 * ((1.0 - (norm - 0.35).abs() * 1.6).max(0.06))) as u8,
-            )
-        };
+        let amp = v.abs();
+        if amp <= floor {
+            pixels.push(Color32::TRANSPARENT);
+            continue;
+        }
+        let u = ((amp - floor) / (ceil - floor)).clamp(0.0, 1.0);
+        let norm = style.scale.apply(u);
+        let alpha_factor = (norm / 0.005).min(1.0);
+        let alpha = (255.0 * opacity * alpha_factor).round() as u8;
+        if alpha == 0 {
+            pixels.push(Color32::TRANSPARENT);
+            continue;
+        }
+        let negative = !style.use_magnitude && v < 0.0;
+        let (r, g, b) = color_for_layer(style.palette_idx, norm, negative);
         pixels.push(Color32::from_rgba_unmultiplied(r, g, b, alpha));
     }
     ColorImage {
@@ -561,10 +878,21 @@ mod tests {
         )
     }
 
+    fn style(use_magnitude: bool, floor_pct: f64) -> HeatmapStyle {
+        HeatmapStyle {
+            use_magnitude,
+            floor_pct,
+            ceil_pct: 100.0,
+            scale: IntensityScale::Linear,
+            opacity: 1.0,
+            palette_idx: 0,
+        }
+    }
+
     #[test]
     fn first_matrix_row_maps_to_the_bottom_of_the_texture() {
-        let horizontal = build_2d_color_image(&matrix(1, 2, &[3.0, 12.0]), true, 0.0);
-        let vertical = build_2d_color_image(&matrix(2, 1, &[3.0, 12.0]), true, 0.0);
+        let horizontal = build_2d_color_image(&matrix(1, 2, &[3.0, 12.0]), style(true, 0.0));
+        let vertical = build_2d_color_image(&matrix(2, 1, &[3.0, 12.0]), style(true, 0.0));
         assert_eq!(
             vertical.pixels,
             [horizontal.pixels[1], horizontal.pixels[0]]
@@ -576,7 +904,7 @@ mod tests {
         let mut v = vec![0.; 8192];
         v[2001] = -4.;
         let s = matrix(1, 8192, &v);
-        let img = build_2d_color_image(&s, false, 10.);
+        let img = build_2d_color_image(&s, style(false, 10.));
         assert_eq!(img.size, [4096, 1]);
         assert_ne!(img.pixels[1000], img.pixels[0]);
         assert_eq!(s.data[2001].re, -4.);
@@ -585,13 +913,21 @@ mod tests {
     #[test]
     fn signed_display_distinguishes_negative_peaks() {
         let m = matrix(1, 2, &[1.0, -1.0]);
-        let signed = build_2d_color_image(&m, false, 0.0);
-        assert_eq!(signed.size, [2, 1]);
-        assert_ne!(
-            signed.pixels[0], signed.pixels[1],
-            "negative peak must not render as positive"
-        );
-        let mag = build_2d_color_image(&m, true, 0.0);
+        for palette_idx in 0..5 {
+            let signed = build_2d_color_image(
+                &m,
+                HeatmapStyle {
+                    palette_idx,
+                    ..style(false, 0.0)
+                },
+            );
+            assert_eq!(signed.size, [2, 1]);
+            assert_ne!(
+                signed.pixels[0], signed.pixels[1],
+                "negative peak must not render as positive for palette {palette_idx}"
+            );
+        }
+        let mag = build_2d_color_image(&m, style(true, 0.0));
         assert_eq!(
             mag.pixels[0], mag.pixels[1],
             "magnitude display treats +/- alike"
@@ -601,7 +937,7 @@ mod tests {
     #[test]
     fn empty_and_malformed_matrices_do_not_panic() {
         let empty = matrix(0, 0, &[]);
-        let img = build_2d_color_image(&empty, true, 5.0);
+        let img = build_2d_color_image(&empty, style(true, 5.0));
         assert_eq!(img.size, [1, 1]);
         assert_eq!(img.pixels.len(), 1);
 
@@ -615,9 +951,210 @@ mod tests {
             f1_domain: Domain::Frequency,
             meta: AcquisitionParams::default(),
         };
-        let img = build_2d_color_image(&malformed, true, 5.0);
+        let img = build_2d_color_image(&malformed, style(true, 5.0));
         assert_eq!(img.size, [2, 2]);
         assert_eq!(img.pixels.len(), 4);
+    }
+
+    #[test]
+    fn nonlinear_scaling_reveals_weak_cross_peaks_down_to_0_1_percent() {
+        // High-dynamic-range matrix: diagonal at 100.0, weak cross-peak at 0.1 (0.1%).
+        let m = matrix(1, 3, &[100.0, 0.1, 0.0]);
+        let lin = build_2d_color_image(&m, style(true, 0.0));
+        let sqrt_img = build_2d_color_image(
+            &m,
+            HeatmapStyle {
+                scale: IntensityScale::Sqrt,
+                ..style(true, 0.0)
+            },
+        );
+        let log_img = build_2d_color_image(
+            &m,
+            HeatmapStyle {
+                scale: IntensityScale::Log,
+                ..style(true, 0.0)
+            },
+        );
+
+        assert_eq!(lin.pixels[2], Color32::TRANSPARENT);
+        assert_eq!(sqrt_img.pixels[1].a(), 255);
+        assert_eq!(log_img.pixels[1].a(), 255);
+        assert!(
+            log_img.pixels[1].r() > sqrt_img.pixels[1].r()
+                && sqrt_img.pixels[1].r() > lin.pixels[1].r(),
+            "log ({:?}) > sqrt ({:?}) > linear ({:?}) brightness for 0.1% peak",
+            log_img.pixels[1],
+            sqrt_img.pixels[1],
+            lin.pixels[1]
+        );
+    }
+
+    #[test]
+    fn upper_ceiling_clip_reveals_one_percent_peak_without_hiding_diagonal() {
+        let m = matrix(1, 2, &[100.0, 1.0]);
+        let unclipped = build_2d_color_image(&m, style(true, 0.0));
+        let clipped = build_2d_color_image(
+            &m,
+            HeatmapStyle {
+                ceil_pct: 5.0,
+                ..style(true, 0.0)
+            },
+        );
+        assert_eq!(clipped.pixels[0].a(), 255, "diagonal peak remains visible");
+        assert_eq!(clipped.pixels[1].a(), 255, "1% cross-peak is visible");
+        assert!(
+            clipped.pixels[1].r() > unclipped.pixels[1].r(),
+            "ceiling clip boosts 1% cross-peak visibility"
+        );
+    }
+
+    #[test]
+    fn picked_3_percent_cross_peak_is_visible_under_sqrt_and_log_scaling() {
+        use nmr_dsp::plane::{PlaneConfig, pick_peaks_2d};
+        let params = AcquisitionParams {
+            axis: freq_axis(),
+            indirect_axis: Some(freq_axis()),
+            ..Default::default()
+        };
+        let rows = 8;
+        let cols = 8;
+        let mut data = vec![Complex64::new(0.0, 0.0); rows * cols];
+        // Diagonal peak at (1, 1) = 100.0, cross-peak at (1, 5) = 3.2 (3.2% > 3.0% default min_percent)
+        data[rows + 1] = Complex64::new(100.0, 0.0);
+        data[rows + 5] = Complex64::new(3.2, 0.0);
+        let plane = Signal2D::new(
+            rows,
+            cols,
+            data,
+            Domain::Frequency,
+            Domain::Frequency,
+            params,
+        );
+
+        let report = pick_peaks_2d(&plane, &PlaneConfig::default()).unwrap();
+        let cross = report
+            .peaks
+            .iter()
+            .find(|p| (p.row, p.col) == (1, 5))
+            .expect("3.2% cross-peak should be picked by default PlaneConfig");
+
+        for scale in [IntensityScale::Sqrt, IntensityScale::Log] {
+            let img = build_2d_color_image(
+                &plane,
+                HeatmapStyle {
+                    scale,
+                    ..style(true, 2.0)
+                },
+            );
+            let y = rows - 1 - cross.row;
+            let px = img.pixels[y * cols + cross.col];
+            assert!(
+                px.a() == 255 && px != Color32::TRANSPARENT,
+                "picked 3.2% cross-peak must be visibly non-transparent under {scale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlay_layers_use_distinct_palettes_and_respect_opacity() {
+        let m = matrix(1, 2, &[10.0, 0.0]);
+        let layer0 = build_2d_color_image(&m, style(true, 2.0));
+        let layer1 = build_2d_color_image(
+            &m,
+            HeatmapStyle {
+                palette_idx: 1,
+                opacity: 0.5,
+                ..style(true, 2.0)
+            },
+        );
+        assert_eq!(layer1.pixels[1], Color32::TRANSPARENT);
+        assert_ne!(
+            (
+                layer0.pixels[0].r(),
+                layer0.pixels[0].g(),
+                layer0.pixels[0].b()
+            ),
+            (
+                layer1.pixels[0].r(),
+                layer1.pixels[0].g(),
+                layer1.pixels[0].b()
+            ),
+            "overlay layers must have distinct color tints"
+        );
+        assert!(
+            (126..=129).contains(&layer1.pixels[0].a()),
+            "50% opacity should produce ~128 alpha, got {}",
+            layer1.pixels[0].a()
+        );
+    }
+
+    #[test]
+    fn hover_readout_reports_intensity_snr_overlays_and_handles_out_of_bounds() {
+        let params = AcquisitionParams {
+            axis: freq_axis(),
+            indirect_axis: Some(freq_axis()),
+            ..Default::default()
+        };
+        let primary = Signal2D::new(
+            4,
+            4,
+            (0..16)
+                .map(|i| Complex64::new(i as f64 * 10.0, 0.0))
+                .collect(),
+            Domain::Frequency,
+            Domain::Frequency,
+            params.clone(),
+        );
+        let overlay = Signal2D::new(
+            4,
+            4,
+            (0..16)
+                .map(|i| Complex64::new(i as f64 * 2.5, 0.0))
+                .collect(),
+            Domain::Frequency,
+            Domain::Frequency,
+            params,
+        );
+
+        let f1_ppm = primary
+            .meta
+            .indirect_axis
+            .as_ref()
+            .unwrap()
+            .index_to_ppm(2, 4);
+        let f2_ppm = primary.meta.axis.index_to_ppm(1, 4);
+        let pos = PlotPoint::new(-f2_ppm, -f1_ppm);
+
+        let primary_layer = HoverLayer {
+            label: "Primary",
+            matrix: &primary,
+            use_magnitude: true,
+            noise_sigma: Some(4.5),
+        };
+        let single_text = format_2d_hover(pos, true, true, &primary_layer, &[]);
+        assert!(single_text.contains("F1"));
+        assert!(single_text.contains("F2"));
+        assert!(single_text.contains("Intensity"));
+        assert!(single_text.contains("9.0000e1"));
+        assert!(single_text.contains("SNR  20.0"));
+
+        let ov_layer = HoverLayer {
+            label: "Treated",
+            matrix: &overlay,
+            use_magnitude: true,
+            noise_sigma: None,
+        };
+        let multi_text = format_2d_hover(pos, true, true, &primary_layer, &[ov_layer]);
+        assert!(multi_text.contains("Primary: 9.0000e1 (SNR 20.0)"));
+        assert!(multi_text.contains("Treated: 2.2500e1"));
+
+        // Outside matrix bounds: coordinates only, no panic, no Intensity/SNR.
+        let oob = PlotPoint::new(-999.0, -999.0);
+        let oob_text = format_2d_hover(oob, true, true, &primary_layer, &[]);
+        assert!(oob_text.contains("F1"));
+        assert!(oob_text.contains("F2"));
+        assert!(!oob_text.contains("Intensity"));
+        assert!(!oob_text.contains("SNR"));
     }
 
     fn freq_axis() -> AxisMeta {

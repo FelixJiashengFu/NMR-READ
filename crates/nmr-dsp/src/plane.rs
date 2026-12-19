@@ -162,6 +162,19 @@ impl Polarity {
     }
 }
 
+/// Estimate the 2D plane noise standard deviation from row-wise first differences.
+///
+/// For `Polarity::Magnitude`, this describes fluctuations in `|z|`, not quadrature noise.
+pub fn estimate_noise_sigma(plane: &Signal2D, mode: Polarity) -> f64 {
+    if plane.rows == 0
+        || plane.cols < 2
+        || plane.rows.checked_mul(plane.cols) != Some(plane.data.len())
+    {
+        return 0.0;
+    }
+    noise_proxy(plane, mode)
+}
+
 // Match nmr_core's first-difference noise proxy without differencing across
 // row boundaries. Bound scratch space on large planes, particularly in Wasm.
 // For magnitude data this describes fluctuations in |z|, not quadrature noise.

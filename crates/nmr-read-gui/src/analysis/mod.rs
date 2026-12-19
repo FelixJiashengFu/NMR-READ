@@ -81,6 +81,7 @@ impl Analysis {
         });
         self.maps.retain(|id, state| {
             state.invalidate();
+            state.prune_overlays(|ov_id| graph.get_node(NodeId(ov_id)).is_some());
             graph.get_node(NodeId(*id)).is_some()
         });
         for id in [&mut self.spectrum, &mut self.plane] {
@@ -222,7 +223,31 @@ impl Analysis {
                     self.areas.entry(id).or_default().show(ui, id, s)
                 }
                 NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. } => {
-                    self.maps.entry(id).or_default().show(ui, id, s)
+                    let primary_label = choices
+                        .iter()
+                        .find(|c| c.1 == id)
+                        .map_or("Primary", |c| c.2.as_str());
+                    let overlay_candidates: Vec<explorer::OverlayCandidate<'_>> = choices
+                        .iter()
+                        .filter(|c| c.1 != id)
+                        .filter_map(|(_, oid, name)| match eval.outputs.get(&NodeId(*oid)) {
+                            Some(NodeOutput::D2(m) | NodeOutput::Plot2D { matrix: m, .. }) => {
+                                Some(explorer::OverlayCandidate {
+                                    id: *oid,
+                                    label: name.as_str(),
+                                    matrix: m,
+                                })
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    self.maps.entry(id).or_default().show(
+                        ui,
+                        id,
+                        primary_label,
+                        s,
+                        &overlay_candidates,
+                    )
                 }
                 _ => None,
             }

@@ -1,10 +1,40 @@
 use super::{Action, CYAN, GOLD, MINT, spectrum_plot, trace, trace_controls};
-use crate::plot::{build_2d_color_image, image_axis};
+use crate::plot::{
+    HeatmapStyle, HoverLayer, IntensityScale, TextureCacheKey, build_2d_color_image,
+    format_2d_hover, image_axis, layer_swatch_color,
+};
 use egui::{Color32, DragValue, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HLine, HoverPosition, Plot, PlotImage, PlotPoint, PlotPoints, Points, VLine};
 use nmr_core::{Signal1D, Signal2D};
 use nmr_dsp::plane::{self, Axis, PlaneConfig, PlaneReport, Polarity, Projection};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub(super) struct OverlayCandidate<'a> {
+    pub id: usize,
+    pub label: &'a str,
+    pub matrix: &'a Signal2D,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct OverlayLayer {
+    pub node_id: usize,
+    pub enabled: bool,
+    pub floor: f64,
+    pub opacity: f64,
+}
+
+impl Default for OverlayLayer {
+    fn default() -> Self {
+        Self {
+            node_id: 0,
+            enabled: true,
+            floor: 2.0,
+            opacity: 0.7,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -14,9 +44,14 @@ pub(super) struct Explorer {
     output: Axis,
     mode: Option<Projection>,
     floor: f64,
+    ceil: f64,
+    scale: IntensityScale,
     markers: bool,
+    overlays: Vec<OverlayLayer>,
     #[serde(skip)]
-    map: Option<TextureHandle>,
+    map: Option<(TextureCacheKey, TextureHandle)>,
+    #[serde(skip)]
+    overlay_maps: HashMap<usize, (TextureCacheKey, TextureHandle)>,
     #[serde(skip)]
     report: Option<Result<PlaneReport, &'static str>>,
     #[serde(skip)]
@@ -30,9 +65,13 @@ impl Default for Explorer {
             cursor: None,
             output: Axis::F2,
             mode: None,
-            floor: 5.0,
+            floor: 2.0,
+            ceil: 100.0,
+            scale: IntensityScale::Linear,
             markers: true,
+            overlays: Vec::new(),
             map: None,
+            overlay_maps: HashMap::new(),
             report: None,
             line: None,
         }
@@ -49,11 +88,23 @@ fn nearest(first: f64, width: f64, n: usize, ppm: f64) -> Option<usize> {
 impl Explorer {
     pub fn invalidate(&mut self) {
         self.map = None;
+        self.overlay_maps.clear();
         self.report = None;
         self.line = None;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, id: usize, s: &Signal2D) -> Option<Action> {
+    pub fn prune_overlays(&mut self, keep: impl Fn(usize) -> bool) {
+        self.overlays.retain(|ov| keep(ov.node_id));
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        id: usize,
+        primary_label: &str,
+        s: &Signal2D,
+        candidates: &[OverlayCandidate<'_>],
+    ) -> Option<Action> {
         let mut download = None;
         let Some(a1) = &s.meta.indirect_axis else {
             ui.colored_label(GOLD, "Missing F1 axis. Cannot position peaks.");
@@ -133,18 +184,24 @@ impl Explorer {
             );
             ui.weak(format!("Threshold {:.3e}", report.threshold));
             ui.checkbox(&mut self.markers, "Markers");
-            if ui
-                .add(
-                    DragValue::new(&mut self.floor)
-                        .range(0.0..=80.)
-                        .speed(0.05)
-                        .prefix("Display floor ")
-                        .suffix("%"),
-                )
-                .changed()
-            {
-                self.map = None;
+            ui.separator();
+            for sc in IntensityScale::ALL {
+                ui.selectable_value(&mut self.scale, sc, sc.label());
             }
+            ui.add(
+                DragValue::new(&mut self.floor)
+                    .range(0.0..=80.)
+                    .speed(0.05)
+                    .prefix("Floor ")
+                    .suffix("%"),
+            );
+            ui.add(
+                DragValue::new(&mut self.ceil)
+                    .range(0.5..=100.)
+                    .speed(0.5)
+                    .prefix("Ceil ")
+                    .suffix("%"),
+            );
             reset = ui.button("Full range").clicked();
             if ui.button("Peaks CSV").clicked() {
                 download = Some(Action::Export("peaks-2d.csv", report.to_csv().into_bytes()));
@@ -158,14 +215,167 @@ impl Explorer {
                 ));
             }
         });
+
+        let addable: Vec<&OverlayCandidate<'_>> = candidates
+            .iter()
+            .filter(|c| !self.overlays.iter().any(|ov| ov.node_id == c.id))
+            .collect();
+        if !candidates.is_empty() || !self.overlays.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Overlays");
+                if !addable.is_empty() {
+                    egui::ComboBox::from_id_salt(("add_overlay", id))
+                        .width(180.0)
+                        .selected_text("+ Add overlay...")
+                        .show_ui(ui, |ui| {
+                            for c in &addable {
+                                if ui.selectable_label(false, c.label).clicked() {
+                                    self.overlays.push(OverlayLayer {
+                                        node_id: c.id,
+                                        enabled: true,
+                                        floor: self.floor,
+                                        opacity: 0.7,
+                                    });
+                                }
+                            }
+                        });
+                }
+                let mut remove_idx = None;
+                for (idx, ov) in self.overlays.iter_mut().enumerate() {
+                    let Some(cand) = candidates.iter().find(|c| c.id == ov.node_id) else {
+                        continue;
+                    };
+                    let swatch = layer_swatch_color(idx + 1);
+                    ui.separator();
+                    ui.colored_label(swatch, "■");
+                    ui.checkbox(&mut ov.enabled, cand.label);
+                    ui.add(
+                        DragValue::new(&mut ov.floor)
+                            .range(0.0..=80.)
+                            .speed(0.05)
+                            .prefix("Floor ")
+                            .suffix("%"),
+                    );
+                    let mut op_pct = ov.opacity * 100.0;
+                    if ui
+                        .add(
+                            DragValue::new(&mut op_pct)
+                                .range(5.0..=100.0)
+                                .speed(1.0)
+                                .prefix("Opacity ")
+                                .suffix("%"),
+                        )
+                        .changed()
+                    {
+                        ov.opacity = (op_pct / 100.0).clamp(0.05, 1.0);
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Remove overlay")
+                        .clicked()
+                    {
+                        remove_idx = Some(idx);
+                    }
+                }
+                if let Some(idx) = remove_idx {
+                    let removed = self.overlays.remove(idx);
+                    self.overlay_maps.remove(&removed.node_id);
+                }
+            });
+        }
+
         let is_mag = self.cfg.polarity == Polarity::Magnitude;
-        let tex = self.map.get_or_insert_with(|| {
-            ui.ctx().load_texture(
-                format!("analysis_2d_{id}"),
-                build_2d_color_image(s, is_mag, self.floor),
-                TextureOptions::LINEAR,
-            )
-        });
+        let primary_style = HeatmapStyle {
+            use_magnitude: is_mag,
+            floor_pct: self.floor,
+            ceil_pct: self.ceil,
+            scale: self.scale,
+            opacity: 1.0,
+            palette_idx: 0,
+        };
+        let primary_key = primary_style.cache_key();
+        let tex_id = match &self.map {
+            Some((k, handle)) if *k == primary_key => handle.id(),
+            _ => {
+                let handle = ui.ctx().load_texture(
+                    format!("analysis_2d_{id}"),
+                    build_2d_color_image(s, primary_style),
+                    TextureOptions::LINEAR,
+                );
+                let tid = handle.id();
+                self.map = Some((primary_key, handle));
+                tid
+            }
+        };
+
+        let mut active_overlay_images = Vec::new();
+        let mut active_overlay_hover = Vec::new();
+        for (idx, ov) in self.overlays.iter().enumerate() {
+            if !ov.enabled || ov.node_id == id {
+                continue;
+            }
+            let Some(cand) = candidates.iter().find(|c| c.id == ov.node_id) else {
+                continue;
+            };
+            if cand.matrix.rows == 0 || cand.matrix.cols == 0 || cand.matrix.data.is_empty() {
+                continue;
+            }
+            let ov_style = HeatmapStyle {
+                use_magnitude: is_mag,
+                floor_pct: ov.floor,
+                ceil_pct: self.ceil,
+                scale: self.scale,
+                opacity: ov.opacity,
+                palette_idx: idx + 1,
+            };
+            let ov_key = ov_style.cache_key();
+            let ov_tex_id = match self.overlay_maps.get(&ov.node_id) {
+                Some((k, handle)) if *k == ov_key => handle.id(),
+                _ => {
+                    let handle = ui.ctx().load_texture(
+                        format!("analysis_2d_{id}_ov_{}", ov.node_id),
+                        build_2d_color_image(cand.matrix, ov_style),
+                        TextureOptions::LINEAR,
+                    );
+                    let tid = handle.id();
+                    self.overlay_maps.insert(ov.node_id, (ov_key, handle));
+                    tid
+                }
+            };
+            let ov_a1 = cand
+                .matrix
+                .meta
+                .indirect_axis
+                .as_ref()
+                .unwrap_or(&cand.matrix.meta.axis);
+            let ov_f1 = image_axis(cand.matrix.f1_domain, ov_a1, cand.matrix.rows);
+            let ov_f2 = image_axis(
+                cand.matrix.f2_domain,
+                &cand.matrix.meta.axis,
+                cand.matrix.cols,
+            );
+            active_overlay_images.push((
+                cand.label,
+                ov_tex_id,
+                PlotPoint::new(ov_f2.center, ov_f1.center),
+                egui::vec2(ov_f2.size as f32, ov_f1.size as f32),
+            ));
+            active_overlay_hover.push(HoverLayer {
+                label: cand.label,
+                matrix: cand.matrix,
+                use_magnitude: is_mag,
+                noise_sigma: None,
+            });
+        }
+
+        let primary_hover = HoverLayer {
+            label: primary_label,
+            matrix: s,
+            use_magnitude: is_mag,
+            noise_sigma: (report.noise_sigma.is_finite() && report.noise_sigma > 0.0)
+                .then_some(report.noise_sigma),
+        };
+
         let f1 = image_axis(s.f1_domain, a1, s.rows);
         let f2 = image_axis(s.f2_domain, a2, s.cols);
         let current = self
@@ -190,9 +400,12 @@ impl Explorer {
                 .label_formatter(|p| {
                     let (HoverPosition::NearDataPoint { position, .. }
                     | HoverPosition::Elsewhere { position }) = p;
-                    Some(format!(
-                        "F1  {:.4} ppm\nF2  {:.4} ppm",
-                        -position.y, -position.x
+                    Some(format_2d_hover(
+                        *position,
+                        true,
+                        true,
+                        &primary_hover,
+                        &active_overlay_hover,
                     ))
                 });
             if reset {
@@ -201,10 +414,13 @@ impl Explorer {
             plot.show(ui, |p| {
                 p.image(PlotImage::new(
                     "Plane",
-                    tex.id(),
+                    tex_id,
                     PlotPoint::new(f2.center, f1.center),
                     egui::vec2(f2.size as f32, f1.size as f32),
                 ));
+                for &(ov_label, ov_tex_id, ov_center, ov_size) in &active_overlay_images {
+                    p.image(PlotImage::new(ov_label, ov_tex_id, ov_center, ov_size));
+                }
                 if self.markers {
                     let points: PlotPoints = report
                         .peaks
