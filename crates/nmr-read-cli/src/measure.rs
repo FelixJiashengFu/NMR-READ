@@ -1,10 +1,10 @@
 use clap::Args;
-use nmr_core::{Domain, Signal1D};
 use nmr_dsp::measure::{
-    MeasureOptions, Measurement, Region, auto_regions, measurements_csv, quantify,
+    MeasureOptions, Measurement, Region, auto_regions, batch_measurements_csv, check_batch_axis,
+    quantify,
 };
 use nmr_io::load_from_path;
-use std::{error::Error, fmt::Write, fs, path::PathBuf};
+use std::{error::Error, fs, path::PathBuf};
 
 #[derive(Args)]
 #[command(
@@ -60,77 +60,17 @@ fn parse_region(value: &str) -> Result<Region, String> {
     })
 }
 
-// Each input may have a different sample count, field strength and ppm span.
-// The same physical integration limits must be available in every spectrum.
-fn check_batch_axis(
-    sig: &Signal1D,
-    regions: &[Region],
-    nucleus: &mut Option<String>,
-) -> Result<(), String> {
-    if sig.domain != Domain::Frequency || sig.len() < 2 {
-        return Err(
-            "Batch inputs must be frequency-domain 1D spectra with at least two points.".into(),
-        );
-    }
-    let axis = &sig.meta.axis;
-    let label = axis
-        .nucleus
-        .replace([' ', '^', '<', '>'], "")
-        .to_ascii_uppercase();
-    if label.is_empty() {
-        return Err("Missing nucleus label for batch comparison.".into());
-    }
-    let first = nucleus.get_or_insert_with(|| label.clone());
-    if *first != label {
-        return Err(format!("Incompatible nucleus {label}. Expected {first}."));
-    }
-    let high = axis.index_to_ppm(0, sig.len());
-    let low = axis.index_to_ppm(sig.len() - 1, sig.len());
-    let tol = 64.0 * f64::EPSILON * high.abs().max(low.abs()).max(1.0);
-    for region in regions {
-        if region.from_ppm.max(region.to_ppm) > high + tol
-            || region.from_ppm.min(region.to_ppm) < low - tol
-        {
-            return Err(format!(
-                "Sampled axis {high:.6} to {low:.6} ppm does not fully cover region {}.",
-                region.label
-            ));
-        }
-    }
-    Ok(())
-}
-
 struct Sample {
     source: String,
     rows: Vec<Measurement>,
 }
 
 fn csv(samples: &[Sample]) -> String {
-    if let [only] = samples {
-        return measurements_csv(&only.rows);
-    }
-    let mut out = String::new();
-    for sample in samples {
-        let table = measurements_csv(&sample.rows);
-        let mut lines = table.lines();
-        let header = lines
-            .next()
-            .expect("measurements_csv always includes a header");
-        if out.is_empty() {
-            let _ = writeln!(out, "source,{header}");
-        }
-        let name = sample.source.replace('"', "\"\"");
-        let prefix = if name.trim_start().starts_with(['=', '+', '-', '@']) {
-            "'"
-        } else {
-            ""
-        };
-        // Region labels cannot contain line breaks.
-        for line in lines {
-            let _ = writeln!(out, "\"{prefix}{name}\",{line}");
-        }
-    }
-    out
+    let borrowed: Vec<(&str, &[Measurement])> = samples
+        .iter()
+        .map(|s| (s.source.as_str(), s.rows.as_slice()))
+        .collect();
+    batch_measurements_csv(&borrowed)
 }
 
 impl Quantify {

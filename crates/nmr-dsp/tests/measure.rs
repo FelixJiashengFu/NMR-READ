@@ -2,7 +2,8 @@ use nmr_core::{AcquisitionParams, Domain, NmrFormat, Signal1D};
 use nmr_dsp::{
     SyntheticPreset, fft_1d, generate_synthetic_fid, integrated_area_ppm,
     measure::{
-        MeasureOptions, Region, auto_regions, measurement_sf_mhz, measurements_csv, quantify,
+        MeasureOptions, Region, auto_regions, batch_measurements_csv, check_batch_axis,
+        measurement_sf_mhz, measurements_csv, quantify,
     },
 };
 use num_complex::Complex64;
@@ -257,4 +258,68 @@ fn auto_rejects_windows_too_narrow_to_resolve_a_slow_background() {
     }
     assert!(auto_regions(&sig, 6.0, 0.02).unwrap().is_empty());
     assert_eq!(auto_regions(&sig, 6.0, 0.4).unwrap().len(), 1);
+}
+
+#[test]
+fn check_batch_axis_validates_domain_nucleus_normalization_and_ppm_coverage() {
+    let mut primary = grid(101, 10.0, 0.1); // 10.0 .. 0.0 ppm
+    primary.meta.axis.nucleus = " ^1H ".into();
+    let mut compat = grid(201, 10.0, 0.05); // 10.0 .. 0.0 ppm
+    compat.meta.axis.nucleus = "<1h>".into();
+    let regions = [region("A", 8.0, 7.0), region("B", 2.0, 1.0)];
+
+    let mut nucleus = None;
+    assert!(check_batch_axis(&primary, &regions, &mut nucleus).is_ok());
+    assert_eq!(nucleus.as_deref(), Some("1H"));
+    assert!(check_batch_axis(&compat, &regions, &mut nucleus).is_ok());
+
+    // Mismatched nucleus
+    let mut carbon = compat.clone();
+    carbon.meta.axis.nucleus = "13C".into();
+    let err = check_batch_axis(&carbon, &regions, &mut nucleus).unwrap_err();
+    assert!(err.contains("Incompatible nucleus 13C"), "{err}");
+
+    // Missing nucleus
+    let mut missing = compat.clone();
+    missing.meta.axis.nucleus = "  ".into();
+    let err = check_batch_axis(&missing, &regions, &mut None).unwrap_err();
+    assert!(err.contains("Missing nucleus"), "{err}");
+
+    // Time domain rejected
+    let mut fid = compat.clone();
+    fid.domain = Domain::Time;
+    let err = check_batch_axis(&fid, &regions, &mut nucleus).unwrap_err();
+    assert!(err.contains("frequency-domain"), "{err}");
+
+    // Uncovered ppm region rejected
+    let narrow = grid(51, 5.0, 0.1); // 5.0 .. 0.0 ppm (does not cover A: 8..7)
+    let err = check_batch_axis(&narrow, &regions, &mut nucleus).unwrap_err();
+    assert!(err.contains("does not fully cover region A"), "{err}");
+}
+
+#[test]
+fn batch_measurements_csv_matches_single_and_multi_source_layouts() {
+    let mut sig = grid(101, 10.0, 0.1);
+    sig.data[20].re = 4.0;
+    sig.data[80].re = 2.0;
+    let regions = [region("A", 8.5, 7.5), region("B", 2.5, 1.5)];
+    let opts = MeasureOptions {
+        reference: Some((0, 2.0)),
+        ..Default::default()
+    };
+    let rows_a = quantify(&sig, &regions, &opts).unwrap();
+    let rows_b = quantify(&sig, &regions, &opts).unwrap();
+
+    // Single source matches measurements_csv directly (no source column).
+    let single = batch_measurements_csv(&[("raw", &rows_a)]);
+    assert_eq!(single, measurements_csv(&rows_a));
+    assert!(single.starts_with("label,from_ppm,"));
+
+    // Multiple sources prepend source column with escaping & formula guard.
+    let multi = batch_measurements_csv(&[("raw, \"1\"", &rows_a), ("=denoised", &rows_b)]);
+    let lines: Vec<&str> = multi.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert!(lines[0].starts_with("source,label,from_ppm,"));
+    assert!(lines[1].starts_with("\"raw, \"\"1\"\"\",\"A\","));
+    assert!(lines[3].starts_with("\"'=denoised\",\"A\","));
 }

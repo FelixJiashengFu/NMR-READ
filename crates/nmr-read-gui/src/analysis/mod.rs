@@ -19,6 +19,21 @@ const CYAN: Color32 = Color32::from_rgb(91, 203, 247);
 const GOLD: Color32 = Color32::from_rgb(255, 193, 97);
 const MINT: Color32 = Color32::from_rgb(105, 221, 186);
 
+const COMPARE_PALETTE: &[Color32] = &[
+    Color32::from_rgb(255, 138, 101),
+    Color32::from_rgb(186, 134, 252),
+    Color32::from_rgb(240, 98, 146),
+    Color32::from_rgb(156, 204, 101),
+    Color32::from_rgb(255, 213, 79),
+];
+
+pub(super) struct CompareSpectrum<'a> {
+    pub id: usize,
+    pub name: String,
+    pub signal: Option<&'a Signal1D>,
+    pub color: Color32,
+}
+
 #[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
@@ -32,6 +47,7 @@ pub enum Page {
 pub struct Analysis {
     pub page: Page,
     pub spectrum: Option<usize>,
+    pub compare_spectra: Vec<usize>,
     pub plane: Option<usize>,
     areas: BTreeMap<usize, integrals::Integrals>,
     maps: BTreeMap<usize, explorer::Explorer>,
@@ -88,6 +104,11 @@ impl Analysis {
                 *id = None;
             }
         }
+        let primary = self.spectrum;
+        let mut seen = std::collections::HashSet::new();
+        self.compare_spectra.retain(|id| {
+            graph.get_node(NodeId(*id)).is_some() && Some(*id) != primary && seen.insert(*id)
+        });
     }
 
     pub fn show(
@@ -144,7 +165,7 @@ impl Analysis {
                     _ if rank == 2 => format!("{} / {label}", node.title()),
                     _ => label.to_owned(),
                 };
-                choices.push((rank, id.0, format!("#{}   {name}", id.0)));
+                choices.push((rank, id.0, format!("#{}   {name}", id.0), name));
             }
         }
         choices.sort_unstable();
@@ -169,6 +190,7 @@ impl Analysis {
             *selected = Some(choices[0].1);
         }
         ui.add_space(4.);
+        let prev_primary = *selected;
         ui.horizontal_wrapped(|ui| {
             ui.heading(if two { "2D Explorer" } else { "1D Integrals" });
             ui.separator();
@@ -180,7 +202,7 @@ impl Analysis {
                 .width(278.0)
                 .selected_text(label)
                 .show_ui(ui, |ui| {
-                    for (_, id, name) in &choices {
+                    for (_, id, name, _) in &choices {
                         ui.selectable_value(selected, Some(*id), name);
                     }
                 });
@@ -207,8 +229,17 @@ impl Analysis {
                 }
             }
         });
-        ui.separator();
+        if !two
+            && *selected != prev_primary
+            && let Some(new_primary) = *selected
+        {
+            self.compare_spectra.retain(|&cid| cid != new_primary);
+        }
         let id = (*selected)?;
+        if !two {
+            self.show_compare_bar(ui, id, &choices);
+        }
+        ui.separator();
         if !choices.iter().any(|c| c.1 == id) {
             ui.colored_label(
                 GOLD,
@@ -216,11 +247,41 @@ impl Analysis {
             );
             return None;
         }
+        let primary_name = choices
+            .iter()
+            .find(|c| c.1 == id)
+            .map_or_else(|| format!("#{id}"), |c| c.3.clone());
+        let comparisons: Vec<CompareSpectrum<'_>> = if two {
+            Vec::new()
+        } else {
+            self.compare_spectra
+                .iter()
+                .enumerate()
+                .map(|(idx, &cid)| {
+                    let name = choices
+                        .iter()
+                        .find(|c| c.1 == cid)
+                        .map_or_else(|| format!("#{cid}"), |c| c.3.clone());
+                    let signal = match eval.outputs.get(&NodeId(cid)) {
+                        Some(NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. }) => Some(s),
+                        _ => None,
+                    };
+                    CompareSpectrum {
+                        id: cid,
+                        name,
+                        signal,
+                        color: COMPARE_PALETTE[idx % COMPARE_PALETTE.len()],
+                    }
+                })
+                .collect()
+        };
         ui.push_id(("analysis", two, id), |ui| {
             match eval.outputs.get(&NodeId(id))? {
-                NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. } => {
-                    self.areas.entry(id).or_default().show(ui, id, s)
-                }
+                NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. } => self
+                    .areas
+                    .entry(id)
+                    .or_default()
+                    .show(ui, id, &primary_name, s, &comparisons),
                 NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. } => {
                     self.maps.entry(id).or_default().show(ui, id, s)
                 }
@@ -228,6 +289,60 @@ impl Analysis {
             }
         })
         .inner
+    }
+
+    fn show_compare_bar(
+        &mut self,
+        ui: &mut Ui,
+        primary_id: usize,
+        choices: &[(u8, usize, String, String)],
+    ) {
+        let addable: Vec<_> = choices
+            .iter()
+            .filter(|c| c.1 != primary_id && !self.compare_spectra.contains(&c.1))
+            .collect();
+        if addable.is_empty() && self.compare_spectra.is_empty() {
+            return;
+        }
+        let mut to_remove: Option<usize> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Compare:");
+            if !addable.is_empty() {
+                egui::ComboBox::from_id_salt(("compare_add", primary_id))
+                    .width(200.0)
+                    .selected_text("+ Add spectrum...")
+                    .show_ui(ui, |ui| {
+                        for (_, cid, display, _) in &addable {
+                            if ui.selectable_label(false, display).clicked() {
+                                self.compare_spectra.push(*cid);
+                            }
+                        }
+                    });
+            }
+            for (idx, &cid) in self.compare_spectra.iter().enumerate() {
+                let color = COMPARE_PALETTE[idx % COMPARE_PALETTE.len()];
+                let label = choices
+                    .iter()
+                    .find(|c| c.1 == cid)
+                    .map_or_else(|| format!("#{cid} (unavailable)"), |c| c.2.clone());
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(color, "●");
+                        ui.label(label);
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Remove comparison")
+                            .clicked()
+                        {
+                            to_remove = Some(cid);
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(cid) = to_remove {
+            self.compare_spectra.retain(|&id| id != cid);
+        }
     }
 }
 
@@ -284,6 +399,15 @@ fn spectrum_plot(id: impl egui::AsId, height: f32) -> Plot<'static> {
 }
 
 fn trace(s: &Signal1D, magnitude: bool) -> Line<'static> {
+    trace_styled(s, "Intensity", CYAN, magnitude)
+}
+
+fn trace_styled(
+    s: &Signal1D,
+    name: impl Into<String>,
+    color: Color32,
+    magnitude: bool,
+) -> Line<'static> {
     let pts: PlotPoints = s
         .data
         .iter()
@@ -295,5 +419,48 @@ fn trace(s: &Signal1D, magnitude: bool) -> Line<'static> {
             ]
         })
         .collect();
-    Line::new("Intensity", pts).width(1.35).color(CYAN)
+    Line::new(name.into(), pts).width(1.35).color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nodes::{WorkflowPreset, build_preset_snarl};
+
+    #[test]
+    fn analysis_deserializes_legacy_json_without_compare_spectra() {
+        let legacy = r#"{"page":"Integrals","spectrum":3,"plane":null,"areas":{},"maps":{}}"#;
+        let parsed: Analysis = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.page, Page::Integrals);
+        assert_eq!(parsed.spectrum, Some(3));
+        assert!(parsed.compare_spectra.is_empty());
+    }
+
+    #[test]
+    fn invalidate_prunes_stale_duplicate_and_primary_compare_spectra() {
+        let mut graph = build_preset_snarl(WorkflowPreset::EthanolIntegration);
+        let ids: Vec<usize> = graph.node_ids().map(|(id, _)| id.0).collect();
+        assert!(ids.len() >= 3);
+        let primary = ids[0];
+        let keep = ids[1];
+        let removed = ids[2];
+
+        let mut analysis = Analysis {
+            page: Page::Integrals,
+            spectrum: Some(primary),
+            compare_spectra: vec![primary, keep, keep, removed, 99_999],
+            ..Analysis::default()
+        };
+        graph.remove_node(NodeId(removed));
+        analysis.invalidate(&graph);
+
+        assert_eq!(analysis.spectrum, Some(primary));
+        assert_eq!(analysis.compare_spectra, vec![keep]);
+
+        // Removing the primary clears `spectrum` while keeping valid comparisons.
+        graph.remove_node(NodeId(primary));
+        analysis.invalidate(&graph);
+        assert_eq!(analysis.spectrum, None);
+        assert_eq!(analysis.compare_spectra, vec![keep]);
+    }
 }

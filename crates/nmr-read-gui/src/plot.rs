@@ -1,8 +1,11 @@
 use crate::engine::EvalResults;
 use crate::nodes::NodeOutput;
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
-use egui_plot::{HoverPosition, Legend, Line, Plot, PlotImage, PlotPoint, PlotPoints, Points};
-use nmr_core::{AxisMeta, Domain, PeakList, Signal2D};
+use egui_plot::{
+    HoverPosition, Legend, Line, MarkerShape, Plot, PlotBounds, PlotImage, PlotPoint, PlotPoints,
+    Points, Text,
+};
+use nmr_core::{AxisMeta, Domain, Peak, Signal1D, Signal2D};
 use std::collections::HashMap;
 
 const PALETTE: &[Color32] = &[
@@ -13,12 +16,190 @@ const PALETTE: &[Color32] = &[
     Color32::from_rgb(0xff, 0xd5, 0x4f),
 ];
 
-/// Heatmap textures for the current graph evaluation, keyed by node id.
+/// Active picked peak synchronized between the Peaks table and the 1D plot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FocusedPeak {
+    pub node_id: usize,
+    pub peak_index: usize,
+    pub sample_index: usize,
+    pub ppm: f64,
+    pub intensity: f64,
+    pub fwhm_hz: Option<f64>,
+    pub pending_zoom: bool,
+}
+
+/// Heatmap textures and interactive selection state for the plot dock.
 #[derive(Default)]
 pub struct PlotViewState {
     pub(crate) textures_2d: HashMap<usize, TextureHandle>,
     pub active_tab: PlotTab,
-    pub selected_peak_list: Option<PeakList>,
+    pub focused_peak: Option<FocusedPeak>,
+}
+
+impl PlotViewState {
+    /// Focus a picked peak. When `zoom` is true, switches to the 1D spectrum
+    /// tab and queues a one-shot X+Y zoom around the peak.
+    pub fn focus_peak(&mut self, node_id: usize, peak_index: usize, peak: &Peak, zoom: bool) {
+        self.focused_peak = Some(FocusedPeak {
+            node_id,
+            peak_index,
+            sample_index: peak.index,
+            ppm: peak.ppm,
+            intensity: peak.intensity,
+            fwhm_hz: peak.fwhm_hz,
+            pending_zoom: zoom,
+        });
+        if zoom {
+            self.active_tab = PlotTab::Spectrum1D;
+        }
+    }
+
+    pub fn take_pending_zoom(&mut self) -> Option<FocusedPeak> {
+        let focused = self.focused_peak.as_mut()?;
+        if focused.pending_zoom {
+            focused.pending_zoom = false;
+            Some(focused.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn is_peak_focused(&self, node_id: usize, peak_index: usize, peak: &Peak) -> bool {
+        let Some(focused) = &self.focused_peak else {
+            return false;
+        };
+        (focused.node_id == node_id && focused.peak_index == peak_index)
+            || peak_matches(focused, peak)
+    }
+
+    pub fn clear_stale_focus(&mut self, eval: &EvalResults) {
+        let Some(focused) = &self.focused_peak else {
+            return;
+        };
+        let still_present = eval.outputs.iter().any(|(id, out)| match out {
+            NodeOutput::Peaks(pk_list) => {
+                (id.0 == focused.node_id && focused.peak_index < pk_list.peaks.len())
+                    || pk_list.peaks.iter().any(|p| peak_matches(focused, p))
+            }
+            NodeOutput::Plot1D {
+                peaks: Some(pk_list),
+                ..
+            } => {
+                (id.0 == focused.node_id && focused.peak_index < pk_list.peaks.len())
+                    || pk_list.peaks.iter().any(|p| peak_matches(focused, p))
+            }
+            _ => false,
+        });
+        if !still_present {
+            self.focused_peak = None;
+        }
+    }
+}
+
+fn peak_matches(focused: &FocusedPeak, peak: &Peak) -> bool {
+    focused.sample_index == peak.index
+        && (focused.ppm - peak.ppm).abs() < 1e-6
+        && (focused.intensity - peak.intensity).abs() < 1e-6
+}
+
+fn peak_zoom_bounds(
+    sig: &Signal1D,
+    focused: &FocusedPeak,
+    use_magnitude: bool,
+) -> Option<([f64; 2], [f64; 2])> {
+    let n = sig.len();
+    if n < 2 {
+        return None;
+    }
+    let y_of = |c: num_complex::Complex64| if use_magnitude { c.norm() } else { c.re };
+    match sig.domain {
+        Domain::Frequency => {
+            let ax = &sig.meta.axis;
+            let sw = ax.sw_ppm().abs();
+            let half_ppm = focused
+                .fwhm_hz
+                .filter(|&w| w.is_finite() && w > 0.0 && ax.spectrometer_freq_mhz > 0.0)
+                .map(|w| (w / ax.spectrometer_freq_mhz * 8.0).clamp(0.05, (sw * 0.1).max(0.05)))
+                .unwrap_or_else(|| (sw * 0.03).clamp(0.05, 0.25));
+            let hi = focused.ppm + half_ppm;
+            let lo = focused.ppm - half_ppm;
+            let first = ax.index_to_ppm(0, n);
+            let step = ax.bin_width_ppm(n);
+            let mut y_min = focused.intensity;
+            let mut y_max = focused.intensity;
+            if step.is_finite() && step > 0.0 {
+                let start = (((first - hi) / step).floor().max(0.0) as usize).min(n);
+                let stop =
+                    ((((first - lo) / step).ceil().max(0.0) as usize).saturating_add(1)).min(n);
+                for &c in &sig.data[start..stop] {
+                    let y = y_of(c);
+                    if y.is_finite() {
+                        y_min = y_min.min(y);
+                        y_max = y_max.max(y);
+                    }
+                }
+            }
+            let y_span = (y_max - y_min).abs();
+            let y_pad = if y_span > 0.0 {
+                0.15 * y_span
+            } else {
+                y_max.abs().max(1.0) * 0.15
+            };
+            Some(([-hi, y_min - y_pad], [-lo, y_max + y_pad]))
+        }
+        Domain::Time => {
+            let dwell = sig.meta.axis.dwell_time_s();
+            if !dwell.is_finite() || dwell <= 0.0 {
+                return None;
+            }
+            let center_t = focused.sample_index as f64 * dwell;
+            let half_t = ((n as f64 * dwell) * 0.03).max(dwell * 5.0);
+            let start = (((center_t - half_t) / dwell).floor().max(0.0) as usize).min(n);
+            let stop =
+                ((((center_t + half_t) / dwell).ceil().max(0.0) as usize).saturating_add(1)).min(n);
+            let mut y_min = focused.intensity;
+            let mut y_max = focused.intensity;
+            for &c in &sig.data[start..stop] {
+                let y = y_of(c);
+                if y.is_finite() {
+                    y_min = y_min.min(y);
+                    y_max = y_max.max(y);
+                }
+            }
+            let y_span = (y_max - y_min).abs();
+            let y_pad = if y_span > 0.0 {
+                0.15 * y_span
+            } else {
+                y_max.abs().max(1.0) * 0.15
+            };
+            Some((
+                [center_t - half_t, y_min - y_pad],
+                [center_t + half_t, y_max + y_pad],
+            ))
+        }
+    }
+}
+
+fn resolve_peak_source(
+    eval: &EvalResults,
+    fallback_node_id: usize,
+    fallback_idx: usize,
+    peak: &Peak,
+) -> (usize, usize) {
+    let mut sorted: Vec<_> = eval.outputs.iter().collect();
+    sorted.sort_by_key(|(id, _)| id.0);
+    for (id, out) in sorted {
+        if let NodeOutput::Peaks(pk_list) = out
+            && let Some(idx) = pk_list.peaks.iter().position(|p| {
+                p.index == peak.index
+                    && (p.ppm - peak.ppm).abs() < 1e-6
+                    && (p.intensity - peak.intensity).abs() < 1e-6
+            })
+        {
+            return (id.0, idx);
+        }
+    }
+    (fallback_node_id, fallback_idx)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,14 +245,16 @@ pub fn show_plot_dock(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState
     });
     ui.separator();
 
+    state.clear_stale_focus(eval);
+
     match state.active_tab {
-        PlotTab::Spectrum1D => show_1d_plot(ui, eval),
+        PlotTab::Spectrum1D => show_1d_plot(ui, eval, state),
         PlotTab::Matrix2D => show_2d_plot(ui, eval, state),
-        PlotTab::PeaksAndMetrics => show_peaks_and_metrics(ui, eval),
+        PlotTab::PeaksAndMetrics => show_peaks_and_metrics(ui, eval, state),
     }
 }
 
-fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
+fn show_1d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     let mut plots_1d: Vec<_> = eval
         .outputs
         .iter()
@@ -125,6 +308,26 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
         ));
     }
 
+    if let Some(focused) = state.focused_peak.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                Color32::from_rgb(0xff, 0xd5, 0x4f),
+                format!(
+                    "Focused peak: {:.4} ppm (intensity {:.4})",
+                    focused.ppm, focused.intensity
+                ),
+            );
+            if ui.small_button("Zoom").clicked()
+                && let Some(fp) = &mut state.focused_peak
+            {
+                fp.pending_zoom = true;
+            }
+            if ui.small_button("Clear").clicked() {
+                state.focused_peak = None;
+            }
+        });
+    }
+
     let plot = Plot::new("nmr_1d_plot")
         .legend(Legend::default())
         .label_formatter(move |pos| {
@@ -151,8 +354,10 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
             }
         });
 
+    let mut clicked_peak: Option<(usize, usize, Peak)> = None;
     plot.show(ui, |plot_ui| {
-        for (idx, (_id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
+        let mut rendered_peaks: Vec<(usize, usize, &Peak, f64)> = Vec::new();
+        for (idx, (node_id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
             shown.iter().enumerate()
         {
             let base_color = PALETTE[idx % PALETTE.len()];
@@ -220,12 +425,14 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
                 let pk_pts: PlotPoints = pk_list
                     .peaks
                     .iter()
-                    .map(|p| {
+                    .enumerate()
+                    .map(|(p_idx, p)| {
                         let x = if sig.domain == Domain::Frequency {
                             -p.ppm
                         } else {
                             p.index as f64 * sig.meta.axis.dwell_time_s()
                         };
+                        rendered_peaks.push((*node_id, p_idx, p, x));
                         [x, p.intensity]
                     })
                     .collect();
@@ -236,7 +443,74 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
                 );
             }
         }
+
+        if let Some(focused) = &state.focused_peak {
+            let fx = if is_freq {
+                -focused.ppm
+            } else {
+                shown.first().map_or(0.0, |(_, _, s, ..)| {
+                    focused.sample_index as f64 * s.meta.axis.dwell_time_s()
+                })
+            };
+            plot_ui.points(
+                Points::new("Focused Peak", vec![[fx, focused.intensity]])
+                    .shape(MarkerShape::Diamond)
+                    .color(Color32::from_rgb(0xff, 0x52, 0x52))
+                    .radius(7.0),
+            );
+            let caption = if is_freq {
+                format!("{:.4} ppm", focused.ppm)
+            } else {
+                format!("{fx:.5} s")
+            };
+            plot_ui.text(
+                Text::new(
+                    "focused_peak_label",
+                    PlotPoint::new(fx, focused.intensity),
+                    caption,
+                )
+                .color(Color32::from_rgb(0xff, 0xd5, 0x4f)),
+            );
+        }
+
+        if let Some(pending) = state.take_pending_zoom() {
+            let target = shown
+                .iter()
+                .find(|(nid, _, _, peaks, ..)| {
+                    peaks.as_ref().is_some_and(|pl| {
+                        (*nid == pending.node_id && pending.peak_index < pl.peaks.len())
+                            || pl.peaks.iter().any(|p| peak_matches(&pending, p))
+                    })
+                })
+                .or_else(|| shown.first());
+            if let Some((_, _, sig, _, show_re, _, show_mag, _)) = target
+                && let Some((min, max)) = peak_zoom_bounds(sig, &pending, !*show_re && *show_mag)
+            {
+                plot_ui.set_plot_bounds(PlotBounds::from_min_max(min, max));
+            }
+        }
+
+        if plot_ui.response().clicked()
+            && let Some(ptr) = plot_ui.pointer_coordinate()
+        {
+            let ptr_screen = plot_ui.screen_from_plot(ptr);
+            let mut best: Option<(f32, usize, usize, &Peak)> = None;
+            for &(nid, p_idx, peak, x) in &rendered_peaks {
+                let p_screen = plot_ui.screen_from_plot(PlotPoint::new(x, peak.intensity));
+                let dist = ptr_screen.distance(p_screen);
+                if dist <= 14.0 && best.as_ref().is_none_or(|b| dist < b.0) {
+                    best = Some((dist, nid, p_idx, peak));
+                }
+            }
+            if let Some((_, nid, p_idx, peak)) = best {
+                let (resolved_node, resolved_idx) = resolve_peak_source(eval, nid, p_idx, peak);
+                clicked_peak = Some((resolved_node, resolved_idx, peak.clone()));
+            }
+        }
     });
+    if let Some((nid, p_idx, peak)) = clicked_peak {
+        state.focus_peak(nid, p_idx, &peak, false);
+    }
 }
 
 fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
@@ -472,7 +746,8 @@ pub(crate) fn build_2d_color_image(
     }
 }
 
-fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
+fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
+    let mut clicked_focus: Option<(usize, usize, Peak)> = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.heading("Denoising & Quality Comparison");
         // Sorted by node id so tables do not reshuffle between frames
@@ -506,6 +781,7 @@ fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
 
         ui.add_space(10.0);
         ui.heading("Picked Resonance Peaks");
+        ui.weak("Click any peak row to focus and zoom on the 1D spectrum.");
         for (id, out) in &sorted {
             if let NodeOutput::Peaks(pk_list) = out {
                 ui.strong(format!(
@@ -525,16 +801,26 @@ fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
                         ui.strong("SNR");
                         ui.end_row();
                         for (idx, p) in pk_list.peaks.iter().enumerate() {
-                            ui.label(format!("{}", idx + 1));
-                            ui.label(format!("{:.4}", p.ppm));
-                            ui.label(format!("{:.2}", p.hz));
-                            ui.label(format!("{:.4}", p.intensity));
-                            ui.label(
+                            let selected = state.is_peak_focused(id.0, idx, p);
+                            let mut row_clicked = false;
+                            let cells = [
+                                format!("{}", idx + 1),
+                                format!("{:.4}", p.ppm),
+                                format!("{:.2}", p.hz),
+                                format!("{:.4}", p.intensity),
                                 p.fwhm_hz
                                     .map(|w| format!("{w:.2}"))
                                     .unwrap_or_else(|| "-".into()),
-                            );
-                            ui.label(format!("{:.1}", p.snr));
+                                format!("{:.1}", p.snr),
+                            ];
+                            for text in cells {
+                                if ui.selectable_label(selected, text).clicked() {
+                                    row_clicked = true;
+                                }
+                            }
+                            if row_clicked {
+                                clicked_focus = Some((id.0, idx, p.clone()));
+                            }
                             ui.end_row();
                         }
                     });
@@ -542,6 +828,9 @@ fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults) {
             }
         }
     });
+    if let Some((node_id, idx, peak)) = clicked_focus {
+        state.focus_peak(node_id, idx, &peak, true);
+    }
 }
 
 #[cfg(test)]
@@ -697,5 +986,75 @@ mod tests {
         assert!(!one.is_freq);
         assert_eq!(one.center, 0.0);
         assert_eq!(one.size, dwell);
+    }
+
+    #[test]
+    fn peak_focus_state_switches_tab_queues_zoom_and_prunes_stale_focus() {
+        use egui_snarl::NodeId;
+        use nmr_core::PeakList;
+
+        let peak = Peak {
+            index: 120,
+            ppm: 3.65,
+            hz: 1825.0,
+            intensity: 4.5,
+            fwhm_hz: Some(3.0),
+            snr: 25.0,
+        };
+        let mut state = PlotViewState {
+            active_tab: PlotTab::PeaksAndMetrics,
+            ..Default::default()
+        };
+
+        // Clicking a table row focuses the peak, switches to 1D plot, and queues a zoom.
+        state.focus_peak(7, 2, &peak, true);
+        assert_eq!(state.active_tab, PlotTab::Spectrum1D);
+        assert!(state.is_peak_focused(7, 2, &peak));
+        let zoom = state.take_pending_zoom().unwrap();
+        assert_eq!(zoom.node_id, 7);
+        assert_eq!(zoom.peak_index, 2);
+        assert!(state.take_pending_zoom().is_none());
+
+        // Stale focus is retained while a matching PeakList exists, and cleared when absent.
+        let mut eval = EvalResults::default();
+        eval.outputs.insert(
+            NodeId(7),
+            NodeOutput::Peaks(PeakList {
+                peaks: vec![peak.clone(), peak.clone(), peak.clone()],
+                integrals: Vec::new(),
+                noise_sigma: 0.1,
+            }),
+        );
+        state.clear_stale_focus(&eval);
+        assert!(state.focused_peak.is_some());
+
+        eval.outputs.clear();
+        state.clear_stale_focus(&eval);
+        assert!(state.focused_peak.is_none());
+    }
+
+    #[test]
+    fn peak_zoom_bounds_centers_on_peak_with_local_y_scaling() {
+        let mut meta = AcquisitionParams::default();
+        meta.axis.spectrometer_freq_mhz = 500.0;
+        meta.axis.offset_ppm = Some(10.0);
+        meta.axis.carrier_ppm = 5.0;
+        meta.axis.spectral_width_hz = 5000.0;
+        let mut data = vec![Complex64::new(0.0, 0.0); 1001];
+        data[100] = Complex64::new(500.0, 0.0); // Distant huge peak at ~9.0 ppm
+        data[800] = Complex64::new(3.0, 0.0); // Target weak peak at ~2.0 ppm
+        let sig = Signal1D::new(data, Domain::Frequency, meta);
+        let focused = FocusedPeak {
+            node_id: 1,
+            peak_index: 0,
+            sample_index: 800,
+            ppm: 2.0,
+            intensity: 3.0,
+            fwhm_hz: Some(4.0),
+            pending_zoom: true,
+        };
+        let (min, max) = peak_zoom_bounds(&sig, &focused, false).unwrap();
+        assert!(min[0] < -2.0 && max[0] > -2.0);
+        assert!(min[1] < 0.0 && max[1] > 3.0 && max[1] < 10.0);
     }
 }
