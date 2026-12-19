@@ -13,7 +13,7 @@ use egui_snarl::{NodeId, Snarl};
 use nmr_core::{Domain, Signal1D};
 use nmr_dsp::plane::{Axis, Projection};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const CYAN: Color32 = Color32::from_rgb(91, 203, 247);
 const GOLD: Color32 = Color32::from_rgb(255, 193, 97);
@@ -82,6 +82,28 @@ impl Analysis {
         self.maps.retain(|id, state| {
             state.invalidate();
             graph.get_node(NodeId(*id)).is_some()
+        });
+        for id in [&mut self.spectrum, &mut self.plane] {
+            if id.is_some_and(|i| graph.get_node(NodeId(i)).is_none()) {
+                *id = None;
+            }
+        }
+    }
+
+    pub fn invalidate_changed(&mut self, graph: &Snarl<NmrNode>, changed: &HashSet<NodeId>) {
+        self.areas.retain(|id, state| {
+            let node_id = NodeId(*id);
+            if changed.contains(&node_id) {
+                state.invalidate();
+            }
+            graph.get_node(node_id).is_some()
+        });
+        self.maps.retain(|id, state| {
+            let node_id = NodeId(*id);
+            if changed.contains(&node_id) {
+                state.invalidate();
+            }
+            graph.get_node(node_id).is_some()
         });
         for id in [&mut self.spectrum, &mut self.plane] {
             if id.is_some_and(|i| graph.get_node(NodeId(i)).is_none()) {

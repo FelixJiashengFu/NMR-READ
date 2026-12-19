@@ -58,6 +58,9 @@ impl NmrReadApp {
                 self.analysis.navigation(ui);
                 ui.separator();
                 if ui.button("⟳ Re-run Graph").clicked() {
+                    self.eval.clear_cache();
+                    self.plot_state.textures_2d.clear();
+                    self.analysis.invalidate(&self.snarl);
                     self.dirty = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

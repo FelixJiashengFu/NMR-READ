@@ -3,7 +3,9 @@ mod layout;
 mod viewer;
 
 use crate::analysis::{Analysis, Page};
-use crate::engine::{EvalResults, evaluate_graph, register_loaded_dataset};
+use crate::engine::{
+    EvalResults, evaluate_graph, evaluate_graph_incremental, register_loaded_dataset,
+};
 use crate::nodes::{NmrNode, NodeOutput, WorkflowPreset, build_preset_snarl};
 use crate::plot::PlotViewState;
 use egui::Color32;
@@ -12,6 +14,7 @@ use nmr_core::{Domain, Signal1D, Signal2D};
 use nmr_io::{LoadedDataset, load_from_virtual_tree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,8 +50,8 @@ fn error_summary(errors: &std::collections::HashMap<NodeId, String>) -> Option<S
 
 pub struct NmrReadApp {
     pub snarl: Snarl<NmrNode>,
-    pub datasets_1d: BTreeMap<String, Signal1D>,
-    pub datasets_2d: BTreeMap<String, Signal2D>,
+    pub datasets_1d: BTreeMap<String, Arc<Signal1D>>,
+    pub datasets_2d: BTreeMap<String, Arc<Signal2D>>,
     pub eval: EvalResults,
     pub plot_state: PlotViewState,
     analysis: Analysis,
@@ -166,6 +169,7 @@ impl NmrReadApp {
                 self.snarl = loaded_snarl;
                 self.analysis = analysis;
                 self.fit_canvas = true;
+                self.eval.clear_cache();
                 self.plot_state = PlotViewState::default();
                 self.dirty = true;
                 self.status_msg = format!("Loaded workflow: {name}");
@@ -191,6 +195,7 @@ impl NmrReadApp {
             WorkflowPreset::EthanolIntegration => Analysis::ethanol(&self.snarl),
             _ => Analysis::default(),
         };
+        self.eval.clear_cache();
         self.plot_state = PlotViewState::default();
         self.status_msg = "Preset loaded".into();
         self.dirty = true;
@@ -483,7 +488,7 @@ impl NmrReadApp {
                 Some(NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. })
                     if s.domain == Domain::Frequency =>
                 {
-                    let mut source = Cow::Borrowed(s);
+                    let mut source = Cow::Borrowed(s.as_ref());
                     if let Some(mhz) = self.analysis.selected_mhz() {
                         source.to_mut().set_observe_frequency(mhz).ok()?;
                     }
@@ -501,7 +506,7 @@ impl NmrReadApp {
             matches!(v, NodeOutput::Plot1D { visible: true, .. })
         })
         .and_then(|v| match v {
-            NodeOutput::Plot1D { signal, .. } => Some(Cow::Borrowed(signal)),
+            NodeOutput::Plot1D { signal, .. } => Some(Cow::Borrowed(signal.as_ref())),
             _ => None,
         })
     }
@@ -509,7 +514,7 @@ impl NmrReadApp {
     pub(super) fn first_peaks(&self) -> Option<&nmr_core::PeakList> {
         first_by_node_id(&self.eval.outputs, |v| matches!(v, NodeOutput::Peaks(_))).and_then(|v| {
             match v {
-                NodeOutput::Peaks(p) => Some(p),
+                NodeOutput::Peaks(p) => Some(p.as_ref()),
                 _ => None,
             }
         })
@@ -568,9 +573,19 @@ impl NmrReadApp {
     }
 
     pub(super) fn refresh_graph(&mut self, ctx: &egui::Context) {
-        self.eval = evaluate_graph(&self.snarl, &self.datasets_1d, &self.datasets_2d);
-        self.analysis.invalidate(&self.snarl);
-        self.plot_state.textures_2d.clear();
+        evaluate_graph_incremental(
+            &self.snarl,
+            &self.datasets_1d,
+            &self.datasets_2d,
+            &mut self.eval,
+        );
+        self.analysis
+            .invalidate_changed(&self.snarl, &self.eval.changed_nodes);
+        self.plot_state.textures_2d.retain(|id, _| {
+            let node_id = NodeId(*id);
+            self.snarl.get_node(node_id).is_some()
+                && !self.eval.invalidated_textures_2d.contains(&node_id)
+        });
         self.dirty = false;
         ctx.request_repaint();
         // Keep errors visible in the status bar (e.g. after loading a
@@ -911,5 +926,54 @@ mod tests {
             3,
             "bad workflow must not clear the graph"
         );
+    }
+
+    #[test]
+    fn refresh_graph_preserves_2d_texture_for_unrelated_and_display_only_edits() {
+        let mut app = NmrReadApp::default();
+        app.preset(WorkflowPreset::Cosy2D);
+        let ctx = egui::Context::default();
+        app.refresh_graph(&ctx);
+
+        let heatmap = app
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::HeatmapPlot2D { .. }))
+            .unwrap()
+            .0;
+        let tex = ctx.load_texture(
+            "test_heatmap",
+            egui::ColorImage::filled([2, 2], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        app.plot_state.textures_2d.insert(heatmap.0, tex);
+
+        // Adding a Trace2D slice does not clear the HeatmapPlot2D texture.
+        app.add_trace(
+            heatmap,
+            NmrNode::Trace2D {
+                axis: nmr_dsp::plane::Axis::F2,
+                fixed_ppm: 1.5,
+                projection: None,
+            },
+        );
+        app.refresh_graph(&ctx);
+        assert!(app.plot_state.textures_2d.contains_key(&heatmap.0));
+
+        // Toggling HeatmapPlot2D visible/label preserves its texture.
+        if let Some(NmrNode::HeatmapPlot2D { visible, label, .. }) = app.snarl.get_node_mut(heatmap)
+        {
+            *visible = false;
+            *label = "Updated".into();
+        }
+        app.refresh_graph(&ctx);
+        assert!(app.plot_state.textures_2d.contains_key(&heatmap.0));
+
+        // Changing floor_pct invalidates the HeatmapPlot2D texture.
+        if let Some(NmrNode::HeatmapPlot2D { floor_pct, .. }) = app.snarl.get_node_mut(heatmap) {
+            *floor_pct = 15.0;
+        }
+        app.refresh_graph(&ctx);
+        assert!(!app.plot_state.textures_2d.contains_key(&heatmap.0));
     }
 }
