@@ -8,9 +8,9 @@ use crate::{
     nodes::{NmrNode, NodeOutput},
 };
 use egui::{Color32, Ui};
-use egui_plot::{HoverPosition, Line, Plot, PlotPoints};
+use egui_plot::{HoverPosition, Line, Plot, PlotPoint, PlotPoints};
 use egui_snarl::{NodeId, Snarl};
-use nmr_core::{Domain, Signal1D};
+use nmr_core::Domain;
 use nmr_dsp::plane::{Axis, Projection};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -283,17 +283,52 @@ fn spectrum_plot(id: impl egui::AsId, height: f32) -> Plot<'static> {
         })
 }
 
-fn trace(s: &Signal1D, magnitude: bool) -> Line<'static> {
-    let pts: PlotPoints = s
-        .data
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            [
-                -s.meta.axis.index_to_ppm(i, s.len()),
-                if magnitude { c.norm() } else { c.re },
-            ]
-        })
-        .collect();
-    Line::new("Intensity", pts).width(1.35).color(CYAN)
+fn trace<'a>(points: &'a [PlotPoint]) -> Line<'a> {
+    Line::new("Intensity", PlotPoints::Borrowed(points))
+        .width(1.35)
+        .color(CYAN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trace_cache::TraceChannel;
+    use nmr_core::{AcquisitionParams, Signal1D};
+    use num_complex::Complex64;
+
+    #[test]
+    fn invalidate_clears_integrals_and_explorer_trace_caches() {
+        let mut graph = Snarl::new();
+        let id = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::SpectrumPlot1D {
+                label: "Spec".into(),
+                visible: true,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+            },
+        );
+        let sig = Signal1D::new(
+            vec![Complex64::new(3.5, 0.0); 1024],
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        );
+
+        let mut analysis = Analysis::default();
+        let mut integ = integrals::Integrals::default();
+        integ.populate_cache_for_test(id.0, &sig);
+        assert!(integ.has_cached_display_data());
+        analysis.areas.insert(id.0, integ);
+
+        let mut expl = explorer::Explorer::default();
+        expl.populate_cache_for_test(id.0, TraceChannel::Real, &sig);
+        assert!(expl.has_cached_display_data());
+        analysis.maps.insert(id.0, expl);
+
+        analysis.invalidate(&graph);
+        assert!(!analysis.areas[&id.0].has_cached_display_data());
+        assert!(!analysis.maps[&id.0].has_cached_display_data());
+    }
 }

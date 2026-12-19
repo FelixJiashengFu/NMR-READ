@@ -1,5 +1,6 @@
 use super::{Action, CYAN, GOLD, MINT, spectrum_plot, trace, trace_controls};
 use crate::plot::{build_2d_color_image, image_axis};
+use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, DragValue, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HLine, HoverPosition, Plot, PlotImage, PlotPoint, PlotPoints, Points, VLine};
 use nmr_core::{Signal1D, Signal2D};
@@ -21,6 +22,8 @@ pub(super) struct Explorer {
     report: Option<Result<PlaneReport, &'static str>>,
     #[serde(skip)]
     line: Option<Result<Signal1D, &'static str>>,
+    #[serde(skip)]
+    trace_cache: TraceCache,
 }
 
 impl Default for Explorer {
@@ -35,6 +38,7 @@ impl Default for Explorer {
             map: None,
             report: None,
             line: None,
+            trace_cache: TraceCache::default(),
         }
     }
 }
@@ -51,6 +55,7 @@ impl Explorer {
         self.map = None;
         self.report = None;
         self.line = None;
+        self.trace_cache.clear();
     }
 
     pub fn show(&mut self, ui: &mut Ui, id: usize, s: &Signal2D) -> Option<Action> {
@@ -278,6 +283,7 @@ impl Explorer {
             self.cursor = Some(selected);
             if self.mode.is_none() {
                 self.line = None;
+                self.trace_cache.clear();
             }
             ui.ctx().request_repaint();
         }
@@ -287,7 +293,10 @@ impl Explorer {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(GOLD,format!("F1  {f1_ppm:.5}    F2  {f2_ppm:.5} ppm"));
             ui.separator();
-            if trace_controls(ui,&mut self.output,&mut self.mode) { self.line = None; }
+            if trace_controls(ui,&mut self.output,&mut self.mode) {
+                self.line = None;
+                self.trace_cache.clear();
+            }
             let at = if self.output == Axis::F2 { f1_ppm } else { f2_ppm };
             let result = self.line.get_or_insert_with(|| match self.mode {
                 Some(kind) => plane::projection(s,self.output,kind),
@@ -312,18 +321,47 @@ impl Explorer {
             }
         });
         if let Some(Ok(signal)) = &self.line {
-            spectrum_plot(
-                ("plane_trace", id, self.output == Axis::F1),
-                ui.available_height().max(80.),
-            )
-            .show(ui, |p| {
-                p.line(trace(
-                    signal,
-                    is_mag && self.mode != Some(Projection::MaxAbs),
-                ))
-            });
+            let plot_id_source = ("plane_trace", id, self.output == Axis::F1);
+            let plot_id = ui.make_persistent_id(plot_id_source);
+            let (x_range, buckets) = viewport_from_plot_memory(
+                ui.ctx(),
+                plot_id,
+                ui.available_width(),
+                ui.pixels_per_point(),
+                false,
+            );
+            let channel = if is_mag && self.mode != Some(Projection::MaxAbs) {
+                TraceChannel::Magnitude
+            } else {
+                TraceChannel::Real
+            };
+            self.trace_cache
+                .prepare(id, channel, signal, x_range, buckets);
+            let pts = self.trace_cache.get(id, channel).unwrap_or(&[]);
+            spectrum_plot(plot_id_source, ui.available_height().max(80.))
+                .id(plot_id)
+                .show(ui, |p| {
+                    p.line(trace(pts));
+                    if p.response().double_clicked() {
+                        p.ctx().request_repaint();
+                    }
+                });
         }
         download
+    }
+    #[cfg(test)]
+    pub(super) fn populate_cache_for_test(
+        &mut self,
+        id: usize,
+        channel: TraceChannel,
+        s: &Signal1D,
+    ) {
+        self.trace_cache.prepare(id, channel, s, None, 512);
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_cached_display_data(&self) -> bool {
+        !self.trace_cache.is_empty()
     }
 }
 
