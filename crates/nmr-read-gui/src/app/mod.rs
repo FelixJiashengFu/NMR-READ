@@ -570,7 +570,7 @@ impl NmrReadApp {
     pub(super) fn refresh_graph(&mut self, ctx: &egui::Context) {
         self.eval = evaluate_graph(&self.snarl, &self.datasets_1d, &self.datasets_2d);
         self.analysis.invalidate(&self.snarl);
-        self.plot_state.textures_2d.clear();
+        self.plot_state.clear_caches();
         self.dirty = false;
         ctx.request_repaint();
         // Keep errors visible in the status bar (e.g. after loading a
@@ -911,5 +911,20 @@ mod tests {
             3,
             "bad workflow must not clear the graph"
         );
+    }
+
+    #[test]
+    fn refresh_graph_clears_1d_trace_caches() {
+        use crate::trace_cache::TraceChannel;
+
+        let mut app = NmrReadApp::default();
+        let sig = app.first_visible_1d().unwrap().into_owned();
+        app.plot_state
+            .traces_1d
+            .prepare(0, TraceChannel::Real, &sig, None, 1024);
+        assert!(!app.plot_state.traces_1d.is_empty());
+
+        app.refresh_graph(&egui::Context::default());
+        assert!(app.plot_state.traces_1d.is_empty());
     }
 }

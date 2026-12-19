@@ -1,4 +1,5 @@
 use super::{Action, CYAN, GOLD, MINT, observe_frequency, spectrum_plot, trace};
+use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, DragValue, Ui};
 use egui_plot::{Line, PlotPoint, PlotPoints, Span, Text, VLine};
 use nmr_core::Signal1D;
@@ -23,6 +24,12 @@ pub(super) struct Integrals {
     undo: Option<(Vec<Region>, MeasureOptions)>,
     #[serde(skip)]
     notice: String,
+    #[serde(skip)]
+    trace_cache: TraceCache,
+    #[serde(skip)]
+    detail_cache: TraceCache,
+    #[serde(skip)]
+    max_real: Option<f64>,
 }
 
 impl Default for Integrals {
@@ -36,6 +43,9 @@ impl Default for Integrals {
             cached: None,
             undo: None,
             notice: String::new(),
+            trace_cache: TraceCache::default(),
+            detail_cache: TraceCache::default(),
+            max_real: None,
         }
     }
 }
@@ -64,6 +74,9 @@ impl Integrals {
         self.start = None;
         self.zoom = None;
         self.notice.clear();
+        self.trace_cache.clear();
+        self.detail_cache.clear();
+        self.max_real = None;
     }
 
     fn remember(&mut self) {
@@ -190,11 +203,33 @@ impl Integrals {
             ui.colored_label(GOLD, &self.notice);
         }
         let height = (ui.available_height() * 0.53).max(120.);
-        let top = s.data.iter().map(|c| c.re).fold(0.0, f64::max);
-        let mut plot = spectrum_plot(("integrate", id), height);
+        let top = *self
+            .max_real
+            .get_or_insert_with(|| s.data.iter().map(|c| c.re).fold(0.0, f64::max));
+        let plot_id = ui.make_persistent_id(("integrate", id));
+        let zoom = self.zoom.take();
+        let (mut x_range, buckets) = viewport_from_plot_memory(
+            ui.ctx(),
+            plot_id,
+            ui.available_width(),
+            ui.pixels_per_point(),
+            reset,
+        );
+        let zoom_range = zoom.and_then(|(a, b)| {
+            let margin = 0.15 * (a - b).abs();
+            (margin > 0.0).then_some((-a.max(b) - margin, -a.min(b) + margin))
+        });
+        if let Some(zr) = zoom_range {
+            x_range = Some(zr);
+        }
+        self.trace_cache
+            .prepare(id, TraceChannel::Real, s, x_range, buckets);
+
+        let mut plot = spectrum_plot(("integrate", id), height).id(plot_id);
         if reset {
             plot = plot.reset();
         }
+        let main_pts = self.trace_cache.get(id, TraceChannel::Real).unwrap_or(&[]);
         let hit = plot
             .show(ui, |p| {
                 for (i, r) in self.regions.iter().enumerate() {
@@ -227,15 +262,15 @@ impl Integrals {
                             .border((1., color.gamma_multiply(0.7))),
                     );
                 }
-                p.line(trace(s, false));
+                p.line(trace(main_pts));
                 if let Some(x) = self.start {
                     p.vline(VLine::new("First limit", -x).color(GOLD));
                 }
-                if let Some((a, b)) = self.zoom.take() {
-                    let margin = 0.15 * (a - b).abs();
-                    if margin > 0.0 {
-                        p.set_plot_bounds_x(-a.max(b) - margin..=-a.min(b) + margin);
-                    }
+                if let Some((lo, hi)) = zoom_range {
+                    p.set_plot_bounds_x(lo..=hi);
+                }
+                if p.response().double_clicked() {
+                    p.ctx().request_repaint();
                 }
                 if p.response().clicked() {
                     p.pointer_coordinate().map(|v| -v.x)
@@ -315,7 +350,17 @@ impl Integrals {
                         (((ppm(0) - row.to_ppm) / ax.bin_width_ppm(s.len())).ceil() as usize)
                             .saturating_add(1),
                     );
-                    let pts: PlotPoints = (start..stop).map(|j| [-ppm(j), s.data[j].re]).collect();
+                    let detail_buckets = (col.available_width() * col.pixels_per_point())
+                        .round()
+                        .max(1.0) as usize;
+                    self.detail_cache.prepare_range(
+                        i,
+                        TraceChannel::Real,
+                        s,
+                        start..stop,
+                        detail_buckets,
+                    );
+                    let pts = self.detail_cache.get(i, TraceChannel::Real).unwrap_or(&[]);
                     spectrum_plot(("detail", id, i), (row_count * 0.42).clamp(86., 160.))
                         .x_axis_label("")
                         .show_axes([true, false])
@@ -323,7 +368,11 @@ impl Integrals {
                         .allow_drag(false)
                         .allow_scroll(false)
                         .show(col, |p| {
-                            p.line(Line::new("Real", pts).color(color).width(1.6));
+                            p.line(
+                                Line::new("Real", PlotPoints::Borrowed(pts))
+                                    .color(color)
+                                    .width(1.6),
+                            );
                         });
                 }
             });
@@ -424,6 +473,19 @@ impl Integrals {
             self.remove(i);
         }
         download
+    }
+    #[cfg(test)]
+    pub(super) fn populate_cache_for_test(&mut self, id: usize, s: &Signal1D) {
+        self.trace_cache
+            .prepare(id, TraceChannel::Real, s, None, 512);
+        self.detail_cache
+            .prepare_range(0, TraceChannel::Real, s, 0..s.len(), 256);
+        self.max_real = Some(s.data.iter().map(|c| c.re).fold(0.0, f64::max));
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_cached_display_data(&self) -> bool {
+        !self.trace_cache.is_empty() || !self.detail_cache.is_empty() || self.max_real.is_some()
     }
 }
 

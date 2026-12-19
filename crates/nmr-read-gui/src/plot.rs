@@ -1,5 +1,6 @@
 use crate::engine::EvalResults;
 use crate::nodes::NodeOutput;
+use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HoverPosition, Legend, Line, Plot, PlotImage, PlotPoint, PlotPoints, Points};
 use nmr_core::{AxisMeta, Domain, PeakList, Signal2D};
@@ -13,12 +14,20 @@ const PALETTE: &[Color32] = &[
     Color32::from_rgb(0xff, 0xd5, 0x4f),
 ];
 
-/// Heatmap textures for the current graph evaluation, keyed by node id.
+/// Cached display artifacts for the current graph evaluation, keyed by node id.
 #[derive(Default)]
 pub struct PlotViewState {
     pub(crate) textures_2d: HashMap<usize, TextureHandle>,
+    pub(crate) traces_1d: TraceCache,
     pub active_tab: PlotTab,
     pub selected_peak_list: Option<PeakList>,
+}
+
+impl PlotViewState {
+    pub(crate) fn clear_caches(&mut self) {
+        self.textures_2d.clear();
+        self.traces_1d.clear();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,13 +74,13 @@ pub fn show_plot_dock(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState
     ui.separator();
 
     match state.active_tab {
-        PlotTab::Spectrum1D => show_1d_plot(ui, eval),
+        PlotTab::Spectrum1D => show_1d_plot(ui, eval, state),
         PlotTab::Matrix2D => show_2d_plot(ui, eval, state),
         PlotTab::PeaksAndMetrics => show_peaks_and_metrics(ui, eval),
     }
 }
 
-fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
+fn show_1d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     let mut plots_1d: Vec<_> = eval
         .outputs
         .iter()
@@ -125,7 +134,43 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
         ));
     }
 
+    let plot_id = ui.make_persistent_id("nmr_1d_plot");
+    let (x_range, buckets) = viewport_from_plot_memory(
+        ui.ctx(),
+        plot_id,
+        ui.available_width(),
+        ui.pixels_per_point(),
+        false,
+    );
+
+    for (id, _label, sig, _peaks, show_re, show_im, show_mag, show_bl) in &shown {
+        if *show_re {
+            state
+                .traces_1d
+                .prepare(*id, TraceChannel::Real, sig, x_range, buckets);
+        }
+        if *show_im {
+            state
+                .traces_1d
+                .prepare(*id, TraceChannel::Imag, sig, x_range, buckets);
+        }
+        if *show_mag {
+            state
+                .traces_1d
+                .prepare(*id, TraceChannel::Magnitude, sig, x_range, buckets);
+        }
+        if *show_bl
+            && let Some(bl) = &sig.baseline
+            && bl.len() == sig.len()
+        {
+            state
+                .traces_1d
+                .prepare(*id, TraceChannel::Baseline, sig, x_range, buckets);
+        }
+    }
+
     let plot = Plot::new("nmr_1d_plot")
+        .id(plot_id)
         .legend(Legend::default())
         .label_formatter(move |pos| {
             let (HoverPosition::NearDataPoint { position, .. }
@@ -151,67 +196,41 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
             }
         });
 
+    let traces = &state.traces_1d;
     plot.show(ui, |plot_ui| {
-        for (idx, (_id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
+        for (idx, (id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
             shown.iter().enumerate()
         {
             let base_color = PALETTE[idx % PALETTE.len()];
-            let x_vals = if sig.domain == Domain::Frequency {
-                sig.x_axis_ppm()
-                    .into_iter()
-                    .map(|p| -p)
-                    .collect::<Vec<f64>>()
-            } else {
-                sig.x_axis_time_s()
-            };
 
-            if *show_re {
-                let pts: PlotPoints = x_vals
-                    .iter()
-                    .zip(sig.data.iter())
-                    .map(|(&x, c)| [x, c.re])
-                    .collect();
+            if *show_re && let Some(pts) = traces.get(*id, TraceChannel::Real) {
                 plot_ui.line(
-                    Line::new(format!("{label} (Re)"), pts)
+                    Line::new(format!("{label} (Re)"), PlotPoints::Borrowed(pts))
                         .color(base_color)
                         .width(1.6),
                 );
             }
-            if *show_im {
-                let pts: PlotPoints = x_vals
-                    .iter()
-                    .zip(sig.data.iter())
-                    .map(|(&x, c)| [x, c.im])
-                    .collect();
+            if *show_im && let Some(pts) = traces.get(*id, TraceChannel::Imag) {
                 plot_ui.line(
-                    Line::new(format!("{label} (Im)"), pts)
+                    Line::new(format!("{label} (Im)"), PlotPoints::Borrowed(pts))
                         .color(base_color.gamma_multiply(0.6))
                         .width(1.0),
                 );
             }
-            if *show_mag {
-                let pts: PlotPoints = x_vals
-                    .iter()
-                    .zip(sig.data.iter())
-                    .map(|(&x, c)| [x, c.norm()])
-                    .collect();
+            if *show_mag && let Some(pts) = traces.get(*id, TraceChannel::Magnitude) {
                 plot_ui.line(
-                    Line::new(format!("{label} (|Mag|)"), pts)
+                    Line::new(format!("{label} (|Mag|)"), PlotPoints::Borrowed(pts))
                         .color(Color32::from_rgb(0xba, 0x68, 0xc8))
                         .width(1.4),
                 );
             }
             if *show_bl
                 && let Some(bl) = &sig.baseline
-                && bl.len() == x_vals.len()
+                && bl.len() == sig.len()
+                && let Some(pts) = traces.get(*id, TraceChannel::Baseline)
             {
-                let pts: PlotPoints = x_vals
-                    .iter()
-                    .zip(bl.iter())
-                    .map(|(&x, &b)| [x, b])
-                    .collect();
                 plot_ui.line(
-                    Line::new(format!("{label} (Baseline)"), pts)
+                    Line::new(format!("{label} (Baseline)"), PlotPoints::Borrowed(pts))
                         .color(Color32::from_rgb(0xef, 0x53, 0x50))
                         .width(1.2),
                 );
@@ -235,6 +254,9 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
                         .radius(4.0),
                 );
             }
+        }
+        if plot_ui.response().double_clicked() {
+            plot_ui.ctx().request_repaint();
         }
     });
 }
