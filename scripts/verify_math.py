@@ -16,13 +16,12 @@ import math
 import re
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 import numpy as np
 from scipy import integrate, linalg, optimize, signal, stats
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS: List[Tuple[str, bool, str]] = []
+RESULTS: list[tuple[str, bool, str]] = []
 
 
 def check(idx: int, name: str, cond: bool, detail: str = "") -> None:
@@ -56,7 +55,7 @@ class SplitMix64:
         v = float(self.next_u64() >> 11) / float(1 << 53)
         return max(v, 1e-12)
 
-    def next_gaussian_pair(self) -> Tuple[float, float]:
+    def next_gaussian_pair(self) -> tuple[float, float]:
         u1 = self.next_unit_f64()
         u2 = self.next_unit_f64()
         r = math.sqrt(-2.0 * math.log(u1))
@@ -81,7 +80,7 @@ PRESETS = {
 }
 
 
-def pascal_row(n: int) -> List[float]:
+def pascal_row(n: int) -> list[float]:
     row = [1.0]
     for _ in range(n):
         row = [1.0] + [row[i - 1] + row[i] for i in range(1, len(row))] + [1.0]
@@ -177,7 +176,7 @@ def ssim_1d_py(test: np.ndarray, ref: np.ndarray, window_size: int = 31) -> floa
     return total / count
 
 
-def compute_metrics_py(sig: np.ndarray, ref: np.ndarray | None = None) -> Dict[str, float | None]:
+def compute_metrics_py(sig: np.ndarray, ref: np.ndarray | None = None) -> dict[str, float | None]:
     noise_sigma = estimate_noise_sigma_py(sig)
     peak_amp = float(np.max(np.abs(sig)))
     snr_lin = peak_amp / noise_sigma
@@ -195,7 +194,7 @@ def verify_01_bloch_and_axis() -> None:
     t2 = 0.35
     y0 = np.array([1.2, -0.4], dtype=np.float64)
 
-    def rhs(_t: float, y: np.ndarray) -> List[float]:
+    def rhs(_t: float, y: np.ndarray) -> list[float]:
         mx, my = y
         return [-mx / t2 - omega * my, omega * mx - my / t2]
 
@@ -254,7 +253,7 @@ def verify_02_spin_hamiltonian_pascal() -> None:
         evals, evecs = linalg.eigh(h)
         trans_mat = evecs.T @ iap @ evecs
 
-        buckets: Dict[float, float] = {}
+        buckets: dict[float, float] = {}
         for i in range(len(evals)):
             for f in range(len(evals)):
                 w = float(trans_mat[f, i] ** 2)
@@ -403,7 +402,6 @@ def verify_06_half_dwell_rule() -> None:
     s_uncorr = np.sum(np.exp(-z * k))
     s_half = 0.5 + np.sum(np.exp(-z * k[1:]))
 
-    exact_uncorr = 1.0 / (1.0 - np.exp(-z))
     exact_half = 0.5 / np.tanh(0.5 * z)  # 0.5 * coth(z/2)
     err_half = abs(s_half - exact_half)
     pedestal_diff = abs((s_uncorr - s_half) - 0.5)
@@ -475,7 +473,6 @@ def verify_08_zero_fill_sinc_interpolation() -> None:
     y_zf = np.fft.fft(x_zf)
 
     # Exact Dirichlet-kernel (periodic sinc) interpolant of x_k at fractional indices j/4
-    p = np.arange(n, dtype=np.float64)
     k = np.arange(n, dtype=np.float64)
     max_err = 0.0
     for j in range(m):
@@ -540,7 +537,6 @@ def verify_10_lorentz_to_gauss() -> None:
     b = a / (2.0 * t_max)
 
     t = np.linspace(0.0, 4.0, 4001)
-    dt = t[1] - t[0]
     w_gm = np.exp(a * t - b * t**2)
     idx_peak = int(np.argmax(w_gm))
     t_peak_num = float(t[idx_peak])
@@ -605,7 +601,7 @@ def verify_12_phase_acme_entropy() -> None:
     frac = np.arange(n) / (n - 1) - 0.5
     distorted = spec * np.exp(-1j * (np.deg2rad(75.0) + np.deg2rad(-90.0) * frac))
 
-    def acme_score(p0: float, p1: float) -> Tuple[float, float]:
+    def acme_score(p0: float, p1: float) -> tuple[float, float]:
         reals = (distorted * np.exp(-1j * (math.radians(p0) + math.radians(p1) * frac))).real
         abs_d = np.abs(np.diff(reals))
         s = max(float(np.sum(abs_d)), 1e-18)
@@ -809,9 +805,9 @@ def verify_15_arpls_asymmetric_convergence() -> None:
 # ---------------------------------------------------------------------------
 # 16. QMF Wavelet Orthonormality, Vanishing Moments & Smith-Barnwell
 # ---------------------------------------------------------------------------
-def parse_wavelet_filters() -> Dict[str, np.ndarray]:
+def parse_wavelet_filters() -> dict[str, np.ndarray]:
     src = (ROOT / "crates" / "nmr-dsp" / "src" / "wavelet.rs").read_text(encoding="utf-8")
-    out: Dict[str, np.ndarray] = {"Haar": np.array([1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)])}
+    out: dict[str, np.ndarray] = {"Haar": np.array([1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)])}
     for fam in ("Db2", "Db4", "Db6", "Sym4"):
         m = re.search(rf"WaveletFamily::{fam}\s*=>\s*&\[(.*?)\]", src, re.DOTALL)
         assert m is not None, f"Could not parse {fam} from wavelet.rs"
@@ -859,12 +855,12 @@ def verify_16_qmf_wavelet_filters() -> None:
 # ---------------------------------------------------------------------------
 # 17. À Trous SWT <-> Dual-Coset ISWT Exact Perfect Reconstruction
 # ---------------------------------------------------------------------------
-def swt_1d_py(sig: np.ndarray, h0: np.ndarray, levels: int) -> Tuple[np.ndarray, List[np.ndarray]]:
+def swt_1d_py(sig: np.ndarray, h0: np.ndarray, levels: int) -> tuple[np.ndarray, list[np.ndarray]]:
     n = len(sig)
     l = len(h0)
     h1 = np.array([((-1.0) ** k) * h0[l - 1 - k] for k in range(l)])
     approx = sig.astype(np.float64).copy()
-    details: List[np.ndarray] = []
+    details: list[np.ndarray] = []
     idx_base = np.arange(n)
     for lv in range(levels):
         step = 1 << lv
@@ -879,7 +875,7 @@ def swt_1d_py(sig: np.ndarray, h0: np.ndarray, levels: int) -> Tuple[np.ndarray,
     return approx, details
 
 
-def iswt_1d_py(approx_final: np.ndarray, details: List[np.ndarray], h0: np.ndarray) -> np.ndarray:
+def iswt_1d_py(approx_final: np.ndarray, details: list[np.ndarray], h0: np.ndarray) -> np.ndarray:
     n = len(approx_final)
     l = len(h0)
     h1 = np.array([((-1.0) ** k) * h0[l - 1 - k] for k in range(l)])
@@ -904,7 +900,7 @@ def verify_17_swt_perfect_reconstruction() -> None:
     padded = np.concatenate([x, x[::-1]])
 
     max_err = 0.0
-    for fam, h0 in filters.items():
+    for h0 in filters.values():
         a, d = swt_1d_py(padded, h0, levels=4)
         rec = iswt_1d_py(a, d, h0)[:n]
         max_err = max(max_err, float(np.max(np.abs(x - rec))))
@@ -1045,12 +1041,12 @@ def lanczos_cadzow_py(sig: np.ndarray, rank: int, iters: int = 2, pencil_frac: f
         fft_x = np.fft.fft(current, n=n_fft_op)
         fft_xc = np.fft.fft(current.conj(), n=n_fft_op)
 
-        def mul_v(v: np.ndarray) -> np.ndarray:
+        def mul_v(v: np.ndarray, fft_x: np.ndarray = fft_x) -> np.ndarray:
             buf = np.zeros(n_fft_op, dtype=np.complex128)
             buf[:cols] = v[::-1]
             return np.fft.ifft(np.fft.fft(buf) * fft_x)[cols - 1 : cols - 1 + rows]
 
-        def mul_hu(u: np.ndarray) -> np.ndarray:
+        def mul_hu(u: np.ndarray, fft_xc: np.ndarray = fft_xc) -> np.ndarray:
             buf = np.zeros(n_fft_op, dtype=np.complex128)
             buf[:rows] = u[::-1]
             return np.fft.ifft(np.fft.fft(buf) * fft_xc)[rows - 1 : rows - 1 + cols]
@@ -1260,7 +1256,7 @@ def verify_24_live_rust_cli_parity(cli_bin: Path | None) -> None:
             if match is None:
                 raise AssertionError(f"Missing {label} benchmark row in CLI output:\n{proc.stdout}")
             for value, (metric, tolerance) in zip(
-                match.groups(), [("snr_db", 0.02), ("rmse", 5e-4), ("ssim", 5e-4)]
+                match.groups(), [("snr_db", 0.02), ("rmse", 5e-4), ("ssim", 5e-4)], strict=True
             ):
                 reference = metrics[metric]
                 if reference is None or abs(reference - float(value)) >= tolerance:

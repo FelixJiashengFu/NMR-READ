@@ -15,6 +15,9 @@ license = "MIT OR Apache-2.0"
 authors = ["Jiasheng Fu <https://github.com/FelixJiashengFu>"]
 repository = "https://github.com/FelixJiashengFu/NMR-READ"
 
+[workspace.lints.clippy]
+too_many_lines = "warn"
+
 [workspace.dependencies]
 num-complex = { version = "0.4.6", features = ["serde"] }
 rustfft = "6.4.1"

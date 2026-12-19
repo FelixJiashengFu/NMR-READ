@@ -71,6 +71,10 @@ pub fn show_plot_dock(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy 1D spectrum plot renderer; remove once series and overlay drawing are split"
+)]
 fn show_1d_plot(ui: &mut Ui, eval: &EvalResults) {
     let mut plots_1d: Vec<_> = eval
         .outputs

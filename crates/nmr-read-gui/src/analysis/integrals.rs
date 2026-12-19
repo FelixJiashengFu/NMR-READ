@@ -101,6 +101,10 @@ impl Integrals {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Legacy 1D integrals panel; remove once controls and region table rendering are split"
+    )]
     pub fn show(&mut self, ui: &mut Ui, id: usize, s: &Signal1D) -> Option<Action> {
         if s.len() < 2 {
             ui.label("Integration requires at least two samples.");

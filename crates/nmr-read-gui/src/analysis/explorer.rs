@@ -53,6 +53,10 @@ impl Explorer {
         self.line = None;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Legacy 2D explorer panel; remove once controls and peak table rendering are split"
+    )]
     pub fn show(&mut self, ui: &mut Ui, id: usize, s: &Signal2D) -> Option<Action> {
         let mut download = None;
         let Some(a1) = &s.meta.indirect_axis else {

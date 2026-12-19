@@ -13,7 +13,6 @@ import html
 import math
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
 import numpy as np
 from scipy import linalg
@@ -35,7 +34,7 @@ def esc(text: str) -> str:
 
 
 def polyline_path(xs: np.ndarray, ys: np.ndarray) -> str:
-    pts = [f"{x:.1f} {y:.1f}" for x, y in zip(xs, ys)]
+    pts = [f"{x:.1f} {y:.1f}" for x, y in zip(xs, ys, strict=True)]
     return "M" + " L".join(pts)
 
 
@@ -67,7 +66,6 @@ def build_logo_svg() -> str:
     t_norm = (xs - 148.0) / (876.0 - 148.0)
     # Left 42%: decaying FID; right 58%: sharp triplet + quartet peaks
     fid_part = np.exp(-5.2 * np.maximum(t_norm, 0.0)) * np.cos(2.0 * math.pi * 7.5 * t_norm)
-    fid_env = np.exp(-3.2 * (t_norm / 0.42) ** 2) * (t_norm < 0.48)
     # Smooth blend weights
     w_fid = 0.5 * (1.0 - np.tanh((t_norm - 0.36) / 0.04))
     w_spec = 0.5 * (1.0 + np.tanh((t_norm - 0.38) / 0.04))
@@ -178,7 +176,7 @@ def build_hero_showcase_svg(zh: bool = False) -> str:
     y_base, y_top = 440.0, 206.0
     y_max = float(np.max(y_c)) * 1.12
 
-    def to_xy(vals: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    def to_xy(vals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         xs = x0 + ((5.5 - ppm) / 6.0) * (x1 - x0)
         ys = y_base - (vals / y_max) * (y_base - y_top)
         return xs, np.clip(ys, 186.0, 452.0)
@@ -500,7 +498,7 @@ def build_physics_panels_svg(zh: bool = False) -> str:
         (1e6, "#ea580c", "λ=10⁶", "2 3"),
     ]
     c_lines = []
-    for lam, col, lbl, dash in lam_curves:
+    for lam, col, _lbl, dash in lam_curves:
         h = 1.0 / (1.0 + 16.0 * lam * (np.sin(0.5 * om) ** 4))
         cys = cy_bot - h * (cy_bot - cy_top)
         da = f' stroke-dasharray="{dash}"' if dash else ""
@@ -632,7 +630,7 @@ def generate_figures() -> None:
         (spec_cad[m_all] / scale, "#0284c7", "Cadzow SVD (102.90 dB)"),
         (spec_clean[m_all] / scale, "#0f766e", "Clean Ground Truth"),
     ]
-    for off, (tr, col, lbl) in zip(offsets, traces):
+    for off, (tr, col, lbl) in zip(offsets, traces, strict=True):
         ax.plot(p_sub, tr + off, color=col, lw=1.1, label=lbl)
     ax.set_xlim(5.5, -0.5)
     ax.set_ylim(-0.35, 5.15)
@@ -708,7 +706,7 @@ def generate_figures() -> None:
     ax.plot(sigmas, snr_c, "o-", color="#0284c7", lw=2.0, label="Cadzow SVD ($r=16$)")
     ax.plot(sigmas, snr_w, "s--", color="#d97706", lw=1.8, label="Sym4 SWT Wavelet")
     ax.plot(sigmas, snr_n, "^:", color="#e11d48", lw=1.8, label="Unprocessed Noisy")
-    for x_s, y_s, ss in zip(sigmas, snr_c, ssim_c):
+    for x_s, y_s, ss in zip(sigmas, snr_c, ssim_c, strict=True):
         ax.annotate(f"SSIM {ss:.3f}", (x_s, y_s), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=7.5, color="#0369a1")
     ax.set_ylim(25, 126)
     ax.set_xlabel("Time-Domain Noise $\\sigma$")
