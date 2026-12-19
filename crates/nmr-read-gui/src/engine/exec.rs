@@ -326,6 +326,9 @@ fn execute_analysis_node(
             visible,
             use_magnitude,
             floor_pct,
+            ceil_pct,
+            scale,
+            opacity,
         } => get_in_d2(ctx.incoming, &ctx.results.outputs, node_id, 0).map(|matrix| {
             NodeOutput::Plot2D {
                 label: label.clone(),
@@ -333,6 +336,9 @@ fn execute_analysis_node(
                 visible: *visible,
                 use_magnitude: *use_magnitude,
                 floor_pct: *floor_pct,
+                ceil_pct: *ceil_pct,
+                scale: *scale,
+                opacity: *opacity,
             }
         }),
         _ => unreachable!(),

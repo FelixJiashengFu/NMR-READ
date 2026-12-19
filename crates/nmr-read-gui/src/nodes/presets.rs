@@ -248,7 +248,10 @@ fn add_cosy(snarl: &mut Snarl<NmrNode>, y: f32) {
             label: "2D COSY Magnitude".into(),
             visible: true,
             use_magnitude: true,
-            floor_pct: 5.0,
+            floor_pct: 2.0,
+            ceil_pct: 100.0,
+            scale: crate::plot::IntensityScale::Linear,
+            opacity: 1.0,
         },
     );
     connect(snarl, src, 0, fft2, 0);

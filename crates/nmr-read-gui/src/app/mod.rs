@@ -570,7 +570,7 @@ impl NmrReadApp {
     pub(super) fn refresh_graph(&mut self, ctx: &egui::Context) {
         self.eval = evaluate_graph(&self.snarl, &self.datasets_1d, &self.datasets_2d);
         self.analysis.invalidate(&self.snarl);
-        self.plot_state.textures_2d.clear();
+        self.plot_state.clear_caches();
         self.dirty = false;
         ctx.request_repaint();
         // Keep errors visible in the status bar (e.g. after loading a
@@ -635,6 +635,74 @@ mod tests {
             serde_json::to_value(&app.analysis).unwrap(),
             doc["analysis"]
         );
+    }
+
+    #[test]
+    fn legacy_workflow_json_without_2d_scale_ceil_opacity_or_overlays_loads_cleanly() {
+        let mut app = NmrReadApp::default();
+        app.preset(WorkflowPreset::Cosy2D);
+        let json = app.workflow_json().unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        // Strip newly introduced fields from HeatmapPlot2D nodes and Explorer maps
+        // to simulate a legacy workflow file.
+        fn strip_new_fields(val: &mut serde_json::Value, stripped: &mut usize) {
+            match val {
+                serde_json::Value::Object(map) => {
+                    if let Some(serde_json::Value::Object(heat)) = map.get_mut("HeatmapPlot2D") {
+                        for k in ["ceil_pct", "scale", "opacity"] {
+                            if heat.remove(k).is_some() {
+                                *stripped += 1;
+                            }
+                        }
+                    }
+                    for v in map.values_mut() {
+                        strip_new_fields(v, stripped);
+                    }
+                }
+                serde_json::Value::Array(arr) => {
+                    for v in arr {
+                        strip_new_fields(v, stripped);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut stripped = 0;
+        strip_new_fields(&mut doc, &mut stripped);
+        assert!(
+            stripped >= 3,
+            "expected HeatmapPlot2D fields to be stripped"
+        );
+        // Also inject a legacy Explorer entry lacking ceil, scale, and overlays.
+        doc["analysis"]["maps"] = serde_json::json!({
+            "2": {
+                "floor": 5.0,
+                "markers": true
+            }
+        });
+
+        let legacy_bytes = serde_json::to_vec(&doc).unwrap();
+        let mut loaded = NmrReadApp::default();
+        assert!(loaded.apply_workflow_bytes("legacy.nmrflow.json", &legacy_bytes));
+        let (_, heat_node) = loaded
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::HeatmapPlot2D { .. }))
+            .unwrap();
+        match heat_node {
+            NmrNode::HeatmapPlot2D {
+                ceil_pct,
+                scale,
+                opacity,
+                ..
+            } => {
+                assert_eq!(*ceil_pct, 100.0);
+                assert_eq!(*scale, crate::plot::IntensityScale::Linear);
+                assert_eq!(*opacity, 1.0);
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[test]

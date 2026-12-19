@@ -1,5 +1,6 @@
 mod presets;
 
+use crate::plot::IntensityScale;
 use nmr_core::{PeakList, QualityMetrics, Signal1D, Signal2D};
 use nmr_dsp::{
     ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode, WaveletConfig,
@@ -134,7 +135,21 @@ pub enum NmrNode {
         visible: bool,
         use_magnitude: bool,
         floor_pct: f64,
+        #[serde(default = "default_ceil_pct")]
+        ceil_pct: f64,
+        #[serde(default)]
+        scale: IntensityScale,
+        #[serde(default = "default_opacity")]
+        opacity: f64,
     },
+}
+
+fn default_ceil_pct() -> f64 {
+    100.0
+}
+
+fn default_opacity() -> f64 {
+    1.0
 }
 
 impl NmrNode {
@@ -292,6 +307,9 @@ pub enum NodeOutput {
         visible: bool,
         use_magnitude: bool,
         floor_pct: f64,
+        ceil_pct: f64,
+        scale: IntensityScale,
+        opacity: f64,
     },
 }
 

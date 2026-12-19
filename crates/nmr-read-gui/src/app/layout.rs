@@ -364,7 +364,10 @@ impl NmrReadApp {
                 label: "2D Map".into(),
                 visible: true,
                 use_magnitude: true,
-                floor_pct: 5.0,
+                floor_pct: 2.0,
+                ceil_pct: 100.0,
+                scale: crate::plot::IntensityScale::Linear,
+                opacity: 1.0,
             });
         }
     }

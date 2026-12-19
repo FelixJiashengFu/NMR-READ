@@ -369,12 +369,31 @@ impl NmrSnarlViewer<'_> {
                 visible,
                 use_magnitude,
                 floor_pct,
+                ceil_pct,
+                scale,
+                opacity,
             } => {
                 changed |= ui.text_edit_singleline(label).changed();
-                changed |= ui.checkbox(visible, "Visible").changed();
-                changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(visible, "Visible").changed();
+                    changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Scale");
+                    for s in crate::plot::IntensityScale::ALL {
+                        if ui.selectable_value(scale, s, s.label()).changed() {
+                            changed = true;
+                        }
+                    }
+                });
                 changed |= ui
-                    .add(egui::Slider::new(floor_pct, 0.0..=50.0).text("Floor %"))
+                    .add(egui::Slider::new(floor_pct, 0.0..=80.0).text("Floor %"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(ceil_pct, 0.5..=100.0).text("Ceil %"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(opacity, 0.05..=1.0).text("Opacity"))
                     .changed();
             }
             _ => unreachable!(),
