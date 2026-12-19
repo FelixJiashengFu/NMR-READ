@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 mod output;
 mod plane;
+mod workflow;
 
 #[derive(Parser)]
 #[command(
@@ -28,7 +29,7 @@ struct Cli {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum ExportFormat {
+pub(crate) enum ExportFormat {
     Csv,
     /// CSV with an axis metadata comment for reimport.
     AxisCsv,
@@ -45,6 +46,8 @@ enum PresetArg {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Execute a saved Studio workflow (.nmrflow.json) on one or more spectra
+    Run(workflow::Run),
     /// Measure named or auto-detected regions, normalize areas and suggest simple line patterns
     Quantify(measure::Quantify),
     /// Inspect an NMR file or experiment directory (Bruker, Varian, JEOL, Spinsolve, NMRPipe, JCAMP-DX, Sparky, nmrML, ZIP)
@@ -157,6 +160,7 @@ fn inspection_json(dataset: &LoadedDataset) -> serde_json::Value {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Run(options) => options.run()?,
         Commands::Quantify(options) => options.run()?,
         Commands::Inspect { path, json } => {
             let ds = load_from_path(&path)?;

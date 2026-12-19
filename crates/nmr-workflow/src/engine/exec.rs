@@ -1,7 +1,7 @@
 use super::EvalResults;
 use super::topo::IncomingWires;
+use crate::graph::NodeId;
 use crate::nodes::{NmrNode, NodeOutput};
-use egui_snarl::NodeId;
 use nmr_core::{Domain, PeakList, Signal1D, Signal2D, compute_metrics};
 use nmr_dsp::{
     apply_apodization, auto_phase_entropy, cadzow_denoise, dc_offset_correction, fft_1d, fft_2d,

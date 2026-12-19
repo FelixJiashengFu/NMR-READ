@@ -1,6 +1,5 @@
-use crate::nodes::NmrNode;
-use egui_snarl::{NodeId, Snarl};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::graph::{NodeId, Wire, WorkflowNode};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Incoming wire lookup: `(target_node, input_idx) -> source_node`.
 pub(super) type IncomingWires = HashMap<(NodeId, usize), NodeId>;
@@ -12,20 +11,23 @@ pub(super) struct TopoOrder {
 }
 
 /// Build the `(target_node, input_idx) -> source_node` wire lookup table.
-pub(super) fn build_incoming_wires(snarl: &Snarl<NmrNode>) -> IncomingWires {
+pub(super) fn build_incoming_wires(wires: &[Wire]) -> IncomingWires {
     let mut incoming = HashMap::new();
-    for (out_pin, in_pin) in snarl.wires() {
-        incoming.insert((in_pin.node, in_pin.input), out_pin.node);
+    for wire in wires {
+        incoming.insert((wire.in_pin.node, wire.in_pin.input), wire.out_pin.node);
     }
     incoming
 }
 
-/// Compute a deterministic iterative Kahn topological order for all nodes in `snarl`.
+/// Compute a deterministic iterative Kahn topological order for all nodes in `nodes`.
 ///
 /// Nodes in a cycle or downstream of a cycle are omitted from `order` and reported in
 /// `cycle_errors`.
-pub(super) fn topological_sort(snarl: &Snarl<NmrNode>, incoming: &IncomingWires) -> TopoOrder {
-    let all_ids: Vec<NodeId> = snarl.node_ids().map(|(id, _)| id).collect();
+pub(super) fn topological_sort(
+    nodes: &BTreeMap<NodeId, WorkflowNode>,
+    incoming: &IncomingWires,
+) -> TopoOrder {
+    let all_ids: Vec<NodeId> = nodes.keys().copied().collect();
     let known: HashSet<NodeId> = all_ids.iter().copied().collect();
 
     let mut preds: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
@@ -42,7 +44,7 @@ pub(super) fn topological_sort(snarl: &Snarl<NmrNode>, incoming: &IncomingWires)
         .map(|id| (*id, preds.get(id).map_or(0, HashSet::len)))
         .collect();
 
-    // Iterative Kahn topological sort (deterministic: seed in snarl order).
+    // Iterative Kahn topological sort (deterministic: seed in ascending NodeId order).
     let mut queue: VecDeque<NodeId> = all_ids
         .iter()
         .copied()

@@ -5,6 +5,7 @@ use nmr_core::Signal1D;
 use nmr_dsp::measure::{
     MeasureOptions, Measurement, Region, auto_regions, measurements_csv, quantify,
 };
+use nmr_workflow::IntegralSettings;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -42,20 +43,23 @@ impl Default for Integrals {
 
 impl Integrals {
     pub fn ethanol() -> Self {
+        Self::from_settings(IntegralSettings::ethanol())
+    }
+
+    pub fn from_settings(settings: IntegralSettings) -> Self {
         Self {
-            regions: [("CH3", 1.25, 1.11), ("CH2", 3.73, 3.57), ("OH", 4.92, 4.72)]
-                .into_iter()
-                .map(|(name, a, b)| Region {
-                    label: name.into(),
-                    from_ppm: a,
-                    to_ppm: b,
-                })
-                .collect(),
-            opts: MeasureOptions {
-                reference: Some((0, 3.0)),
-                ..Default::default()
-            },
+            regions: settings.regions,
+            opts: settings.opts,
+            padding: settings.padding,
             ..Default::default()
+        }
+    }
+
+    pub fn to_settings(&self) -> IntegralSettings {
+        IntegralSettings {
+            regions: self.regions.clone(),
+            opts: self.opts,
+            padding: self.padding,
         }
     }
 

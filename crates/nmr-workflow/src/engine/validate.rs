@@ -1,7 +1,7 @@
 use super::EvalResults;
 use super::topo::IncomingWires;
+use crate::graph::NodeId;
 use crate::nodes::{NmrNode, NodeOutput, PinKind};
-use egui_snarl::NodeId;
 
 /// Result of validating a node's parameters and connected input pins.
 pub(super) struct InputValidation {

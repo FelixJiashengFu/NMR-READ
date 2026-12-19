@@ -1777,7 +1777,9 @@ dependencies = [
  "nmr-core",
  "nmr-dsp",
  "nmr-io",
+ "nmr-workflow",
  "same-file",
+ "serde",
  "serde_json",
 ]
 
@@ -1793,6 +1795,7 @@ dependencies = [
  "nmr-core",
  "nmr-dsp",
  "nmr-io",
+ "nmr-workflow",
  "num-complex",
  "rfd",
  "serde",
@@ -1800,6 +1803,17 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "nmr-workflow"
+version = "0.2.0"
+dependencies = [
+ "nmr-core",
+ "nmr-dsp",
+ "nmr-io",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
