@@ -205,12 +205,19 @@ fn execute_spectral_node(
             method,
             lambda_exp,
             poly_degree,
-        } => get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0).map(|s| {
+        } => get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0).and_then(|s| {
             let param = match method {
                 nmr_dsp::BaselineMethod::ArPls => 10.0_f64.powf(*lambda_exp),
                 nmr_dsp::BaselineMethod::Polynomial => *poly_degree as f64,
             };
-            NodeOutput::D1(subtract_baseline(&s, *method, param))
+            if !param.is_finite() {
+                ctx.results.errors.insert(
+                    node_id,
+                    format!("Invalid baseline parameter: computed value is {param}"),
+                );
+                return None;
+            }
+            Some(NodeOutput::D1(subtract_baseline(&s, *method, param)))
         }),
         NmrNode::Fft2D { transform_f1 } => {
             get_in_d2(ctx.incoming, &ctx.results.outputs, node_id, 0)

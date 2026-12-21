@@ -607,4 +607,73 @@ mod tests {
         let res = eval(&snarl);
         assert!(err_of(&res, bad).contains("point count is 0"));
     }
+
+    #[test]
+    fn invalid_baseline_parameters_produce_error_and_block_downstream() {
+        let invalid_nodes = [
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::ArPls,
+                lambda_exp: 400.0,
+                poly_degree: 2,
+            },
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::ArPls,
+                lambda_exp: f64::NAN,
+                poly_degree: 2,
+            },
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::ArPls,
+                lambda_exp: -1.0,
+                poly_degree: 2,
+            },
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::Polynomial,
+                lambda_exp: 5.0,
+                poly_degree: 0,
+            },
+        ];
+
+        for bad_node in invalid_nodes {
+            let mut snarl = Snarl::new();
+            let src = snarl.insert_node(pos2(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+            let fft = snarl.insert_node(
+                pos2(0.0, 0.0),
+                NmrNode::Fft1D {
+                    half_first_point: true,
+                },
+            );
+            let bl = snarl.insert_node(pos2(0.0, 0.0), bad_node);
+            let peaks = snarl.insert_node(
+                pos2(0.0, 0.0),
+                NmrNode::PeakPick {
+                    snr_threshold: 5.0,
+                    min_separation_pts: 4,
+                    use_magnitude: false,
+                },
+            );
+            for (from, to) in [(src, fft), (fft, bl), (bl, peaks)] {
+                snarl.connect(
+                    OutPinId {
+                        node: from,
+                        output: 0,
+                    },
+                    InPinId { node: to, input: 0 },
+                );
+            }
+
+            let res = eval(&snarl);
+            let bl_err = err_of(&res, bl);
+            assert!(
+                bl_err.contains("Invalid parameters"),
+                "expected parameter error, got: {bl_err}"
+            );
+            assert!(!res.outputs.contains_key(&bl));
+            let peaks_err = err_of(&res, peaks);
+            assert!(
+                peaks_err.contains("upstream node"),
+                "downstream should be blocked by failed baseline node: {peaks_err}"
+            );
+            assert!(!res.outputs.contains_key(&peaks));
+        }
+    }
 }

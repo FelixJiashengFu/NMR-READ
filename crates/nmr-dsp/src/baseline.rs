@@ -16,19 +16,30 @@ pub enum BaselineMethod {
 /// Typical `lambda`: `1e5`..`1e8` (larger = stiffer/smoother baseline).
 pub fn arpls_baseline(y: &[f64], lambda: f64, max_iter: usize) -> Vec<f64> {
     let n = y.len();
-    if n < 5 {
-        return y.to_vec();
+    let finite: Vec<bool> = y.iter().map(|v| v.is_finite()).collect();
+    if !lambda.is_finite() || finite.iter().filter(|&&f| f).count() < 5 {
+        return vec![0.0; n];
     }
-    let lam = lambda.max(1.0);
-    let mut w = vec![1.0_f64; n];
+    let lam = lambda.clamp(1.0, 1e15);
+    let y_clean: Vec<f64> = y
+        .iter()
+        .map(|&v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    let mut w: Vec<f64> = finite.iter().map(|&f| if f { 1.0 } else { 0.0 }).collect();
     let mut z = vec![0.0_f64; n];
 
     for _ in 0..max_iter.max(1) {
-        z = solve_whittaker_d2(&w, y, lam);
+        z = solve_whittaker_d2(&w, &y_clean, lam);
+        if !z.iter().all(|v| v.is_finite()) {
+            return vec![0.0; n];
+        }
 
         let mut neg_diffs = Vec::new();
         for i in 0..n {
-            let d = y[i] - z[i];
+            if !finite[i] {
+                continue;
+            }
+            let d = y_clean[i] - z[i];
             if d < 0.0 {
                 neg_diffs.push(d);
             }
@@ -40,11 +51,18 @@ pub fn arpls_baseline(y: &[f64], lambda: f64, max_iter: usize) -> Vec<f64> {
         let var_d =
             neg_diffs.iter().map(|&d| (d - mean_d).powi(2)).sum::<f64>() / neg_diffs.len() as f64;
         let std_d = var_d.sqrt().max(1e-12);
+        if !mean_d.is_finite() || !std_d.is_finite() {
+            break;
+        }
 
         let mut weight_diff = 0.0_f64;
         let mut weight_norm = 0.0_f64;
         for i in 0..n {
-            let d = y[i] - z[i];
+            if !finite[i] {
+                w[i] = 0.0;
+                continue;
+            }
+            let d = y_clean[i] - z[i];
             let arg = (2.0 * (d - (-mean_d + 2.0 * std_d)) / std_d).clamp(-60.0, 60.0);
             let w_new = 1.0 / (1.0 + arg.exp());
             weight_diff += (w[i] - w_new).powi(2);
@@ -146,12 +164,13 @@ fn solve_whittaker_d2(w: &[f64], y: &[f64], lam: f64) -> Vec<f64> {
 /// Iteratively reweighted polynomial baseline fit (rejecting positive peaks).
 pub fn polynomial_baseline(y: &[f64], degree: usize, iters: usize) -> Vec<f64> {
     let n = y.len();
-    if n < 4 {
-        return y.to_vec();
-    }
     let deg = degree.min(8);
     let cols = deg + 1;
-    let mut mask = vec![true; n];
+    let finite: Vec<bool> = y.iter().map(|v| v.is_finite()).collect();
+    if n < 4 || finite.iter().filter(|&&f| f).count() <= cols {
+        return vec![0.0; n];
+    }
+    let mut mask = finite.clone();
     let mut baseline = vec![0.0; n];
 
     for _ in 0..iters.max(1) {
@@ -171,7 +190,8 @@ pub fn polynomial_baseline(y: &[f64], degree: usize, iters: usize) -> Vec<f64> {
             b[(row, 0)] = y[idx];
         }
         let sol = a.qr().solve_lstsq(&b);
-        for (i, slot) in baseline.iter_mut().enumerate() {
+        let mut next_baseline = vec![0.0; n];
+        for (i, slot) in next_baseline.iter_mut().enumerate() {
             let x = (i as f64 / (n - 1).max(1) as f64) * 2.0 - 1.0;
             let mut xp = 1.0;
             let mut val = 0.0;
@@ -181,16 +201,23 @@ pub fn polynomial_baseline(y: &[f64], degree: usize, iters: usize) -> Vec<f64> {
             }
             *slot = val;
         }
+        if !next_baseline.iter().all(|v| v.is_finite()) {
+            break;
+        }
+        baseline = next_baseline;
 
-        let mut res: Vec<f64> = (0..n).map(|i| y[i] - baseline[i]).collect();
+        let mut res: Vec<f64> = (0..n)
+            .filter(|&i| finite[i])
+            .map(|i| y[i] - baseline[i])
+            .collect();
         res.sort_by(|a, b| a.total_cmp(b));
         let med = res[res.len() / 2];
-        let mut abs_dev: Vec<f64> = (0..n).map(|i| (y[i] - baseline[i] - med).abs()).collect();
+        let mut abs_dev: Vec<f64> = res.iter().map(|&r| (r - med).abs()).collect();
         abs_dev.sort_by(|a, b| a.total_cmp(b));
         let sigma = (abs_dev[abs_dev.len() / 2] / 0.6745).max(1e-12);
 
         for i in 0..n {
-            mask[i] = (y[i] - baseline[i]) < 2.5 * sigma;
+            mask[i] = finite[i] && (y[i] - baseline[i]) < 2.5 * sigma;
         }
     }
     baseline
@@ -201,7 +228,7 @@ pub fn polynomial_baseline(y: &[f64], degree: usize, iters: usize) -> Vec<f64> {
 /// unchanged: a spectral baseline model (and subtracting from the real
 /// channel only) has no meaning for an FID.
 pub fn subtract_baseline(sig: &Signal1D, method: BaselineMethod, param: f64) -> Signal1D {
-    if sig.is_empty() || sig.domain != Domain::Frequency {
+    if sig.is_empty() || sig.domain != Domain::Frequency || !param.is_finite() {
         return sig.clone();
     }
     let y = sig.real();
@@ -211,6 +238,9 @@ pub fn subtract_baseline(sig: &Signal1D, method: BaselineMethod, param: f64) -> 
             polynomial_baseline(&y, param.round().clamp(1.0, 8.0) as usize, 10)
         }
     };
+    if !bl.iter().all(|v| v.is_finite()) {
+        return sig.clone();
+    }
     let mut out = sig.clone();
     for (c, &b) in out.data.iter_mut().zip(bl.iter()) {
         c.re -= b;
@@ -263,5 +293,94 @@ mod tests {
         let bl = out_freq.baseline.expect("baseline must be attached");
         assert_eq!(bl.len(), spec.len());
         assert_eq!(out_freq.domain, Domain::Frequency);
+    }
+
+    fn spectrum_with_curved_baseline_and_peak(
+        n: usize,
+        corrupt_idx: Option<(usize, f64)>,
+    ) -> Signal1D {
+        use nmr_core::AcquisitionParams;
+        use num_complex::Complex64;
+        let mut data: Vec<Complex64> = (0..n)
+            .map(|i| {
+                let x = i as f64 / n as f64;
+                let bl = 0.6 * x * x - 0.3 * x + 1.0;
+                let d = (i as f64 - (n as f64 * 0.6)) / 2.5;
+                let peak = 20.0 / (1.0 + d * d);
+                // Small deterministic baseline ripple so MAD noise estimate is non-zero
+                let ripple = 0.02 * ((i as f64 * 1.7).sin());
+                Complex64::new(bl + peak + ripple, 0.0)
+            })
+            .collect();
+        if let Some((idx, val)) = corrupt_idx {
+            data[idx].re = val;
+        }
+        Signal1D::new(data, Domain::Frequency, AcquisitionParams::default())
+    }
+
+    #[test]
+    fn baseline_solvers_isolate_single_non_finite_sample_and_preserve_peaks() {
+        use crate::peaks::pick_peaks;
+
+        for bad_val in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for (method, param) in [
+                (BaselineMethod::ArPls, 1e5),
+                (BaselineMethod::Polynomial, 2.0),
+            ] {
+                let spec = spectrum_with_curved_baseline_and_peak(64, Some((10, bad_val)));
+                let corrected = subtract_baseline(&spec, method, param);
+                let bl = corrected
+                    .baseline
+                    .as_ref()
+                    .expect("finite baseline should be attached");
+                assert!(
+                    bl.iter().all(|v| v.is_finite()),
+                    "{method:?} baseline must be finite for bad_val={bad_val}"
+                );
+                let finite_count = corrected.data.iter().filter(|c| c.re.is_finite()).count();
+                assert_eq!(
+                    finite_count, 63,
+                    "{method:?} must keep all 63 valid samples finite for bad_val={bad_val}"
+                );
+                let peaks = pick_peaks(&corrected, 5.0, 4, false);
+                assert!(
+                    !peaks.peaks.is_empty(),
+                    "{method:?} must preserve detectable peak with bad_val={bad_val}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arpls_and_polynomial_handle_infinite_overflowing_lambda_and_all_nan() {
+        let spec = spectrum_with_curved_baseline_and_peak(64, None);
+        let y = spec.real();
+
+        // Infinite or NaN lambda -> all-zero finite baseline
+        for bad_lam in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let bl = arpls_baseline(&y, bad_lam, 25);
+            assert_eq!(bl, vec![0.0; y.len()]);
+            let out = subtract_baseline(&spec, BaselineMethod::ArPls, bad_lam);
+            assert_eq!(out.data, spec.data);
+            assert_eq!(out.baseline, None);
+        }
+
+        // Overflowing finite lambda (4.0 * 1e308 would overflow without clamping)
+        let bl_huge = arpls_baseline(&y, 1e308, 25);
+        assert!(bl_huge.iter().all(|v| v.is_finite()));
+        assert_eq!(bl_huge.len(), y.len());
+
+        // All-NaN inputs -> all-zero finite baseline
+        let all_nan = vec![f64::NAN; 64];
+        assert_eq!(arpls_baseline(&all_nan, 1e5, 25), vec![0.0; 64]);
+        assert_eq!(polynomial_baseline(&all_nan, 2, 10), vec![0.0; 64]);
+
+        // Too few finite samples (< 5 for arPLS, <= degree + 1 for polynomial)
+        let mut sparse = vec![f64::NAN; 16];
+        for (i, slot) in sparse.iter_mut().take(4).enumerate() {
+            *slot = i as f64;
+        }
+        assert_eq!(arpls_baseline(&sparse, 1e5, 25), vec![0.0; 16]);
+        assert_eq!(polynomial_baseline(&sparse, 3, 10), vec![0.0; 16]);
     }
 }
