@@ -2,14 +2,13 @@ use super::NmrReadApp;
 use super::io::trigger_save_bytes;
 use super::viewer::NmrSnarlViewer;
 use crate::analysis::{Action, Page};
-use crate::nodes::{NmrNode, WorkflowPreset};
+use crate::nodes::{NmrNode, NodeCategory, PALETTE_NODES, WorkflowPreset};
 use crate::plot::show_plot_dock;
 use egui::{Color32, Ui};
 use egui_snarl::{
     NodeId,
     ui::{SnarlStyle, SnarlWidget},
 };
-use nmr_dsp::BaselineMethod;
 use nmr_io::export::{export_csv, export_peaks_csv};
 use nmr_io::jcamp::write_jcamp_dx;
 use nmr_io::pipe::write_nmrpipe_1d;
@@ -233,139 +232,26 @@ impl NmrReadApp {
                     ui.weak("Click to add onto graph");
                     ui.separator();
 
-                    self.show_palette_sources_and_conditioning(ui);
-                    self.show_palette_spectral_and_outputs(ui);
+                    self.show_palette_categories(ui);
                     self.show_palette_footer(ui);
                 });
             });
     }
 
-    fn show_palette_sources_and_conditioning(&mut self, ui: &mut Ui) {
-        ui.strong("Sources");
-        if ui.button("+ Synthetic 1D FID").clicked() {
-            self.add_node_centered(NmrNode::default_synthetic_ethanol());
-        }
-        if ui.button("+ Synthetic 2D COSY").clicked() {
-            self.add_node_centered(NmrNode::Synthetic2DCosy {
-                rows: 128,
-                cols: 128,
-                noise_sigma: 0.05,
-                seed: 12,
-            });
-        }
-        ui.add_space(6.0);
-
-        ui.strong("Conditioning");
-        if ui.button("+ Digital Filter Removal").clicked() {
-            self.add_node_centered(NmrNode::RemoveDigitalFilter {
-                use_override: false,
-                grpdly_override: 68.0,
-            });
-        }
-        if ui.button("+ DC Offset Removal").clicked() {
-            self.add_node_centered(NmrNode::DcOffset {
-                tail_fraction: 0.15,
-            });
-        }
-        if ui.button("+ Apodization Window").clicked() {
-            self.add_node_centered(NmrNode::default_apodization());
-        }
-        if ui.button("+ Zero Fill").clicked() {
-            self.add_node_centered(NmrNode::ZeroFill { multiplier: 2 });
-        }
-        ui.add_space(6.0);
-
-        ui.strong("Denoising");
-        if ui.button("+ Wavelet Denoise (SWT)").clicked() {
-            self.add_node_centered(NmrNode::default_wavelet());
-        }
-        if ui.button("+ Cadzow Hankel SVD").clicked() {
-            self.add_node_centered(NmrNode::default_cadzow());
-        }
-        if ui.button("+ Savitzky-Golay").clicked() {
-            self.add_node_centered(NmrNode::SavitzkyGolay {
-                half_window: 4,
-                poly_order: 2,
-            });
-        }
-        ui.add_space(6.0);
-    }
-
-    fn show_palette_spectral_and_outputs(&mut self, ui: &mut Ui) {
-        ui.strong("Transform & Spectral");
-        if ui.button("+ 1D FFT").clicked() {
-            self.add_node_centered(NmrNode::Fft1D {
-                half_first_point: true,
-            });
-        }
-        if ui.button("+ 1D IFFT").clicked() {
-            self.add_node_centered(NmrNode::Ifft1D);
-        }
-        if ui.button("+ Phase Correction").clicked() {
-            self.add_node_centered(NmrNode::PhaseCorrect {
-                phi0_deg: 0.0,
-                phi1_deg: 0.0,
-                pivot_frac: 0.5,
-                auto_entropy: true,
-                allow_first_order: false,
-            });
-        }
-        if ui.button("+ Baseline Correction").clicked() {
-            self.add_node_centered(NmrNode::BaselineCorrect {
-                method: BaselineMethod::ArPls,
-                lambda_exp: 6.0,
-                poly_degree: 3,
-            });
-        }
-        if ui.button("+ 2D FFT").clicked() {
-            self.add_node_centered(NmrNode::Fft2D { transform_f1: true });
-        }
-        ui.add_space(6.0);
-
-        ui.strong("Analysis & Output");
-        if ui.button("+ Reference 1D").clicked() {
-            self.add_node_centered(NmrNode::Reference1D {
-                observed: 0.0,
-                target: 0.0,
-                sf_mhz: None,
-            });
-        }
-        if ui.button("+ 2D Slice / Projection").clicked() {
-            self.add_node_centered(NmrNode::Trace2D {
-                axis: nmr_dsp::plane::Axis::F2,
-                fixed_ppm: 4.0,
-                projection: None,
-            });
-        }
-        if ui.button("+ Peak Picking").clicked() {
-            self.add_node_centered(NmrNode::PeakPick {
-                snr_threshold: 6.0,
-                min_separation_pts: 4,
-                use_magnitude: false,
-            });
-        }
-        if ui.button("+ Compare SNR / SSIM").clicked() {
-            self.add_node_centered(NmrNode::CompareMetrics {
-                label: "Comparison".into(),
-            });
-        }
-        if ui.button("+ 1D Spectrum Plot").clicked() {
-            self.add_node_centered(NmrNode::SpectrumPlot1D {
-                label: "Spectrum".into(),
-                visible: true,
-                show_real: true,
-                show_imag: false,
-                show_magnitude: false,
-                show_baseline: false,
-            });
-        }
-        if ui.button("+ 2D Heatmap Plot").clicked() {
-            self.add_node_centered(NmrNode::HeatmapPlot2D {
-                label: "2D Map".into(),
-                visible: true,
-                use_magnitude: true,
-                floor_pct: 5.0,
-            });
+    fn show_palette_categories(&mut self, ui: &mut Ui) {
+        for (idx, &category) in NodeCategory::ALL.iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(6.0);
+            }
+            ui.strong(category.label());
+            for entry in PALETTE_NODES
+                .iter()
+                .filter(|entry| entry.category == category)
+            {
+                if ui.button(format!("+ {}", entry.title)).clicked() {
+                    self.add_node_centered((entry.default_node)());
+                }
+            }
         }
     }
 
