@@ -49,6 +49,20 @@ fn validation_error(node: &NmrNode) -> Option<String> {
         NmrNode::Synthetic2DCosy { rows, cols, .. } if *rows == 0 || *cols == 0 => Some(format!(
             "Invalid parameters: 2D size is {rows}x{cols} (rows and cols must be > 0)"
         )),
+        NmrNode::BaselineCorrect {
+            method: nmr_dsp::BaselineMethod::ArPls,
+            lambda_exp,
+            ..
+        } if !lambda_exp.is_finite() || !(0.0..=15.0).contains(lambda_exp) => Some(format!(
+            "Invalid parameters: log10(lambda) is {lambda_exp} (must be finite and within 0..=15)"
+        )),
+        NmrNode::BaselineCorrect {
+            method: nmr_dsp::BaselineMethod::Polynomial,
+            poly_degree,
+            ..
+        } if *poly_degree == 0 => {
+            Some("Invalid parameters: polynomial degree is 0 (must be >= 1)".into())
+        }
         _ => None,
     }
 }
