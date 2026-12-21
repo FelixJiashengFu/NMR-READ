@@ -18,14 +18,190 @@ pub enum PinKind {
 }
 
 impl PinKind {
-    pub fn color(self) -> egui::Color32 {
+    pub const fn label(self) -> &'static str {
         match self {
-            PinKind::Signal1D => egui::Color32::from_rgb(0x4f, 0xc3, 0xf7), // Cyan-blue
-            PinKind::Signal2D => egui::Color32::from_rgb(0xab, 0x47, 0xbc), // Purple
-            PinKind::PeakList => egui::Color32::from_rgb(0xff, 0xb7, 0x4d), // Amber
+            PinKind::Signal1D => "1D signal",
+            PinKind::Signal2D => "2D signal",
+            PinKind::PeakList => "peak list",
         }
     }
 }
+
+/// Declarative metadata for an input pin on an [`NmrNode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinSpec {
+    pub label: &'static str,
+    pub kind: PinKind,
+    pub required: bool,
+}
+
+impl PinSpec {
+    pub const fn required(label: &'static str, kind: PinKind) -> Self {
+        Self {
+            label,
+            kind,
+            required: true,
+        }
+    }
+
+    pub const fn optional(label: &'static str, kind: PinKind) -> Self {
+        Self {
+            label,
+            kind,
+            required: false,
+        }
+    }
+}
+
+/// Logical palette grouping for user-addable processing nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeCategory {
+    Sources,
+    Conditioning,
+    Denoising,
+    TransformAndSpectral,
+    AnalysisAndOutput,
+}
+
+impl NodeCategory {
+    pub const ALL: &[Self] = &[
+        Self::Sources,
+        Self::Conditioning,
+        Self::Denoising,
+        Self::TransformAndSpectral,
+        Self::AnalysisAndOutput,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sources => "Sources",
+            Self::Conditioning => "Conditioning",
+            Self::Denoising => "Denoising",
+            Self::TransformAndSpectral => "Transform & Spectral",
+            Self::AnalysisAndOutput => "Analysis & Output",
+        }
+    }
+}
+
+/// Descriptor for a palette-visible node entry.
+#[derive(Clone, Copy)]
+pub struct NodeDescriptor {
+    pub category: NodeCategory,
+    pub title: &'static str,
+    pub default_node: fn() -> NmrNode,
+}
+
+/// Static palette descriptor table in display order.
+///
+/// `LoadedDataset1D` and `LoadedDataset2D` are intentionally excluded because
+/// they are created when loading files rather than from clickable palette buttons.
+pub const PALETTE_NODES: &[NodeDescriptor] = &[
+    // --- Sources ---
+    NodeDescriptor {
+        category: NodeCategory::Sources,
+        title: "Synthetic 1D FID",
+        default_node: NmrNode::default_synthetic_ethanol,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Sources,
+        title: "Synthetic 2D COSY",
+        default_node: NmrNode::default_synthetic_2d_cosy,
+    },
+    // --- Conditioning ---
+    NodeDescriptor {
+        category: NodeCategory::Conditioning,
+        title: "Digital Filter Removal",
+        default_node: NmrNode::default_remove_digital_filter,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Conditioning,
+        title: "DC Offset Removal",
+        default_node: NmrNode::default_dc_offset,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Conditioning,
+        title: "Apodization Window",
+        default_node: NmrNode::default_apodization,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Conditioning,
+        title: "Zero Fill",
+        default_node: NmrNode::default_zero_fill,
+    },
+    // --- Denoising ---
+    NodeDescriptor {
+        category: NodeCategory::Denoising,
+        title: "Wavelet Denoise (SWT)",
+        default_node: NmrNode::default_wavelet,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Denoising,
+        title: "Cadzow Hankel SVD",
+        default_node: NmrNode::default_cadzow,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Denoising,
+        title: "Savitzky-Golay Smooth",
+        default_node: NmrNode::default_savitzky_golay,
+    },
+    // --- Transform & Spectral ---
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
+        title: "1D FFT",
+        default_node: NmrNode::default_fft_1d,
+    },
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
+        title: "1D Inverse FFT",
+        default_node: NmrNode::default_ifft_1d,
+    },
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
+        title: "Phase Correction",
+        default_node: NmrNode::default_phase_correct,
+    },
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
+        title: "Baseline Correction",
+        default_node: NmrNode::default_baseline_correct,
+    },
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
+        title: "2D FFT",
+        default_node: NmrNode::default_fft_2d,
+    },
+    // --- Analysis & Output ---
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "Reference 1D Spectrum",
+        default_node: NmrNode::default_reference_1d,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "2D Slice / Projection",
+        default_node: NmrNode::default_trace_2d,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "Peak Picking",
+        default_node: NmrNode::default_peak_pick,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "Compare SNR / SSIM",
+        default_node: NmrNode::default_compare_metrics,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "1D Spectrum Plot",
+        default_node: NmrNode::default_spectrum_plot_1d,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "2D Heatmap Plot",
+        default_node: NmrNode::default_heatmap_plot_2d,
+    },
+];
 
 /// Serializable node definitions for the NMR-READ processing graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,12 +341,24 @@ impl NmrNode {
         }
     }
 
-    pub fn input_pins(&self) -> &'static [(&'static str, PinKind)] {
+    pub fn input_pins(&self) -> &'static [PinSpec] {
+        const NONE: &[PinSpec] = &[];
+        const SIGNAL_1D: &[PinSpec] = &[PinSpec::required("Signal", PinKind::Signal1D)];
+        const MATRIX_2D: &[PinSpec] = &[PinSpec::required("2D Matrix", PinKind::Signal2D)];
+        const COMPARE_METRICS: &[PinSpec] = &[
+            PinSpec::required("Test", PinKind::Signal1D),
+            PinSpec::optional("Reference", PinKind::Signal1D),
+        ];
+        const SPECTRUM_PLOT_1D: &[PinSpec] = &[
+            PinSpec::required("Signal", PinKind::Signal1D),
+            PinSpec::optional("Peaks (opt)", PinKind::PeakList),
+        ];
+
         match self {
             NmrNode::Synthetic1D { .. }
             | NmrNode::Synthetic2DCosy { .. }
             | NmrNode::LoadedDataset1D { .. }
-            | NmrNode::LoadedDataset2D { .. } => &[],
+            | NmrNode::LoadedDataset2D { .. } => NONE,
             NmrNode::RemoveDigitalFilter { .. }
             | NmrNode::DcOffset { .. }
             | NmrNode::Apodization { .. }
@@ -183,18 +371,12 @@ impl NmrNode {
             | NmrNode::Reference1D { .. }
             | NmrNode::PhaseCorrect { .. }
             | NmrNode::BaselineCorrect { .. }
-            | NmrNode::PeakPick { .. } => &[("Signal", PinKind::Signal1D)],
+            | NmrNode::PeakPick { .. } => SIGNAL_1D,
             NmrNode::Trace2D { .. } | NmrNode::Fft2D { .. } | NmrNode::HeatmapPlot2D { .. } => {
-                &[("2D Matrix", PinKind::Signal2D)]
+                MATRIX_2D
             }
-            NmrNode::CompareMetrics { .. } => &[
-                ("Test", PinKind::Signal1D),
-                ("Reference", PinKind::Signal1D),
-            ],
-            NmrNode::SpectrumPlot1D { .. } => &[
-                ("Signal", PinKind::Signal1D),
-                ("Peaks (opt)", PinKind::PeakList),
-            ],
+            NmrNode::CompareMetrics { .. } => COMPARE_METRICS,
+            NmrNode::SpectrumPlot1D { .. } => SPECTRUM_PLOT_1D,
         }
     }
 
@@ -225,6 +407,20 @@ impl NmrNode {
         }
     }
 
+    /// Definite parameter errors that would otherwise panic or silently yield
+    /// empty data (reachable via a hand-edited `.nmrflow.json`, bypassing UI sliders).
+    pub fn validate_params(&self) -> Option<String> {
+        match self {
+            NmrNode::Synthetic1D { points, .. } if *points == 0 => {
+                Some("Invalid parameters: point count is 0".into())
+            }
+            NmrNode::Synthetic2DCosy { rows, cols, .. } if *rows == 0 || *cols == 0 => Some(
+                format!("Invalid parameters: 2D size is {rows}x{cols} (rows and cols must be > 0)"),
+            ),
+            _ => None,
+        }
+    }
+
     pub fn default_synthetic_ethanol() -> Self {
         Self::Synthetic1D {
             preset: SyntheticPreset::Ethanol,
@@ -235,6 +431,42 @@ impl NmrNode {
             noise_sigma: 0.25,
             seed: 42,
         }
+    }
+
+    pub fn default_synthetic_2d_cosy() -> Self {
+        Self::Synthetic2DCosy {
+            rows: 128,
+            cols: 128,
+            noise_sigma: 0.05,
+            seed: 12,
+        }
+    }
+
+    pub fn default_remove_digital_filter() -> Self {
+        Self::RemoveDigitalFilter {
+            use_override: false,
+            grpdly_override: 68.0,
+        }
+    }
+
+    pub fn default_dc_offset() -> Self {
+        Self::DcOffset {
+            tail_fraction: 0.15,
+        }
+    }
+
+    pub fn default_apodization() -> Self {
+        Self::Apodization {
+            config: ApodizationConfig {
+                window: WindowType::Exponential,
+                lb_hz: 0.8,
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn default_zero_fill() -> Self {
+        Self::ZeroFill { multiplier: 2 }
     }
 
     pub fn default_wavelet() -> Self {
@@ -258,13 +490,92 @@ impl NmrNode {
         }
     }
 
-    pub fn default_apodization() -> Self {
-        Self::Apodization {
-            config: ApodizationConfig {
-                window: WindowType::Exponential,
-                lb_hz: 0.8,
-                ..Default::default()
-            },
+    pub fn default_savitzky_golay() -> Self {
+        Self::SavitzkyGolay {
+            half_window: 4,
+            poly_order: 2,
+        }
+    }
+
+    pub fn default_fft_1d() -> Self {
+        Self::Fft1D {
+            half_first_point: true,
+        }
+    }
+
+    pub fn default_ifft_1d() -> Self {
+        Self::Ifft1D
+    }
+
+    pub fn default_phase_correct() -> Self {
+        Self::PhaseCorrect {
+            phi0_deg: 0.0,
+            phi1_deg: 0.0,
+            pivot_frac: 0.5,
+            auto_entropy: true,
+            allow_first_order: false,
+        }
+    }
+
+    pub fn default_baseline_correct() -> Self {
+        Self::BaselineCorrect {
+            method: BaselineMethod::ArPls,
+            lambda_exp: 6.0,
+            poly_degree: 3,
+        }
+    }
+
+    pub fn default_fft_2d() -> Self {
+        Self::Fft2D { transform_f1: true }
+    }
+
+    pub fn default_reference_1d() -> Self {
+        Self::Reference1D {
+            observed: 0.0,
+            target: 0.0,
+            sf_mhz: None,
+        }
+    }
+
+    pub fn default_trace_2d() -> Self {
+        Self::Trace2D {
+            axis: nmr_dsp::plane::Axis::F2,
+            fixed_ppm: 4.0,
+            projection: None,
+        }
+    }
+
+    pub fn default_peak_pick() -> Self {
+        Self::PeakPick {
+            snr_threshold: 6.0,
+            min_separation_pts: 4,
+            use_magnitude: false,
+        }
+    }
+
+    pub fn default_compare_metrics() -> Self {
+        Self::CompareMetrics {
+            label: "Comparison".into(),
+        }
+    }
+
+    pub fn default_spectrum_plot_1d() -> Self {
+        Self::SpectrumPlot1D {
+            label: "Spectrum".into(),
+            visible: true,
+            show_real: true,
+            show_imag: false,
+            show_magnitude: false,
+            show_baseline: false,
+        }
+    }
+
+    pub fn default_heatmap_plot_2d() -> Self {
+        Self::HeatmapPlot2D {
+            label: "2D Map".into(),
+            visible: true,
+            use_magnitude: true,
+            floor_pct: 5.0,
         }
     }
 }
@@ -301,4 +612,97 @@ pub enum WorkflowPreset {
     EthanolIntegration,
     PhaseAndBaseline,
     Cosy2D,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn variant_index(node: &NmrNode) -> usize {
+        match node {
+            NmrNode::Synthetic1D { .. } => 0,
+            NmrNode::Synthetic2DCosy { .. } => 1,
+            NmrNode::LoadedDataset1D { .. } => 2,
+            NmrNode::LoadedDataset2D { .. } => 3,
+            NmrNode::RemoveDigitalFilter { .. } => 4,
+            NmrNode::DcOffset { .. } => 5,
+            NmrNode::Apodization { .. } => 6,
+            NmrNode::ZeroFill { .. } => 7,
+            NmrNode::WaveletDenoise { .. } => 8,
+            NmrNode::CadzowDenoise { .. } => 9,
+            NmrNode::SavitzkyGolay { .. } => 10,
+            NmrNode::Fft1D { .. } => 11,
+            NmrNode::Ifft1D => 12,
+            NmrNode::PhaseCorrect { .. } => 13,
+            NmrNode::BaselineCorrect { .. } => 14,
+            NmrNode::Fft2D { .. } => 15,
+            NmrNode::Reference1D { .. } => 16,
+            NmrNode::Trace2D { .. } => 17,
+            NmrNode::PeakPick { .. } => 18,
+            NmrNode::CompareMetrics { .. } => 19,
+            NmrNode::SpectrumPlot1D { .. } => 20,
+            NmrNode::HeatmapPlot2D { .. } => 21,
+        }
+    }
+
+    #[test]
+    fn palette_descriptors_create_valid_nodes_with_matching_titles() {
+        assert_eq!(PALETTE_NODES.len(), 20);
+        for entry in PALETTE_NODES {
+            let node = (entry.default_node)();
+            assert_eq!(
+                entry.title,
+                node.title(),
+                "palette title must match NmrNode::title()"
+            );
+            assert!(
+                node.validate_params().is_none(),
+                "palette default for '{}' must have valid parameters",
+                entry.title
+            );
+            assert!(
+                !matches!(
+                    node,
+                    NmrNode::LoadedDataset1D { .. } | NmrNode::LoadedDataset2D { .. }
+                ),
+                "loaded dataset nodes must not appear in PALETTE_NODES"
+            );
+        }
+    }
+
+    #[test]
+    fn every_nmr_node_variant_roundtrips_through_serde_json() {
+        let mut all_nodes: Vec<NmrNode> = PALETTE_NODES
+            .iter()
+            .map(|entry| (entry.default_node)())
+            .collect();
+        all_nodes.push(NmrNode::LoadedDataset1D {
+            dataset_key: "sample.fid".into(),
+        });
+        all_nodes.push(NmrNode::LoadedDataset2D {
+            dataset_key: "cosy.ser".into(),
+        });
+
+        let mut seen = [false; 22];
+        for node in &all_nodes {
+            seen[variant_index(node)] = true;
+            let json1 = serde_json::to_value(node).expect("serialize NmrNode");
+            let restored: NmrNode =
+                serde_json::from_value(json1.clone()).expect("deserialize NmrNode");
+            let json2 = serde_json::to_value(&restored).expect("re-serialize NmrNode");
+            assert_eq!(
+                json1,
+                json2,
+                "round-trip JSON mismatch for {}",
+                node.title()
+            );
+            assert_eq!(node.title(), restored.title());
+            assert_eq!(node.input_pins(), restored.input_pins());
+            assert_eq!(node.output_pins(), restored.output_pins());
+        }
+        assert!(
+            seen.iter().all(|&v| v),
+            "test must cover every NmrNode variant"
+        );
+    }
 }
