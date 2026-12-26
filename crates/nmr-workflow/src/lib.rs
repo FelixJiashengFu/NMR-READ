@@ -9,8 +9,8 @@ pub mod nodes;
 pub mod presets;
 
 pub use analysis::{
-    AnalysisPage, AnalysisSettings, ExplorerSettings, IntegralSettings, evaluate_saved_explorers,
-    evaluate_saved_integrals,
+    AnalysisPage, AnalysisSettings, ExplorerSettings, IntegralSettings, OverlayLayer,
+    evaluate_saved_explorers, evaluate_saved_integrals,
 };
 pub use engine::{
     EvalResults, evaluate_document, evaluate_graph, evaluate_graph_incremental,
@@ -21,7 +21,7 @@ pub use graph::{
     WorkflowNode,
 };
 pub use nodes::{
-    NmrNode, NodeCategory, NodeDescriptor, NodeOutput, PALETTE_NODES, PinKind, PinSpec,
-    WorkflowPreset,
+    IntensityScale, NmrNode, NodeCategory, NodeDescriptor, NodeOutput, PALETTE_NODES, PinKind,
+    PinSpec, WorkflowPreset,
 };
 pub use presets::build_preset_graph;

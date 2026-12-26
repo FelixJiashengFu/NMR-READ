@@ -6,6 +6,46 @@ use nmr_dsp::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Intensity transfer curve for 2D heatmap rendering (display only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum IntensityScale {
+    #[default]
+    Linear,
+    Sqrt,
+    Log,
+}
+
+impl IntensityScale {
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Sqrt, Self::Log];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Sqrt => "Sqrt",
+            Self::Log => "Log",
+        }
+    }
+
+    /// Map a normalized intensity `u` in `[0.0, 1.0]` through the selected transfer curve.
+    pub fn apply(self, u: f64) -> f64 {
+        let u = u.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => u,
+            Self::Sqrt => u.sqrt(),
+            // 3-decade logarithmic compression so 0.1% cross-peaks lift to ~10% brightness.
+            Self::Log => (1.0 + 1000.0 * u).ln() / 1001.0_f64.ln(),
+        }
+    }
+}
+
+fn default_ceil_pct() -> f64 {
+    100.0
+}
+
+fn default_opacity() -> f64 {
+    1.0
+}
+
 /// Semantic data type carried across node graph wires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinKind {
@@ -307,6 +347,12 @@ pub enum NmrNode {
         visible: bool,
         use_magnitude: bool,
         floor_pct: f64,
+        #[serde(default = "default_ceil_pct")]
+        ceil_pct: f64,
+        #[serde(default)]
+        scale: IntensityScale,
+        #[serde(default = "default_opacity")]
+        opacity: f64,
     },
 }
 
@@ -617,7 +663,10 @@ impl NmrNode {
             label: "2D Map".into(),
             visible: true,
             use_magnitude: true,
-            floor_pct: 5.0,
+            floor_pct: 2.0,
+            ceil_pct: 100.0,
+            scale: IntensityScale::Linear,
+            opacity: 1.0,
         }
     }
 }
@@ -645,6 +694,9 @@ pub enum NodeOutput {
         visible: bool,
         use_magnitude: bool,
         floor_pct: f64,
+        ceil_pct: f64,
+        scale: IntensityScale,
+        opacity: f64,
     },
 }
 

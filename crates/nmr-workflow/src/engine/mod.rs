@@ -134,17 +134,26 @@ fn same_heatmap_texture(prev: Option<&NodeOutput>, next: Option<&NodeOutput>) ->
                 matrix: prev_m,
                 use_magnitude: prev_mag,
                 floor_pct: prev_floor,
+                ceil_pct: prev_ceil,
+                scale: prev_scale,
+                opacity: prev_opacity,
                 ..
             }),
             Some(NodeOutput::Plot2D {
                 matrix: next_m,
                 use_magnitude: next_mag,
                 floor_pct: next_floor,
+                ceil_pct: next_ceil,
+                scale: next_scale,
+                opacity: next_opacity,
                 ..
             }),
         ) if Arc::ptr_eq(prev_m, next_m)
             && prev_mag == next_mag
             && prev_floor.to_bits() == next_floor.to_bits()
+            && prev_ceil.to_bits() == next_ceil.to_bits()
+            && prev_scale == next_scale
+            && prev_opacity.to_bits() == next_opacity.to_bits()
     )
 }
 

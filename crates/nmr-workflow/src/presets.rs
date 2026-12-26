@@ -1,5 +1,5 @@
 use crate::graph::{InPinId, NodeId, NodePos, OutPinId, WorkflowGraph};
-use crate::nodes::{NmrNode, WorkflowPreset};
+use crate::nodes::{IntensityScale, NmrNode, WorkflowPreset};
 use nmr_dsp::{BaselineMethod, SyntheticPreset};
 
 /// Build ready-to-run workflow presets for immediate exploration.
@@ -256,7 +256,10 @@ fn add_cosy(graph: &mut WorkflowGraph, y: f32) {
             label: "2D COSY Magnitude".into(),
             visible: true,
             use_magnitude: true,
-            floor_pct: 5.0,
+            floor_pct: 2.0,
+            ceil_pct: 100.0,
+            scale: IntensityScale::Linear,
+            opacity: 1.0,
         },
     );
     connect(graph, src, 0, fft2, 0);

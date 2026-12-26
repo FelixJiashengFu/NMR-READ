@@ -129,6 +129,7 @@ impl Analysis {
         });
         self.maps.retain(|id, state| {
             state.invalidate();
+            state.prune_overlays(|ov_id| graph.get_node(NodeId(ov_id)).is_some());
             graph.get_node(NodeId(*id)).is_some()
         });
         for id in [&mut self.spectrum, &mut self.plane] {
@@ -159,7 +160,10 @@ impl Analysis {
             let node_id = NodeId(*id);
             if changed.contains(&node_id) {
                 state.invalidate();
+            } else {
+                state.invalidate_changed_overlays(changed);
             }
+            state.prune_overlays(|ov_id| graph.get_node(NodeId(ov_id)).is_some());
             graph.get_node(node_id).is_some()
         });
         for id in [&mut self.spectrum, &mut self.plane] {
@@ -348,7 +352,31 @@ impl Analysis {
                     .or_default()
                     .show(ui, id, &primary_name, s, &comparisons),
                 NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. } => {
-                    self.maps.entry(id).or_default().show(ui, id, s)
+                    let primary_label = choices
+                        .iter()
+                        .find(|c| c.1 == id)
+                        .map_or("Primary", |c| c.2.as_str());
+                    let overlay_candidates: Vec<explorer::OverlayCandidate<'_>> = choices
+                        .iter()
+                        .filter(|c| c.1 != id)
+                        .filter_map(|(_, oid, name, _)| match eval.outputs.get(&NodeId(*oid)) {
+                            Some(NodeOutput::D2(m) | NodeOutput::Plot2D { matrix: m, .. }) => {
+                                Some(explorer::OverlayCandidate {
+                                    id: *oid,
+                                    label: name.as_str(),
+                                    matrix: m.as_ref(),
+                                })
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    self.maps.entry(id).or_default().show(
+                        ui,
+                        id,
+                        primary_label,
+                        s,
+                        &overlay_candidates,
+                    )
                 }
                 _ => None,
             }

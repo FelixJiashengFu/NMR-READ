@@ -1,7 +1,7 @@
 use super::EvalResults;
 use super::topo::IncomingWires;
 use crate::graph::NodeId;
-use crate::nodes::{NmrNode, NodeOutput};
+use crate::nodes::{IntensityScale, NmrNode, NodeOutput};
 use nmr_core::{Domain, PeakList, Signal1D, Signal2D, compute_metrics};
 use nmr_dsp::{
     apply_apodization, auto_phase_entropy, cadzow_denoise, dc_offset_correction, fft_1d, fft_2d,
@@ -212,7 +212,20 @@ pub(super) fn execute_node(
             visible,
             use_magnitude,
             floor_pct,
-        } => exec_heatmap_plot_2d(node_id, label, *visible, *use_magnitude, *floor_pct, ctx),
+            ceil_pct,
+            scale,
+            opacity,
+        } => exec_heatmap_plot_2d(
+            node_id,
+            label,
+            *visible,
+            *use_magnitude,
+            *floor_pct,
+            *ceil_pct,
+            *scale,
+            *opacity,
+            ctx,
+        ),
     }
 }
 
@@ -367,12 +380,16 @@ fn exec_compare_metrics(node_id: NodeId, ctx: &ExecContext<'_>) -> Option<NodeOu
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_heatmap_plot_2d(
     node_id: NodeId,
     label: &str,
     visible: bool,
     use_magnitude: bool,
     floor_pct: f64,
+    ceil_pct: f64,
+    scale: IntensityScale,
+    opacity: f64,
     ctx: &ExecContext<'_>,
 ) -> Option<NodeOutput> {
     get_in_d2(ctx.incoming, &ctx.results.outputs, node_id, 0).map(|matrix| NodeOutput::Plot2D {
@@ -381,5 +398,8 @@ fn exec_heatmap_plot_2d(
         visible,
         use_magnitude,
         floor_pct,
+        ceil_pct,
+        scale,
+        opacity,
     })
 }

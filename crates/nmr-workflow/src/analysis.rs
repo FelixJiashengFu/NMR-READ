@@ -1,6 +1,6 @@
 use crate::engine::EvalResults;
 use crate::graph::{NodeId, WorkflowGraph};
-use crate::nodes::{NmrNode, NodeOutput};
+use crate::nodes::{IntensityScale, NmrNode, NodeOutput};
 use nmr_core::Domain;
 use nmr_dsp::measure::{MeasureOptions, Measurement, Region, quantify};
 use nmr_dsp::plane::{self, Axis, PlaneConfig, PlaneReport, Projection};
@@ -55,6 +55,27 @@ impl IntegralSettings {
     }
 }
 
+/// Serializable overlay plane configuration saved inside [`ExplorerSettings`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayLayer {
+    pub node_id: usize,
+    pub enabled: bool,
+    pub floor: f64,
+    pub opacity: f64,
+}
+
+impl Default for OverlayLayer {
+    fn default() -> Self {
+        Self {
+            node_id: 0,
+            enabled: true,
+            floor: 2.0,
+            opacity: 0.7,
+        }
+    }
+}
+
 /// Serializable 2D explorer peak-picking and slice settings saved per node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,7 +85,10 @@ pub struct ExplorerSettings {
     pub output: Axis,
     pub mode: Option<Projection>,
     pub floor: f64,
+    pub ceil: f64,
+    pub scale: IntensityScale,
     pub markers: bool,
+    pub overlays: Vec<OverlayLayer>,
 }
 
 impl Default for ExplorerSettings {
@@ -74,8 +98,11 @@ impl Default for ExplorerSettings {
             cursor: None,
             output: Axis::F2,
             mode: None,
-            floor: 5.0,
+            floor: 2.0,
+            ceil: 100.0,
+            scale: IntensityScale::Linear,
             markers: true,
+            overlays: Vec::new(),
         }
     }
 }

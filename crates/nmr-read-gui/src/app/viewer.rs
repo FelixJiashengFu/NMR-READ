@@ -344,19 +344,38 @@ fn show_spectrum_plot_1d_body(
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_heatmap_plot_2d_body(
     ui: &mut Ui,
     label: &mut String,
     visible: &mut bool,
     use_magnitude: &mut bool,
     floor_pct: &mut f64,
+    ceil_pct: &mut f64,
+    scale: &mut crate::plot::IntensityScale,
+    opacity: &mut f64,
 ) -> bool {
-    let mut changed = false;
-    changed |= ui.text_edit_singleline(label).changed();
-    changed |= ui.checkbox(visible, "Visible").changed();
-    changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
+    let mut changed = ui.text_edit_singleline(label).changed();
+    ui.horizontal(|ui| {
+        changed |= ui.checkbox(visible, "Visible").changed();
+        changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Scale");
+        for s in crate::plot::IntensityScale::ALL {
+            if ui.selectable_value(scale, s, s.label()).changed() {
+                changed = true;
+            }
+        }
+    });
     changed |= ui
-        .add(egui::Slider::new(floor_pct, 0.0..=50.0).text("Floor %"))
+        .add(egui::Slider::new(floor_pct, 0.0..=80.0).text("Floor %"))
+        .changed();
+    changed |= ui
+        .add(egui::Slider::new(ceil_pct, 0.5..=100.0).text("Ceil %"))
+        .changed();
+    changed |= ui
+        .add(egui::Slider::new(opacity, 0.05..=1.0).text("Opacity"))
         .changed();
     changed
 }
@@ -557,7 +576,19 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     visible,
                     use_magnitude,
                     floor_pct,
-                } => show_heatmap_plot_2d_body(ui, label, visible, use_magnitude, floor_pct),
+                    ceil_pct,
+                    scale,
+                    opacity,
+                } => show_heatmap_plot_2d_body(
+                    ui,
+                    label,
+                    visible,
+                    use_magnitude,
+                    floor_pct,
+                    ceil_pct,
+                    scale,
+                    opacity,
+                ),
             };
 
             if let Some(err) = self.eval.errors.get(&node_id) {
