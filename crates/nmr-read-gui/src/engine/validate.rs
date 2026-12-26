@@ -43,8 +43,39 @@ fn output_matches(out: &NodeOutput, kind: PinKind) -> bool {
 /// data (reachable via a hand-edited `.nmrflow.json`, bypassing UI sliders).
 fn validation_error(node: &NmrNode) -> Option<String> {
     match node {
-        NmrNode::Synthetic1D { points, .. } if *points == 0 => {
-            Some("Invalid parameters: point count is 0".into())
+        NmrNode::Synthetic1D {
+            points,
+            sf_mhz,
+            sw_ppm,
+            carrier_ppm,
+            noise_sigma,
+            ..
+        } => {
+            if *points == 0 {
+                Some("Invalid parameters: point count is 0".into())
+            } else if !sf_mhz.is_finite() || *sf_mhz <= 0.0 {
+                Some(format!(
+                    "Invalid parameters: spectrometer frequency {sf_mhz} MHz must be finite and > 0"
+                ))
+            } else if !sw_ppm.is_finite() || *sw_ppm <= 0.0 {
+                Some(format!(
+                    "Invalid parameters: sweep width {sw_ppm} ppm must be finite and > 0"
+                ))
+            } else if !(sw_ppm * sf_mhz).is_finite() || (sw_ppm * sf_mhz) <= 0.0 {
+                Some(format!(
+                    "Invalid parameters: sweep width {sw_ppm} ppm at {sf_mhz} MHz must yield a finite positive Hz width"
+                ))
+            } else if !carrier_ppm.is_finite() {
+                Some(format!(
+                    "Invalid parameters: carrier {carrier_ppm} ppm must be finite"
+                ))
+            } else if !noise_sigma.is_finite() || *noise_sigma < 0.0 {
+                Some(format!(
+                    "Invalid parameters: noise sigma {noise_sigma} must be finite and >= 0"
+                ))
+            } else {
+                None
+            }
         }
         NmrNode::Synthetic2DCosy { rows, cols, .. } if *rows == 0 || *cols == 0 => Some(format!(
             "Invalid parameters: 2D size is {rows}x{cols} (rows and cols must be > 0)"
