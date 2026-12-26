@@ -3,6 +3,7 @@ pub mod app;
 pub mod engine;
 pub mod nodes;
 pub mod plot;
+pub mod trace_cache;
 
 pub use app::NmrReadApp;
 

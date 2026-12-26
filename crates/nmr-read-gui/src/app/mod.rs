@@ -587,6 +587,7 @@ impl NmrReadApp {
             self.snarl.get_node(node_id).is_some()
                 && !self.eval.invalidated_textures_2d.contains(&node_id)
         });
+        self.plot_state.traces_1d.clear();
         self.dirty = false;
         ctx.request_repaint();
         // Keep errors visible in the status bar (e.g. after loading a
@@ -973,5 +974,20 @@ mod tests {
         }
         app.refresh_graph(&ctx);
         assert!(!app.plot_state.textures_2d.contains_key(&heatmap.0));
+    }
+
+    #[test]
+    fn refresh_graph_clears_1d_trace_caches() {
+        use crate::trace_cache::TraceChannel;
+
+        let mut app = NmrReadApp::default();
+        let sig = app.first_visible_1d().unwrap().into_owned();
+        app.plot_state
+            .traces_1d
+            .prepare(0, TraceChannel::Real, &sig, None, 1024);
+        assert!(!app.plot_state.traces_1d.is_empty());
+
+        app.refresh_graph(&egui::Context::default());
+        assert!(app.plot_state.traces_1d.is_empty());
     }
 }

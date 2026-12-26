@@ -58,7 +58,7 @@ impl NmrReadApp {
                 ui.separator();
                 if ui.button("⟳ Re-run Graph").clicked() {
                     self.eval.clear_cache();
-                    self.plot_state.textures_2d.clear();
+                    self.plot_state.clear_caches();
                     self.analysis.invalidate(&self.snarl);
                     self.dirty = true;
                 }
