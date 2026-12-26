@@ -86,6 +86,7 @@ impl Default for ExplorerSettings {
 pub struct AnalysisSettings {
     pub page: AnalysisPage,
     pub spectrum: Option<usize>,
+    pub compare_spectra: Vec<usize>,
     pub plane: Option<usize>,
     pub areas: BTreeMap<usize, IntegralSettings>,
     pub maps: BTreeMap<usize, ExplorerSettings>,
