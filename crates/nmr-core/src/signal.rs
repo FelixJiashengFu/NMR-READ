@@ -178,6 +178,155 @@ impl AxisMeta {
     }
 }
 
+/// Indirect-dimension quadrature detection / hypercomplex encoding mode
+/// (Bruker `FnMODE` / `MC2`, Varian `phase`/`f1coef`, NMRPipe `-yMODE`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum QuadratureMode {
+    /// Mode unspecified (Bruker `FnMODE = 0`).
+    #[default]
+    Undefined,
+    /// Magnitude / non-phase-sensitive mode (Bruker `FnMODE = 1`, `MC2 = 0`).
+    Qf,
+    /// Bruker sequential quadrature detection (Bruker `FnMODE = 2`, `MC2 = 1`).
+    Qseq,
+    /// Time-Proportional Phase Incrementation (Bruker `FnMODE = 3`, `MC2 = 2`).
+    Tppi,
+    /// States-Haberkorn hypercomplex (Bruker `FnMODE = 4`, `MC2 = 3`).
+    States,
+    /// States-TPPI hypercomplex with `(-1)^k` sign alternation (Bruker `FnMODE = 5`, `MC2 = 4`).
+    StatesTppi,
+    /// Gradient-selected Echo-Antiecho / Rance-Kay (Bruker `FnMODE = 6`, `MC2 = 5`).
+    EchoAntiecho,
+    /// Custom 8-element Varian/NMRPipe `f1coef` linear combination `[c0..c7]`.
+    Custom([f64; 8]),
+}
+
+impl QuadratureMode {
+    /// Map Bruker `acqu2s` `FnMODE` integer (`0..=6`) into a [`QuadratureMode`].
+    pub fn from_bruker_fnmode(code: i32) -> Self {
+        match code {
+            1 => Self::Qf,
+            2 => Self::Qseq,
+            3 => Self::Tppi,
+            4 => Self::States,
+            5 => Self::StatesTppi,
+            6 => Self::EchoAntiecho,
+            _ => Self::Undefined,
+        }
+    }
+
+    /// Map Bruker `proc2s` `MC2` integer (`0..=5`) into a [`QuadratureMode`].
+    pub fn from_bruker_mc2(code: i32) -> Self {
+        match code {
+            0 => Self::Qf,
+            1 => Self::Qseq,
+            2 => Self::Tppi,
+            3 => Self::States,
+            4 => Self::StatesTppi,
+            5 => Self::EchoAntiecho,
+            _ => Self::Undefined,
+        }
+    }
+
+    /// Default 8-element linear recombination coefficients `[c0..c7]` for paired
+    /// hypercomplex modes, defining:
+    /// `S_cos = (c0 - i*c1)*S0 + (c2 - i*c3)*S1`,
+    /// `S_sin = (c4 - i*c5)*S0 + (c6 - i*c7)*S1`.
+    pub fn default_f1_coef(self) -> Option<[f64; 8]> {
+        match self {
+            Self::States | Self::StatesTppi => Some([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            Self::EchoAntiecho => Some([1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, -1.0]),
+            Self::Custom(coefs) => Some(coefs),
+            Self::Undefined | Self::Qf | Self::Qseq | Self::Tppi => None,
+        }
+    }
+
+    /// Returns `true` if pairs must be sign-alternated by `(-1)^k` along indirect increment `k`
+    /// prior to standard NMR-ordered F1 FFT (Bruker/Varian States-TPPI).
+    pub fn uses_tppi_sign_alt(self) -> bool {
+        matches!(self, Self::StatesTppi)
+    }
+
+    /// Returns `true` if raw `t1` rows arrive as interleaved hypercomplex pairs `(row 2k, row 2k+1)`.
+    pub fn is_hypercomplex_paired(self) -> bool {
+        matches!(
+            self,
+            Self::States | Self::StatesTppi | Self::EchoAntiecho | Self::Custom(_)
+        )
+    }
+}
+
+/// Physical meaning of the arrayed indirect axis in a pseudo-2D NMR experiment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pseudo2DAxisKind {
+    /// Variable relaxation/mixing delay in seconds (e.g. Bruker `vdlist`).
+    DelayS,
+    /// Pulsed-field gradient amplitude in T/m (e.g. Bruker `difflist`, converted from G/cm).
+    GradientTm,
+    /// Integer loop/echo counter (e.g. Bruker `vclist` for CPMG).
+    LoopCount,
+    /// User-defined arrayed variable with label/unit.
+    Custom(String),
+}
+
+/// Stejskal-Tanner pulse sequence geometry for DOSY attenuation (`b`-factor) calculation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DosySequence {
+    /// Monopolar PGSE / PGSTE: `b = (γ σ g δ)^2 (Δ - δ/3)`.
+    #[default]
+    Monopolar,
+    /// Bipolar longitudinal eddy-current delay (`ledbpgp2s`): `b = (γ σ g δ)^2 (Δ - δ/3 - τ/2)`.
+    BipolarLed,
+    /// Convection-compensated double stimulated echo (`dstebpgp3s`):
+    /// `b = (γ σ g · 2 p30)^2 (d20 - 10/3 p30 - 3 d16 - 8 p1)`.
+    Dstebpgp3s,
+}
+
+fn default_gradient_shape_factor() -> f64 {
+    1.0
+}
+
+/// Indirect-axis schedule and timing parameters for pseudo-2D dynamics & diffusion datasets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pseudo2DAxis {
+    pub kind: Pseudo2DAxisKind,
+    pub values: Vec<f64>,
+    /// Effective gradient pulse duration `δ` in seconds (`P[30]` or `2 * P[30]` for bipolar).
+    #[serde(default)]
+    pub little_delta_s: Option<f64>,
+    /// Diffusion time `Δ` in seconds (`D[20]`).
+    #[serde(default)]
+    pub big_delta_s: Option<f64>,
+    /// Bipolar inter-gradient delay `τ` in seconds (`D[16] + 2*P[1]`).
+    #[serde(default)]
+    pub tau_s: Option<f64>,
+    /// Gradient pulse shape factor `σ` (`1.0` rect, `0.9` SMSQ10.100, `2/π` SINE.100).
+    #[serde(default = "default_gradient_shape_factor")]
+    pub gradient_shape_factor: f64,
+    /// Observe-nucleus gyromagnetic ratio `γ` in rad s⁻¹ T⁻¹.
+    #[serde(default)]
+    pub gamma_rad_s_t: Option<f64>,
+    /// DOSY pulse sequence geometry when `kind == Pseudo2DAxisKind::GradientTm`.
+    #[serde(default)]
+    pub dosy_sequence: Option<DosySequence>,
+}
+
+impl Pseudo2DAxis {
+    /// Construct a new pseudo-2D axis with default timing fields.
+    pub fn new(kind: Pseudo2DAxisKind, values: Vec<f64>) -> Self {
+        Self {
+            kind,
+            values,
+            little_delta_s: None,
+            big_delta_s: None,
+            tau_s: None,
+            gradient_shape_factor: default_gradient_shape_factor(),
+            gamma_rad_s_t: None,
+            dosy_sequence: None,
+        }
+    }
+}
+
 /// Acquisition and vendor metadata associated with an NMR dataset.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcquisitionParams {
@@ -192,6 +341,24 @@ pub struct AcquisitionParams {
     pub num_scans: usize,
     /// Raw vendor parameter dictionary for inspection.
     pub vendor_params: BTreeMap<String, String>,
+    /// Deuterated solvent identifier parsed from vendor metadata (e.g. Bruker `SOLVENT`).
+    #[serde(default)]
+    pub solvent: Option<String>,
+    /// Indirect-dimension quadrature detection scheme (Bruker `FnMODE` / Varian `phase`).
+    #[serde(default)]
+    pub quadrature_mode: QuadratureMode,
+    /// Explicit 8-element `f1coef` linear recombination weights overriding `quadrature_mode`.
+    #[serde(default)]
+    pub f1_coef: Option<[f64; 8]>,
+    /// Non-uniform sampling (NUS) 0-based complex increment indices along indirect dimension.
+    #[serde(default)]
+    pub nus_schedule: Option<Vec<usize>>,
+    /// Full uniform indirect grid size (complex points) for NUS reconstruction.
+    #[serde(default)]
+    pub nus_full_points: Option<usize>,
+    /// Arrayed indirect-axis parameters for pseudo-2D relaxation (T1/T2) or diffusion (DOSY).
+    #[serde(default)]
+    pub pseudo_2d: Option<Pseudo2DAxis>,
 }
 
 impl Default for AcquisitionParams {
@@ -204,6 +371,12 @@ impl Default for AcquisitionParams {
             group_delay: None,
             num_scans: 1,
             vendor_params: BTreeMap::new(),
+            solvent: None,
+            quadrature_mode: QuadratureMode::Undefined,
+            f1_coef: None,
+            nus_schedule: None,
+            nus_full_points: None,
+            pseudo_2d: None,
         }
     }
 }
@@ -250,6 +423,26 @@ impl Signal1D {
 
     pub fn magnitude(&self) -> Vec<f64> {
         self.data.iter().map(|c| c.norm()).collect()
+    }
+
+    /// Returns `true` when the signal carries non-zero real energy with effectively zero
+    /// imaginary channel (e.g. Bruker `1r`, real-only JCAMP-DX, or CSV import),
+    /// indicating that Hilbert transform reconstruction is needed before re-phasing.
+    pub fn is_real_only(&self) -> bool {
+        if self.data.is_empty() {
+            return false;
+        }
+        let mut max_re = 0.0_f64;
+        let mut max_im = 0.0_f64;
+        for c in &self.data {
+            if c.re.is_finite() {
+                max_re = max_re.max(c.re.abs());
+            }
+            if c.im.is_finite() {
+                max_im = max_im.max(c.im.abs());
+            }
+        }
+        max_re > 0.0 && max_im <= max_re * 1e-12
     }
 
     /// Set the observing frequency without changing measured coordinates.
@@ -376,6 +569,9 @@ pub struct Signal2D {
     pub f2_domain: Domain,
     pub f1_domain: Domain,
     pub meta: AcquisitionParams,
+    /// Whether Bruker/vendor direct-dimension digital filter group delay has already been removed.
+    #[serde(default)]
+    pub digital_filter_removed: bool,
 }
 
 impl Signal2D {
@@ -387,15 +583,38 @@ impl Signal2D {
         f1_domain: Domain,
         meta: AcquisitionParams,
     ) -> Self {
-        assert_eq!(rows * cols, data.len(), "2D matrix dimension mismatch");
-        Self {
+        Self::try_new(rows, cols, data, f2_domain, f1_domain, meta)
+            .expect("2D matrix dimension mismatch")
+    }
+
+    /// Fallible constructor validating `rows * cols == data.len()` without overflowing or panicking.
+    pub fn try_new(
+        rows: usize,
+        cols: usize,
+        data: Vec<Complex64>,
+        f2_domain: Domain,
+        f1_domain: Domain,
+        meta: AcquisitionParams,
+    ) -> Result<Self, String> {
+        let expected = rows
+            .checked_mul(cols)
+            .ok_or_else(|| format!("2D matrix dimensions overflow: {rows} x {cols}"))?;
+        if expected != data.len() {
+            return Err(format!(
+                "2D matrix dimension mismatch: expected {expected} ({rows} x {cols}), got {}",
+                data.len()
+            ));
+        }
+        let digital_filter_removed = meta.group_delay.is_none_or(|d| d <= 0.0);
+        Ok(Self {
             rows,
             cols,
             data,
             f2_domain,
             f1_domain,
             meta,
-        }
+            digital_filter_removed,
+        })
     }
 
     pub fn row(&self, r: usize) -> &[Complex64] {
@@ -416,6 +635,90 @@ impl Signal2D {
     /// Magnitude values in row-major order (`rows * cols`).
     pub fn magnitude_matrix(&self) -> Vec<f64> {
         self.data.iter().map(|c| c.norm()).collect()
+    }
+
+    /// Returns `true` when the matrix has non-zero real energy and effectively zero imaginary channel.
+    pub fn is_real_only(&self) -> bool {
+        if self.data.is_empty() {
+            return false;
+        }
+        let mut max_re = 0.0_f64;
+        let mut max_im = 0.0_f64;
+        for c in &self.data {
+            if c.re.is_finite() {
+                max_re = max_re.max(c.re.abs());
+            }
+            if c.im.is_finite() {
+                max_im = max_im.max(c.im.abs());
+            }
+        }
+        max_re > 0.0 && max_im <= max_re * 1e-12
+    }
+}
+
+/// Paired cosine/sine 2D interferogram planes after quadrature recombination
+/// (before or after F2 Fourier transformation).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HyperComplex2D {
+    pub cos_plane: Signal2D,
+    pub sin_plane: Signal2D,
+}
+
+impl HyperComplex2D {
+    /// Construct a hypercomplex cosine/sine pair, validating matching `(rows, cols)` dimensions.
+    pub fn try_new(cos_plane: Signal2D, sin_plane: Signal2D) -> Result<Self, String> {
+        if cos_plane.rows != sin_plane.rows || cos_plane.cols != sin_plane.cols {
+            return Err(format!(
+                "HyperComplex2D plane mismatch: cos is {}x{}, sin is {}x{}",
+                cos_plane.rows, cos_plane.cols, sin_plane.rows, sin_plane.cols
+            ));
+        }
+        Ok(Self {
+            cos_plane,
+            sin_plane,
+        })
+    }
+
+    pub fn rows(&self) -> usize {
+        self.cos_plane.rows
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cos_plane.cols
+    }
+}
+
+/// Full four-quadrant 2D frequency-domain hypercomplex representation (`RR`, `RI`, `IR`, `II`)
+/// enabling live interactive F2 and F1 phase correction without re-running FFTs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HyperComplex4Quad {
+    pub rr: Signal2D,
+    pub ri: Signal2D,
+    pub ir: Signal2D,
+    pub ii: Signal2D,
+}
+
+impl HyperComplex4Quad {
+    /// Construct a four-quadrant 2D hypercomplex spectrum, validating matching `(rows, cols)`.
+    pub fn try_new(rr: Signal2D, ri: Signal2D, ir: Signal2D, ii: Signal2D) -> Result<Self, String> {
+        let (rows, cols) = (rr.rows, rr.cols);
+        for (name, plane) in [("ri", &ri), ("ir", &ir), ("ii", &ii)] {
+            if plane.rows != rows || plane.cols != cols {
+                return Err(format!(
+                    "HyperComplex4Quad `{name}` mismatch: expected {rows}x{cols}, got {}x{}",
+                    plane.rows, plane.cols
+                ));
+            }
+        }
+        Ok(Self { rr, ri, ir, ii })
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rr.rows
+    }
+
+    pub fn cols(&self) -> usize {
+        self.rr.cols
     }
 }
 
@@ -500,5 +803,245 @@ mod tests {
         let b = axis(None);
         assert_eq!(b.index_to_hz(0, 1), 0.0);
         assert_eq!(a.index_to_ppm(0, 1), 11.0);
+    }
+
+    #[test]
+    fn quadrature_mode_coefs_and_bruker_mappings() {
+        assert_eq!(QuadratureMode::default(), QuadratureMode::Undefined);
+        assert_eq!(
+            QuadratureMode::from_bruker_fnmode(0),
+            QuadratureMode::Undefined
+        );
+        assert_eq!(QuadratureMode::from_bruker_fnmode(1), QuadratureMode::Qf);
+        assert_eq!(QuadratureMode::from_bruker_fnmode(2), QuadratureMode::Qseq);
+        assert_eq!(QuadratureMode::from_bruker_fnmode(3), QuadratureMode::Tppi);
+        assert_eq!(
+            QuadratureMode::from_bruker_fnmode(4),
+            QuadratureMode::States
+        );
+        assert_eq!(
+            QuadratureMode::from_bruker_fnmode(5),
+            QuadratureMode::StatesTppi
+        );
+        assert_eq!(
+            QuadratureMode::from_bruker_fnmode(6),
+            QuadratureMode::EchoAntiecho
+        );
+        assert_eq!(QuadratureMode::from_bruker_mc2(0), QuadratureMode::Qf);
+        assert_eq!(
+            QuadratureMode::from_bruker_mc2(4),
+            QuadratureMode::StatesTppi
+        );
+        assert_eq!(
+            QuadratureMode::from_bruker_mc2(5),
+            QuadratureMode::EchoAntiecho
+        );
+
+        assert_eq!(
+            QuadratureMode::States.default_f1_coef(),
+            Some([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+        );
+        assert_eq!(
+            QuadratureMode::EchoAntiecho.default_f1_coef(),
+            Some([1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, -1.0])
+        );
+        assert_eq!(QuadratureMode::Tppi.default_f1_coef(), None);
+        assert!(QuadratureMode::StatesTppi.uses_tppi_sign_alt());
+        assert!(!QuadratureMode::States.uses_tppi_sign_alt());
+        assert!(QuadratureMode::EchoAntiecho.is_hypercomplex_paired());
+        assert!(!QuadratureMode::Qf.is_hypercomplex_paired());
+
+        let custom = [1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0];
+        assert_eq!(
+            QuadratureMode::Custom(custom).default_f1_coef(),
+            Some(custom)
+        );
+    }
+
+    #[test]
+    fn signal1d_is_real_only_and_signal2d_try_new() {
+        let empty = Signal1D::new(vec![], Domain::Frequency, AcquisitionParams::default());
+        assert!(!empty.is_real_only());
+
+        let zeros = Signal1D::new(
+            vec![Complex64::new(0.0, 0.0); 8],
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        );
+        assert!(!zeros.is_real_only());
+
+        let real_only = Signal1D::new(
+            vec![Complex64::new(1.0, 0.0), Complex64::new(-2.0, 1e-16)],
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        );
+        assert!(real_only.is_real_only());
+
+        let complex = Signal1D::new(
+            vec![Complex64::new(1.0, 0.25)],
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        );
+        assert!(!complex.is_real_only());
+
+        // Signal2D::try_new validation & overflow guard
+        let err_mismatch = Signal2D::try_new(
+            2,
+            3,
+            vec![Complex64::new(1.0, 0.0); 5],
+            Domain::Time,
+            Domain::Time,
+            AcquisitionParams::default(),
+        );
+        assert!(err_mismatch.is_err());
+
+        let err_overflow = Signal2D::try_new(
+            usize::MAX,
+            2,
+            vec![],
+            Domain::Time,
+            Domain::Time,
+            AcquisitionParams::default(),
+        );
+        assert!(err_overflow.is_err());
+
+        let meta_gd = AcquisitionParams {
+            group_delay: Some(67.98),
+            ..Default::default()
+        };
+        let s2d = Signal2D::try_new(
+            2,
+            3,
+            vec![Complex64::new(1.0, 0.0); 6],
+            Domain::Time,
+            Domain::Time,
+            meta_gd,
+        )
+        .unwrap();
+        assert!(!s2d.digital_filter_removed);
+        assert!(s2d.is_real_only());
+    }
+
+    #[test]
+    fn hypercomplex_planes_validate_dimensions_and_roundtrip() {
+        let p1 = Signal2D::try_new(
+            2,
+            4,
+            vec![Complex64::new(1.0, 0.5); 8],
+            Domain::Frequency,
+            Domain::Time,
+            AcquisitionParams::default(),
+        )
+        .unwrap();
+        let p2 = Signal2D::try_new(
+            2,
+            4,
+            vec![Complex64::new(0.25, -0.5); 8],
+            Domain::Frequency,
+            Domain::Time,
+            AcquisitionParams::default(),
+        )
+        .unwrap();
+        let bad = Signal2D::try_new(
+            3,
+            4,
+            vec![Complex64::new(0.0, 0.0); 12],
+            Domain::Frequency,
+            Domain::Time,
+            AcquisitionParams::default(),
+        )
+        .unwrap();
+
+        assert!(HyperComplex2D::try_new(p1.clone(), bad.clone()).is_err());
+        let hc2 = HyperComplex2D::try_new(p1.clone(), p2.clone()).unwrap();
+        assert_eq!((hc2.rows(), hc2.cols()), (2, 4));
+        let hc2_back: HyperComplex2D =
+            crate::test_serde::from_str(&crate::test_serde::to_string(&hc2).unwrap()).unwrap();
+        assert_eq!(hc2_back.cos_plane.data, hc2.cos_plane.data);
+
+        assert!(HyperComplex4Quad::try_new(p1.clone(), p2.clone(), p1.clone(), bad).is_err());
+        let hc4 = HyperComplex4Quad::try_new(p1.clone(), p2.clone(), p1, p2).unwrap();
+        assert_eq!((hc4.rows(), hc4.cols()), (2, 4));
+        let hc4_back: HyperComplex4Quad =
+            crate::test_serde::from_str(&crate::test_serde::to_string(&hc4).unwrap()).unwrap();
+        assert_eq!(hc4_back.ii.data, hc4.ii.data);
+    }
+
+    #[test]
+    fn legacy_v02_json_deserializes_with_defaults_and_new_fields_roundtrip() {
+        // Legacy v0.2 JSON without solvent, quadrature_mode, f1_coef, nus_*, pseudo_2d, or digital_filter_removed
+        let legacy_meta_json = r#"{
+            "title": "Legacy 1H",
+            "format": "Bruker",
+            "axis": {
+                "nucleus": "1H",
+                "spectrometer_freq_mhz": 400.13,
+                "spectral_width_hz": 8012.82,
+                "offset_ppm": 12.0,
+                "carrier_ppm": 4.7
+            },
+            "indirect_axis": null,
+            "group_delay": 67.98,
+            "num_scans": 16,
+            "vendor_params": {}
+        }"#;
+        let meta: AcquisitionParams = crate::test_serde::from_str(legacy_meta_json).unwrap();
+        assert_eq!(meta.title, "Legacy 1H");
+        assert_eq!(meta.solvent, None);
+        assert_eq!(meta.quadrature_mode, QuadratureMode::Undefined);
+        assert_eq!(meta.f1_coef, None);
+        assert_eq!(meta.nus_schedule, None);
+        assert_eq!(meta.nus_full_points, None);
+        assert_eq!(meta.pseudo_2d, None);
+
+        let legacy_2d_json = format!(
+            r#"{{
+                "rows": 1,
+                "cols": 1,
+                "data": [[1.0, 0.0]],
+                "f2_domain": "Frequency",
+                "f1_domain": "Frequency",
+                "meta": {legacy_meta_json}
+            }}"#
+        );
+        let sig2d: Signal2D = crate::test_serde::from_str(&legacy_2d_json).unwrap();
+        assert!(!sig2d.digital_filter_removed);
+
+        // Full v0.3 round-trip with Pseudo2DAxis + NUS + EchoAntiecho + Custom QuadratureMode
+        let rich = AcquisitionParams {
+            solvent: Some("CDCl3".into()),
+            quadrature_mode: QuadratureMode::EchoAntiecho,
+            f1_coef: Some([1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0]),
+            nus_schedule: Some(vec![0, 1, 3, 7, 12]),
+            nus_full_points: Some(64),
+            pseudo_2d: Some(Pseudo2DAxis {
+                kind: Pseudo2DAxisKind::GradientTm,
+                values: vec![0.02, 0.10, 0.25, 0.45],
+                little_delta_s: Some(0.002),
+                big_delta_s: Some(0.100),
+                tau_s: Some(0.0002),
+                gradient_shape_factor: 0.9,
+                gamma_rad_s_t: Some(2.675_221_874_4e8),
+                dosy_sequence: Some(DosySequence::BipolarLed),
+            }),
+            ..Default::default()
+        };
+        let back: AcquisitionParams =
+            crate::test_serde::from_str(&crate::test_serde::to_string(&rich).unwrap()).unwrap();
+        assert_eq!(back.solvent, rich.solvent);
+        assert_eq!(back.quadrature_mode, rich.quadrature_mode);
+        assert_eq!(back.f1_coef, rich.f1_coef);
+        assert_eq!(back.nus_schedule, rich.nus_schedule);
+        assert_eq!(back.nus_full_points, rich.nus_full_points);
+        assert_eq!(back.pseudo_2d, rich.pseudo_2d);
+
+        let custom_q = QuadratureMode::Custom([1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0]);
+        let custom_q_back: QuadratureMode =
+            crate::test_serde::from_str(&crate::test_serde::to_string(&custom_q).unwrap()).unwrap();
+        assert_eq!(custom_q, custom_q_back);
+
+        let p2d = Pseudo2DAxis::new(Pseudo2DAxisKind::DelayS, vec![0.01, 0.1, 1.0]);
+        assert_eq!(p2d.gradient_shape_factor, 1.0);
+        assert_eq!(p2d.values.len(), 3);
     }
 }
