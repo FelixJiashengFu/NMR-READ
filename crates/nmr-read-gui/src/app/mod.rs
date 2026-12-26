@@ -1,5 +1,6 @@
 mod io;
 mod layout;
+mod metadata;
 mod viewer;
 
 use crate::analysis::{Analysis, Page};
@@ -57,6 +58,7 @@ pub struct NmrReadApp {
     pub eval: EvalResults,
     pub plot_state: PlotViewState,
     analysis: Analysis,
+    pub(super) inspector: metadata::MetadataInspector,
     fit_canvas: bool,
     pub dirty: bool,
     pub status_msg: String,
@@ -79,6 +81,7 @@ impl Default for NmrReadApp {
             eval,
             plot_state: PlotViewState::default(),
             analysis,
+            inspector: metadata::MetadataInspector::default(),
             fit_canvas: true,
             dirty: false,
             status_msg: "Demo  ·  Drop a file or ZIP to analyze your data".into(),

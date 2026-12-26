@@ -55,6 +55,7 @@ pub enum Action {
         fixed_ppm: f64,
         projection: Option<Projection>,
     },
+    Inspect(usize),
 }
 
 impl Analysis {
@@ -256,6 +257,7 @@ impl Analysis {
         if selected.is_none() {
             *selected = Some(choices[0].1);
         }
+        let mut header_action = None;
         ui.add_space(4.);
         let prev_primary = *selected;
         ui.horizontal_wrapped(|ui| {
@@ -279,18 +281,52 @@ impl Analysis {
                         let sf = s
                             .known_sf_mhz()
                             .map_or_else(|| "MHz unconfirmed".into(), |v| format!("{v:.3} MHz"));
+                        let scans = if s.meta.num_scans == 1 {
+                            "1 scan".to_owned()
+                        } else {
+                            format!("{} scans", s.meta.num_scans)
+                        };
                         ui.weak(format!(
-                            "{}   /   {} points   /   {sf}",
+                            "{}   /   {} points   /   {sf}   /   SW {:.1} Hz ({:.2} ppm)   /   {scans}",
                             s.meta.axis.nucleus,
-                            s.len()
+                            s.len(),
+                            s.meta.axis.spectral_width_hz,
+                            s.meta.axis.sw_ppm(),
                         ));
+                        if ui
+                            .small_button("Metadata")
+                            .on_hover_text("Inspect acquisition & vendor parameters")
+                            .clicked()
+                        {
+                            header_action = Some(Action::Inspect(id));
+                        }
                     }
                     Some(NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. }) => {
-                        let f1 = s.meta.indirect_axis.as_ref().map_or("?", |a| &a.nucleus);
+                        let f1_nuc = s.meta.indirect_axis.as_ref().map_or("?", |a| &a.nucleus);
+                        let sw_text = match &s.meta.indirect_axis {
+                            Some(f1) => format!(
+                                "SW F1 {:.2} ppm × F2 {:.2} ppm",
+                                f1.sw_ppm(),
+                                s.meta.axis.sw_ppm()
+                            ),
+                            None => format!("SW F2 {:.2} ppm", s.meta.axis.sw_ppm()),
+                        };
+                        let scans = if s.meta.num_scans == 1 {
+                            "1 scan".to_owned()
+                        } else {
+                            format!("{} scans", s.meta.num_scans)
+                        };
                         ui.weak(format!(
-                            "F1 {f1}  ×  F2 {}   /   {} × {} points",
+                            "F1 {f1_nuc}  ×  F2 {}   /   {} × {} points   /   {sw_text}   /   {scans}",
                             s.meta.axis.nucleus, s.rows, s.cols
                         ));
+                        if ui
+                            .small_button("Metadata")
+                            .on_hover_text("Inspect acquisition & vendor parameters")
+                            .clicked()
+                        {
+                            header_action = Some(Action::Inspect(id));
+                        }
                     }
                     _ => {}
                 }
@@ -312,7 +348,7 @@ impl Analysis {
                 GOLD,
                 "Selected output unavailable. Check missing files or choose another source.",
             );
-            return None;
+            return header_action;
         }
         let primary_name = choices
             .iter()
@@ -344,44 +380,46 @@ impl Analysis {
                 })
                 .collect()
         };
-        ui.push_id(("analysis", two, id), |ui| {
-            match eval.outputs.get(&NodeId(id))? {
-                NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. } => self
-                    .areas
-                    .entry(id)
-                    .or_default()
-                    .show(ui, id, &primary_name, s, &comparisons),
-                NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. } => {
-                    let primary_label = choices
-                        .iter()
-                        .find(|c| c.1 == id)
-                        .map_or("Primary", |c| c.2.as_str());
-                    let overlay_candidates: Vec<explorer::OverlayCandidate<'_>> = choices
-                        .iter()
-                        .filter(|c| c.1 != id)
-                        .filter_map(|(_, oid, name, _)| match eval.outputs.get(&NodeId(*oid)) {
-                            Some(NodeOutput::D2(m) | NodeOutput::Plot2D { matrix: m, .. }) => {
-                                Some(explorer::OverlayCandidate {
-                                    id: *oid,
-                                    label: name.as_str(),
-                                    matrix: m.as_ref(),
-                                })
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    self.maps.entry(id).or_default().show(
-                        ui,
-                        id,
-                        primary_label,
-                        s,
-                        &overlay_candidates,
-                    )
+        let body_action = ui
+            .push_id(("analysis", two, id), |ui| {
+                match eval.outputs.get(&NodeId(id))? {
+                    NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. } => self
+                        .areas
+                        .entry(id)
+                        .or_default()
+                        .show(ui, id, &primary_name, s, &comparisons),
+                    NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. } => {
+                        let primary_label = choices
+                            .iter()
+                            .find(|c| c.1 == id)
+                            .map_or("Primary", |c| c.2.as_str());
+                        let overlay_candidates: Vec<explorer::OverlayCandidate<'_>> = choices
+                            .iter()
+                            .filter(|c| c.1 != id)
+                            .filter_map(|(_, oid, name, _)| match eval.outputs.get(&NodeId(*oid)) {
+                                Some(NodeOutput::D2(m) | NodeOutput::Plot2D { matrix: m, .. }) => {
+                                    Some(explorer::OverlayCandidate {
+                                        id: *oid,
+                                        label: name.as_str(),
+                                        matrix: m.as_ref(),
+                                    })
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        self.maps.entry(id).or_default().show(
+                            ui,
+                            id,
+                            primary_label,
+                            s,
+                            &overlay_candidates,
+                        )
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        })
-        .inner
+            })
+            .inner;
+        header_action.or(body_action)
     }
 
     fn show_compare_bar(
