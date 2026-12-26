@@ -13,12 +13,15 @@ pub use analysis::{
     evaluate_saved_integrals,
 };
 pub use engine::{
-    EvalResults, evaluate_document, evaluate_graph, evaluate_graph_with_clock,
-    register_loaded_dataset,
+    EvalResults, evaluate_document, evaluate_graph, evaluate_graph_incremental,
+    evaluate_graph_incremental_with_clock, evaluate_graph_with_clock, register_loaded_dataset,
 };
 pub use graph::{
     InPinId, LoadedSource, NodeId, NodePos, OutPinId, Wire, WorkflowDocument, WorkflowGraph,
     WorkflowNode,
 };
-pub use nodes::{NmrNode, NodeOutput, PinKind, WorkflowPreset};
+pub use nodes::{
+    NmrNode, NodeCategory, NodeDescriptor, NodeOutput, PALETTE_NODES, PinKind, PinSpec,
+    WorkflowPreset,
+};
 pub use presets::build_preset_graph;

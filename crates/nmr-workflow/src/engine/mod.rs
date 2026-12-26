@@ -3,13 +3,14 @@ mod topo;
 mod validate;
 
 use crate::graph::{NodeId, Wire, WorkflowDocument, WorkflowGraph, WorkflowNode};
-use crate::nodes::NodeOutput;
+use crate::nodes::{NmrNode, NodeOutput};
 use nmr_core::{Signal1D, Signal2D};
 use nmr_io::LoadedDataset;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use exec::{ExecContext, execute_node};
-use topo::{build_incoming_wires, topological_sort};
+use topo::{IncomingWires, build_incoming_wires, topological_sort};
 use validate::validate_node_inputs;
 
 /// Default monotonic/wall clock in milliseconds (returns `0.0` on wasm32; callers
@@ -28,85 +29,324 @@ fn default_now_ms() -> f64 {
     0.0
 }
 
-/// Evaluation results for the entire node graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PinFingerprint {
+    pin_idx: usize,
+    src_node: NodeId,
+    src_version: Option<u64>,
+    src_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NodeFingerprint {
+    params_json: Vec<u8>,
+    dataset_rev: Option<u64>,
+    inputs: Vec<PinFingerprint>,
+}
+
+/// Evaluation results and memoization cache for the node graph.
 #[derive(Default)]
 pub struct EvalResults {
     pub outputs: HashMap<NodeId, NodeOutput>,
     pub timings_ms: HashMap<NodeId, f64>,
     pub errors: HashMap<NodeId, String>,
     pub total_ms: f64,
+    pub output_versions: HashMap<NodeId, u64>,
+    pub changed_nodes: HashSet<NodeId>,
+    pub invalidated_textures_2d: HashSet<NodeId>,
+    fingerprints: HashMap<NodeId, NodeFingerprint>,
+    next_version: u64,
+    dataset_1d_revs: HashMap<String, (Arc<Signal1D>, u64)>,
+    dataset_2d_revs: HashMap<String, (Arc<Signal2D>, u64)>,
+    next_dataset_rev: u64,
+}
+
+impl EvalResults {
+    /// Clear all cached node outputs, errors, timings, and fingerprints so the
+    /// next incremental evaluation re-runs the entire graph from scratch.
+    pub fn clear_cache(&mut self) {
+        self.outputs.clear();
+        self.timings_ms.clear();
+        self.errors.clear();
+        self.output_versions.clear();
+        self.changed_nodes.clear();
+        self.invalidated_textures_2d.clear();
+        self.fingerprints.clear();
+        self.total_ms = 0.0;
+    }
+
+    fn bump_version(&mut self) -> u64 {
+        self.next_version = self.next_version.wrapping_add(1);
+        if self.next_version == 0 {
+            self.next_version = 1;
+        }
+        self.next_version
+    }
+
+    fn resolve_dataset_1d_rev(
+        &mut self,
+        key: &str,
+        datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    ) -> Option<u64> {
+        let Some(current) = datasets_1d.get(key) else {
+            self.dataset_1d_revs.remove(key);
+            return None;
+        };
+        if let Some((cached, rev)) = self.dataset_1d_revs.get(key)
+            && Arc::ptr_eq(cached, current)
+        {
+            return Some(*rev);
+        }
+        self.next_dataset_rev = self.next_dataset_rev.wrapping_add(1);
+        let rev = self.next_dataset_rev;
+        self.dataset_1d_revs
+            .insert(key.to_owned(), (Arc::clone(current), rev));
+        Some(rev)
+    }
+
+    fn resolve_dataset_2d_rev(
+        &mut self,
+        key: &str,
+        datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
+    ) -> Option<u64> {
+        let Some(current) = datasets_2d.get(key) else {
+            self.dataset_2d_revs.remove(key);
+            return None;
+        };
+        if let Some((cached, rev)) = self.dataset_2d_revs.get(key)
+            && Arc::ptr_eq(cached, current)
+        {
+            return Some(*rev);
+        }
+        self.next_dataset_rev = self.next_dataset_rev.wrapping_add(1);
+        let rev = self.next_dataset_rev;
+        self.dataset_2d_revs
+            .insert(key.to_owned(), (Arc::clone(current), rev));
+        Some(rev)
+    }
+}
+
+fn same_heatmap_texture(prev: Option<&NodeOutput>, next: Option<&NodeOutput>) -> bool {
+    matches!(
+        (prev, next),
+        (
+            Some(NodeOutput::Plot2D {
+                matrix: prev_m,
+                use_magnitude: prev_mag,
+                floor_pct: prev_floor,
+                ..
+            }),
+            Some(NodeOutput::Plot2D {
+                matrix: next_m,
+                use_magnitude: next_mag,
+                floor_pct: next_floor,
+                ..
+            }),
+        ) if Arc::ptr_eq(prev_m, next_m)
+            && prev_mag == next_mag
+            && prev_floor.to_bits() == next_floor.to_bits()
+    )
+}
+
+fn compute_node_fingerprint(
+    node_id: NodeId,
+    node: &NmrNode,
+    incoming: &IncomingWires,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
+    results: &mut EvalResults,
+) -> Option<NodeFingerprint> {
+    let params_json = serde_json::to_vec(node).ok()?;
+    let dataset_rev = match node {
+        NmrNode::LoadedDataset1D { dataset_key } => {
+            results.resolve_dataset_1d_rev(dataset_key, datasets_1d)
+        }
+        NmrNode::LoadedDataset2D { dataset_key } => {
+            results.resolve_dataset_2d_rev(dataset_key, datasets_2d)
+        }
+        _ => None,
+    };
+    let mut inputs: Vec<PinFingerprint> = incoming
+        .iter()
+        .filter(|&(&(dst, _), _)| dst == node_id)
+        .map(|(&(_, pin_idx), &src_node)| PinFingerprint {
+            pin_idx,
+            src_node,
+            src_version: results.output_versions.get(&src_node).copied(),
+            src_error: results.errors.get(&src_node).cloned(),
+        })
+        .collect();
+    inputs.sort_by_key(|p| p.pin_idx);
+    Some(NodeFingerprint {
+        params_json,
+        dataset_rev,
+        inputs,
+    })
 }
 
 /// Evaluate all nodes in a `WorkflowGraph` in deterministic topological order.
 pub fn evaluate_graph(
     graph: &WorkflowGraph,
-    datasets_1d: &BTreeMap<String, Signal1D>,
-    datasets_2d: &BTreeMap<String, Signal2D>,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
 ) -> EvalResults {
-    evaluate_nodes(
+    let mut results = EvalResults::default();
+    evaluate_nodes_incremental(
         &graph.nodes,
         &graph.wires,
         datasets_1d,
         datasets_2d,
+        &mut results,
         default_now_ms,
-    )
+    );
+    results
 }
 
 /// Evaluate all nodes in a `WorkflowDocument` in deterministic topological order.
 pub fn evaluate_document(
     doc: &WorkflowDocument,
-    datasets_1d: &BTreeMap<String, Signal1D>,
-    datasets_2d: &BTreeMap<String, Signal2D>,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
 ) -> EvalResults {
-    evaluate_nodes(
+    let mut results = EvalResults::default();
+    evaluate_nodes_incremental(
         &doc.nodes,
         &doc.wires,
         datasets_1d,
         datasets_2d,
+        &mut results,
         default_now_ms,
-    )
+    );
+    results
 }
 
 /// Evaluate all nodes in `graph` using a caller-provided millisecond clock.
 pub fn evaluate_graph_with_clock(
     graph: &WorkflowGraph,
-    datasets_1d: &BTreeMap<String, Signal1D>,
-    datasets_2d: &BTreeMap<String, Signal2D>,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
     now_ms: impl Fn() -> f64,
 ) -> EvalResults {
-    evaluate_nodes(&graph.nodes, &graph.wires, datasets_1d, datasets_2d, now_ms)
+    let mut results = EvalResults::default();
+    evaluate_nodes_incremental(
+        &graph.nodes,
+        &graph.wires,
+        datasets_1d,
+        datasets_2d,
+        &mut results,
+        now_ms,
+    );
+    results
 }
 
-/// Evaluate all nodes in topological order, iteratively (no recursion, so long
-/// chains cannot overflow the stack) and without panicking on cycles.
-///
-/// Nodes in a cycle and nodes downstream of a cycle never evaluate; each gets
-/// an explicit error instead of silently producing no output. Independent
-/// branches still evaluate. Missing required inputs, wrong-kind wires (only
-/// possible via a hand-edited workflow file, since the UI rejects them) and
-/// failed upstreams likewise produce per-node errors that name the cause.
-fn evaluate_nodes(
+/// Incrementally evaluate `graph` in topological order using the default clock.
+pub fn evaluate_graph_incremental(
+    graph: &WorkflowGraph,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
+    results: &mut EvalResults,
+) {
+    evaluate_nodes_incremental(
+        &graph.nodes,
+        &graph.wires,
+        datasets_1d,
+        datasets_2d,
+        results,
+        default_now_ms,
+    );
+}
+
+/// Incrementally evaluate `graph` in topological order using a caller-provided millisecond clock.
+pub fn evaluate_graph_incremental_with_clock(
+    graph: &WorkflowGraph,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
+    results: &mut EvalResults,
+    now_ms: impl Fn() -> f64,
+) {
+    evaluate_nodes_incremental(
+        &graph.nodes,
+        &graph.wires,
+        datasets_1d,
+        datasets_2d,
+        results,
+        now_ms,
+    );
+}
+
+/// Incrementally evaluate all nodes in topological order, reusing cached outputs
+/// and timings from `results` for every node whose input fingerprint is unchanged.
+fn evaluate_nodes_incremental(
     nodes: &BTreeMap<NodeId, WorkflowNode>,
     wires: &[Wire],
-    datasets_1d: &BTreeMap<String, Signal1D>,
-    datasets_2d: &BTreeMap<String, Signal2D>,
+    datasets_1d: &BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &BTreeMap<String, Arc<Signal2D>>,
+    results: &mut EvalResults,
     now_ms: impl Fn() -> f64,
-) -> EvalResults {
+) {
     let t_start = now_ms();
     let incoming = build_incoming_wires(wires);
     let topo = topological_sort(nodes, &incoming);
 
-    let mut results = EvalResults {
-        errors: topo.cycle_errors,
-        ..Default::default()
-    };
+    let mut prev_outputs = std::mem::take(&mut results.outputs);
+    let mut prev_errors = std::mem::take(&mut results.errors);
+    let mut prev_timings = std::mem::take(&mut results.timings_ms);
+    let prev_fingerprints = std::mem::take(&mut results.fingerprints);
+    let mut prev_versions = std::mem::take(&mut results.output_versions);
+    results.changed_nodes.clear();
+    results.invalidated_textures_2d.clear();
+
+    for (cycle_id, err_msg) in topo.cycle_errors {
+        let prev_out = prev_outputs.remove(&cycle_id);
+        let prev_err = prev_errors.remove(&cycle_id);
+        let changed = prev_out.is_some() || prev_err.as_deref() != Some(err_msg.as_str());
+        if changed {
+            results.changed_nodes.insert(cycle_id);
+            if matches!(prev_out, Some(NodeOutput::Plot2D { .. })) {
+                results.invalidated_textures_2d.insert(cycle_id);
+            }
+            let ver = results.bump_version();
+            results.output_versions.insert(cycle_id, ver);
+        } else if let Some(ver) = prev_versions.remove(&cycle_id) {
+            results.output_versions.insert(cycle_id, ver);
+        }
+        results.errors.insert(cycle_id, err_msg);
+    }
 
     for node_id in topo.order {
         let Some(node) = nodes.get(&node_id).map(|n| &n.value) else {
             continue;
         };
+        let fingerprint =
+            compute_node_fingerprint(node_id, node, &incoming, datasets_1d, datasets_2d, results);
+        let cache_hit = fingerprint
+            .as_ref()
+            .zip(prev_fingerprints.get(&node_id))
+            .is_some_and(|(cur, prev)| cur == prev)
+            && prev_versions.contains_key(&node_id);
+
+        if cache_hit {
+            if let Some(out) = prev_outputs.remove(&node_id) {
+                results.outputs.insert(node_id, out);
+            }
+            if let Some(err) = prev_errors.remove(&node_id) {
+                results.errors.insert(node_id, err);
+            }
+            if let Some(ms) = prev_timings.remove(&node_id) {
+                results.timings_ms.insert(node_id, ms);
+            }
+            if let Some(ver) = prev_versions.remove(&node_id) {
+                results.output_versions.insert(node_id, ver);
+            }
+            if let Some(fp) = fingerprint {
+                results.fingerprints.insert(node_id, fp);
+            }
+            continue;
+        }
+
+        let prev_out = prev_outputs.remove(&node_id);
         let t0 = now_ms();
-        let validation = validate_node_inputs(node_id, node, &incoming, &results);
+        let validation = validate_node_inputs(node_id, node, &incoming, results);
 
         let produced = if let Some(err) = validation.blocked_error {
             results.errors.insert(node_id, err);
@@ -119,7 +359,7 @@ fn evaluate_nodes(
                 incoming: &incoming,
                 datasets_1d,
                 datasets_2d,
-                results: &mut results,
+                results,
             };
             execute_node(node_id, node, &mut ctx)
         };
@@ -128,17 +368,35 @@ fn evaluate_nodes(
             results.outputs.insert(node_id, val);
         }
         results.timings_ms.insert(node_id, (now_ms() - t0).max(0.0));
+
+        let ver = results.bump_version();
+        results.output_versions.insert(node_id, ver);
+        results.changed_nodes.insert(node_id);
+        if (matches!(node, NmrNode::HeatmapPlot2D { .. })
+            || matches!(prev_out, Some(NodeOutput::Plot2D { .. })))
+            && !same_heatmap_texture(prev_out.as_ref(), results.outputs.get(&node_id))
+        {
+            results.invalidated_textures_2d.insert(node_id);
+        }
+        if let Some(fp) = fingerprint {
+            results.fingerprints.insert(node_id, fp);
+        }
     }
 
-    results.total_ms = (now_ms() - t_start).max(0.0);
     results
+        .dataset_1d_revs
+        .retain(|k, _| datasets_1d.contains_key(k));
+    results
+        .dataset_2d_revs
+        .retain(|k, _| datasets_2d.contains_key(k));
+    results.total_ms = (now_ms() - t_start).max(0.0);
 }
 
 pub fn register_loaded_dataset(
     name: String,
     ds: LoadedDataset,
-    datasets_1d: &mut BTreeMap<String, Signal1D>,
-    datasets_2d: &mut BTreeMap<String, Signal2D>,
+    datasets_1d: &mut BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &mut BTreeMap<String, Arc<Signal2D>>,
 ) -> (bool, String) {
     // Reopening sample.csv from a second folder must not replace the data
     // already used by existing branches or their integration regions.
@@ -151,11 +409,11 @@ pub fn register_loaded_dataset(
     }
     match ds {
         LoadedDataset::D1(s) => {
-            datasets_1d.insert(name.clone(), s);
+            datasets_1d.insert(name.clone(), Arc::new(s));
             (false, name)
         }
         LoadedDataset::D2(s2) => {
-            datasets_2d.insert(name.clone(), s2);
+            datasets_2d.insert(name.clone(), Arc::new(s2));
             (true, name)
         }
     }
@@ -735,7 +993,8 @@ mod tests {
 
         for bad_node in invalid_nodes {
             let mut graph = WorkflowGraph::new();
-            let src = graph.insert_node(NodePos::new(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+            let src =
+                graph.insert_node(NodePos::new(0.0, 0.0), NmrNode::default_synthetic_ethanol());
             let fft = graph.insert_node(
                 NodePos::new(0.0, 0.0),
                 NmrNode::Fft1D {
@@ -796,5 +1055,414 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].label, "CH3");
         assert!((rows[0].relative.unwrap() - 3.0).abs() < 1e-6);
+    }
+
+    fn build_1d_peak_pipeline(points: usize) -> (WorkflowGraph, [NodeId; 7]) {
+        let mut graph = WorkflowGraph::new();
+        let src = graph.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::Synthetic1D {
+                preset: nmr_dsp::SyntheticPreset::Ethanol,
+                points,
+                sf_mhz: 500.0,
+                sw_ppm: 10.0,
+                carrier_ppm: 5.0,
+                noise_sigma: 0.1,
+                seed: 42,
+            },
+        );
+        let dc = graph.insert_node(
+            NodePos::new(100.0, 0.0),
+            NmrNode::DcOffset { tail_fraction: 0.1 },
+        );
+        let apod = graph.insert_node(NodePos::new(200.0, 0.0), NmrNode::default_apodization());
+        let fft = graph.insert_node(
+            NodePos::new(300.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let baseline = graph.insert_node(
+            NodePos::new(400.0, 0.0),
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::Polynomial,
+                lambda_exp: 6.0,
+                poly_degree: 2,
+            },
+        );
+        let peaks = graph.insert_node(
+            NodePos::new(500.0, 0.0),
+            NmrNode::PeakPick {
+                snr_threshold: 5.0,
+                min_separation_pts: 4,
+                use_magnitude: false,
+            },
+        );
+        let plot = graph.insert_node(
+            NodePos::new(600.0, 0.0),
+            NmrNode::SpectrumPlot1D {
+                label: "Ethanol".into(),
+                visible: true,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+            },
+        );
+        for (a, b, pin) in [
+            (src, dc, 0),
+            (dc, apod, 0),
+            (apod, fft, 0),
+            (fft, baseline, 0),
+            (baseline, peaks, 0),
+            (baseline, plot, 0),
+            (peaks, plot, 1),
+        ] {
+            graph.connect(
+                OutPinId { node: a, output: 0 },
+                InPinId {
+                    node: b,
+                    input: pin,
+                },
+            );
+        }
+        (graph, [src, dc, apod, fft, baseline, peaks, plot])
+    }
+
+    #[test]
+    fn editing_downstream_peak_pick_preserves_upstream_versions_and_arc_buffers() {
+        let (mut graph, [src, dc, apod, fft, baseline, peaks, plot]) = build_1d_peak_pipeline(512);
+        let d1 = BTreeMap::new();
+        let d2 = BTreeMap::new();
+        let mut results = EvalResults::default();
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.errors.is_empty(), "{:?}", results.errors);
+
+        let upstream = [src, dc, apod, fft, baseline];
+        let prev_versions: Vec<u64> = upstream
+            .iter()
+            .map(|id| results.output_versions[id])
+            .collect();
+        let prev_timings: Vec<f64> = upstream.iter().map(|id| results.timings_ms[id]).collect();
+        let prev_peaks_ver = results.output_versions[&peaks];
+        let prev_plot_ver = results.output_versions[&plot];
+        let prev_baseline_arc = match &results.outputs[&baseline] {
+            NodeOutput::D1(s) => Arc::clone(s),
+            _ => panic!("expected D1"),
+        };
+
+        if let Some(NmrNode::PeakPick { snr_threshold, .. }) =
+            graph.nodes.get_mut(&peaks).map(|n| &mut n.value)
+        {
+            *snr_threshold = 12.0;
+        }
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.errors.is_empty(), "{:?}", results.errors);
+
+        for (idx, id) in upstream.iter().enumerate() {
+            assert_eq!(
+                results.output_versions[id], prev_versions[idx],
+                "upstream node #{} must not re-evaluate when PeakPick changes",
+                id.0
+            );
+            assert_eq!(results.timings_ms[id], prev_timings[idx]);
+            assert!(!results.changed_nodes.contains(id));
+        }
+        assert_ne!(results.output_versions[&peaks], prev_peaks_ver);
+        assert_ne!(results.output_versions[&plot], prev_plot_ver);
+        assert_eq!(results.changed_nodes, HashSet::from([peaks, plot]));
+
+        let NodeOutput::D1(cur_baseline_arc) = &results.outputs[&baseline] else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(&prev_baseline_arc, cur_baseline_arc));
+        let NodeOutput::Plot1D { signal, .. } = &results.outputs[&plot] else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(&prev_baseline_arc, signal));
+
+        let fresh = eval(&graph);
+        let (NodeOutput::Peaks(inc_pk), NodeOutput::Peaks(fresh_pk)) =
+            (&results.outputs[&peaks], &fresh.outputs[&peaks])
+        else {
+            panic!()
+        };
+        assert_eq!(inc_pk.peaks.len(), fresh_pk.peaks.len());
+        assert_eq!(inc_pk.noise_sigma, fresh_pk.noise_sigma);
+    }
+
+    #[test]
+    fn spectrum_plot_display_toggles_execute_zero_upstream_dsp_nodes() {
+        let (mut graph, [src, dc, apod, fft, baseline, peaks, plot]) = build_1d_peak_pipeline(256);
+        let d1 = BTreeMap::new();
+        let d2 = BTreeMap::new();
+        let mut results = EvalResults::default();
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+
+        let upstream = [src, dc, apod, fft, baseline, peaks];
+        let prev_versions: Vec<u64> = upstream
+            .iter()
+            .map(|id| results.output_versions[id])
+            .collect();
+
+        for toggle in 0..5 {
+            if let Some(NmrNode::SpectrumPlot1D {
+                visible,
+                show_real,
+                show_imag,
+                show_magnitude,
+                show_baseline,
+                ..
+            }) = graph.nodes.get_mut(&plot).map(|n| &mut n.value)
+            {
+                match toggle {
+                    0 => *show_real = !*show_real,
+                    1 => *show_imag = !*show_imag,
+                    2 => *show_magnitude = !*show_magnitude,
+                    3 => *show_baseline = !*show_baseline,
+                    _ => *visible = !*visible,
+                }
+            }
+            evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+            assert_eq!(results.changed_nodes, HashSet::from([plot]));
+            assert!(results.invalidated_textures_2d.is_empty());
+            for (idx, id) in upstream.iter().enumerate() {
+                assert_eq!(results.output_versions[id], prev_versions[idx]);
+            }
+        }
+    }
+
+    #[test]
+    fn heatmap_texture_invalidation_ignores_visible_and_label_changes() {
+        use nmr_dsp::plane::Axis;
+        let mut graph = build_preset_graph(WorkflowPreset::Cosy2D);
+        let src = graph
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::Synthetic2DCosy { .. }))
+            .unwrap()
+            .0;
+        let fft = graph
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::Fft2D { .. }))
+            .unwrap()
+            .0;
+        let heatmap = graph
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::HeatmapPlot2D { .. }))
+            .unwrap()
+            .0;
+        let trace = graph.insert_node(
+            NodePos::new(400.0, 200.0),
+            NmrNode::Trace2D {
+                axis: Axis::F2,
+                fixed_ppm: 2.0,
+                projection: None,
+            },
+        );
+        graph.connect(
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: trace,
+                input: 0,
+            },
+        );
+
+        let d1 = BTreeMap::new();
+        let d2 = BTreeMap::new();
+        let mut results = EvalResults::default();
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.invalidated_textures_2d.contains(&heatmap));
+
+        let fft_arc = match &results.outputs[&fft] {
+            NodeOutput::D2(m) => Arc::clone(m),
+            _ => panic!(),
+        };
+        let heatmap_arc = match &results.outputs[&heatmap] {
+            NodeOutput::Plot2D { matrix, .. } => Arc::clone(matrix),
+            _ => panic!(),
+        };
+        assert!(Arc::ptr_eq(&fft_arc, &heatmap_arc));
+
+        if let Some(NmrNode::Trace2D { fixed_ppm, .. }) =
+            graph.nodes.get_mut(&trace).map(|n| &mut n.value)
+        {
+            *fixed_ppm = 3.5;
+        }
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert_eq!(results.changed_nodes, HashSet::from([trace]));
+        assert!(results.invalidated_textures_2d.is_empty());
+
+        if let Some(NmrNode::HeatmapPlot2D { visible, label, .. }) =
+            graph.nodes.get_mut(&heatmap).map(|n| &mut n.value)
+        {
+            *visible = false;
+            *label = "Renamed".into();
+        }
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert_eq!(results.changed_nodes, HashSet::from([heatmap]));
+        assert!(results.invalidated_textures_2d.is_empty());
+
+        if let Some(NmrNode::HeatmapPlot2D { floor_pct, .. }) =
+            graph.nodes.get_mut(&heatmap).map(|n| &mut n.value)
+        {
+            *floor_pct = 12.5;
+        }
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.invalidated_textures_2d.contains(&heatmap));
+
+        if let Some(NmrNode::HeatmapPlot2D { use_magnitude, .. }) =
+            graph.nodes.get_mut(&heatmap).map(|n| &mut n.value)
+        {
+            *use_magnitude = !*use_magnitude;
+        }
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.invalidated_textures_2d.contains(&heatmap));
+
+        if let Some(NmrNode::Synthetic2DCosy { seed, .. }) =
+            graph.nodes.get_mut(&src).map(|n| &mut n.value)
+        {
+            *seed += 1;
+        }
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.changed_nodes.contains(&src));
+        assert!(results.changed_nodes.contains(&fft));
+        assert!(results.changed_nodes.contains(&trace));
+        assert!(results.invalidated_textures_2d.contains(&heatmap));
+    }
+
+    #[test]
+    fn cache_invalidates_on_wire_changes_cycles_and_dataset_reloads() {
+        let mut graph = WorkflowGraph::new();
+        let loaded = graph.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::LoadedDataset1D {
+                dataset_key: "sample.fid".into(),
+            },
+        );
+        let fft = graph.insert_node(
+            NodePos::new(100.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let independent =
+            graph.insert_node(NodePos::new(0.0, 200.0), NmrNode::default_synthetic_ethanol());
+        graph.connect(
+            OutPinId {
+                node: loaded,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+
+        let mut d1: BTreeMap<String, Arc<Signal1D>> = BTreeMap::new();
+        let d2: BTreeMap<String, Arc<Signal2D>> = BTreeMap::new();
+        let mut results = EvalResults::default();
+
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(err_of(&results, loaded).contains("not loaded"));
+        let indep_ver = results.output_versions[&independent];
+
+        let sig1 = Arc::new(nmr_dsp::generate_synthetic_fid(
+            nmr_dsp::SyntheticPreset::TwoPeaks,
+            128,
+            500.0,
+            10.0,
+            5.0,
+            0.0,
+            1,
+        ));
+        d1.insert("sample.fid".into(), Arc::clone(&sig1));
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.errors.is_empty(), "{:?}", results.errors);
+        assert_eq!(results.output_versions[&independent], indep_ver);
+        assert!(results.changed_nodes.contains(&loaded));
+        assert!(results.changed_nodes.contains(&fft));
+        let fft_ver_1 = results.output_versions[&fft];
+
+        let sig2 = Arc::new(nmr_dsp::generate_synthetic_fid(
+            nmr_dsp::SyntheticPreset::Ethanol,
+            128,
+            500.0,
+            10.0,
+            5.0,
+            0.0,
+            2,
+        ));
+        d1.insert("sample.fid".into(), Arc::clone(&sig2));
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert_ne!(results.output_versions[&fft], fft_ver_1);
+        assert_eq!(results.output_versions[&independent], indep_ver);
+
+        let loaded_ver = results.output_versions[&loaded];
+        graph.disconnect(
+            OutPinId {
+                node: loaded,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(err_of(&results, fft).contains("Missing required input"));
+        assert_eq!(results.output_versions[&loaded], loaded_ver);
+        assert_eq!(results.output_versions[&independent], indep_ver);
+
+        graph.connect(
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(err_of(&results, fft).contains("Cycle or blocked by cyclic input"));
+        assert_eq!(results.output_versions[&independent], indep_ver);
+
+        graph.disconnect(
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+        graph.connect(
+            OutPinId {
+                node: loaded,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(results.errors.is_empty(), "{:?}", results.errors);
+        assert!(results.outputs.contains_key(&fft));
+
+        graph.nodes.remove(&independent);
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert!(!results.outputs.contains_key(&independent));
+        assert!(!results.output_versions.contains_key(&independent));
+        assert!(!results.fingerprints.contains_key(&independent));
+
+        let prev_loaded_ver = results.output_versions[&loaded];
+        results.clear_cache();
+        evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
+        assert_ne!(results.output_versions[&loaded], prev_loaded_ver);
     }
 }

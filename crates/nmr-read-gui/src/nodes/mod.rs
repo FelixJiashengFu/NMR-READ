@@ -1,5 +1,8 @@
 use egui_snarl::Snarl;
-pub use nmr_workflow::{NmrNode, NodeOutput, PinKind, WorkflowPreset};
+pub use nmr_workflow::{
+    NmrNode, NodeCategory, NodeDescriptor, NodeOutput, PALETTE_NODES, PinKind, PinSpec,
+    WorkflowPreset,
+};
 
 /// UI pin color mapping kept inside `nmr-read-gui` so `nmr-workflow` stays headless.
 pub fn pin_color(kind: PinKind) -> egui::Color32 {

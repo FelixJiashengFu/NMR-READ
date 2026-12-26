@@ -185,7 +185,7 @@ fn run_1d_conditioning_manual_phase_and_poly_baseline_matches_studio() {
         .into_1d()
         .unwrap();
     let mut ds_1d = BTreeMap::new();
-    ds_1d.insert("sample.csv".into(), loaded_fid);
+    ds_1d.insert("sample.csv".into(), std::sync::Arc::new(loaded_fid));
     let studio_eval = evaluate_document(&doc, &ds_1d, &BTreeMap::new());
     assert!(studio_eval.errors.is_empty(), "{:?}", studio_eval.errors);
     let NodeOutput::Plot1D {

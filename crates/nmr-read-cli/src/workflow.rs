@@ -16,6 +16,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 type DynResult<T> = Result<T, Box<dyn Error>>;
 
@@ -353,8 +354,8 @@ fn insert_dataset_for_key(
     key: &str,
     path: &Path,
     expectation: SourceExpectation,
-    datasets_1d: &mut BTreeMap<String, Signal1D>,
-    datasets_2d: &mut BTreeMap<String, Signal2D>,
+    datasets_1d: &mut BTreeMap<String, Arc<Signal1D>>,
+    datasets_2d: &mut BTreeMap<String, Arc<Signal2D>>,
 ) -> Result<(), String> {
     let ds = load_from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
     match ds {
@@ -365,7 +366,7 @@ fn insert_dataset_for_key(
                     path.display()
                 ));
             }
-            datasets_1d.insert(key.to_string(), sig);
+            datasets_1d.insert(key.to_string(), Arc::new(sig));
         }
         LoadedDataset::D2(mat) => {
             if !expectation.needs_2d {
@@ -374,7 +375,7 @@ fn insert_dataset_for_key(
                     path.display()
                 ));
             }
-            datasets_2d.insert(key.to_string(), mat);
+            datasets_2d.insert(key.to_string(), Arc::new(mat));
         }
     }
     Ok(())
@@ -392,7 +393,7 @@ fn select_1d_exports<'a>(
                 signal,
                 visible: true,
                 ..
-            } => Some((id, signal)),
+            } => Some((id, signal.as_ref())),
             _ => None,
         })
         .collect();
@@ -405,7 +406,7 @@ fn select_1d_exports<'a>(
         .outputs
         .iter()
         .filter_map(|(&id, out)| match out {
-            NodeOutput::Plot1D { signal, .. } => Some((id, signal)),
+            NodeOutput::Plot1D { signal, .. } => Some((id, signal.as_ref())),
             _ => None,
         })
         .collect();
@@ -419,7 +420,7 @@ fn select_1d_exports<'a>(
         .outputs
         .iter()
         .filter_map(|(&id, out)| match out {
-            NodeOutput::D1(sig) if !has_outgoing.contains(&id) => Some((id, sig)),
+            NodeOutput::D1(sig) if !has_outgoing.contains(&id) => Some((id, sig.as_ref())),
             _ => None,
         })
         .collect();
@@ -441,8 +442,8 @@ fn execute_sample(
     doc: &WorkflowDocument,
     job: &SampleJob,
     expected: &BTreeMap<String, SourceExpectation>,
-    base_1d: &BTreeMap<String, Signal1D>,
-    base_2d: &BTreeMap<String, Signal2D>,
+    base_1d: &BTreeMap<String, Arc<Signal1D>>,
+    base_2d: &BTreeMap<String, Arc<Signal2D>>,
     out_dir: Option<&Path>,
     format: ExportFormat,
     pending_writes: &mut Vec<(PathBuf, Vec<u8>)>,
@@ -529,7 +530,7 @@ fn execute_sample(
             .outputs
             .iter()
             .filter_map(|(&id, out)| match out {
-                NodeOutput::Peaks(p) => Some((id, p)),
+                NodeOutput::Peaks(p) => Some((id, p.as_ref())),
                 _ => None,
             })
             .collect();
