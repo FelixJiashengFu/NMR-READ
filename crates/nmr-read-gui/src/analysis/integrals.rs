@@ -1,9 +1,10 @@
 use super::{
     Action, CYAN, CompareSpectrum, GOLD, MINT, observe_frequency, spectrum_plot, trace_styled,
 };
+use crate::a11y;
 use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, DragValue, Ui};
-use egui_plot::{Legend, Line, PlotBounds, PlotPoint, PlotPoints, Span, Text, VLine};
+use egui_plot::{Legend, Line, LineStyle, PlotBounds, PlotPoint, PlotPoints, Span, Text, VLine};
 use nmr_core::Signal1D;
 use nmr_dsp::measure::{
     MeasureOptions, Measurement, Region, auto_regions, batch_measurements_csv, check_batch_axis,
@@ -29,6 +30,10 @@ pub(super) struct Integrals {
     regions: Vec<Region>,
     pub(super) opts: MeasureOptions,
     padding: f64,
+    #[serde(skip)]
+    new_from_ppm: f64,
+    #[serde(skip)]
+    new_to_ppm: f64,
     #[serde(skip)]
     start: Option<f64>,
     #[serde(skip)]
@@ -65,6 +70,8 @@ impl Default for Integrals {
             regions: Vec::new(),
             opts: MeasureOptions::default(),
             padding: 0.04,
+            new_from_ppm: 2.0,
+            new_to_ppm: 1.0,
             start: None,
             zoom: None,
             cached: None,
@@ -277,22 +284,31 @@ impl Integrals {
         });
     }
 
+    fn add_region(&mut self, from_ppm: f64, to_ppm: f64) -> bool {
+        if !from_ppm.is_finite() || !to_ppm.is_finite() || (from_ppm - to_ppm).abs() < 1e-10 {
+            self.notice = "From ppm and To ppm must be distinct finite values.".into();
+            return false;
+        }
+        self.remember();
+        let mut n = self.regions.len() + 1;
+        while self.regions.iter().any(|r| r.label == format!("R{n}")) {
+            n += 1;
+        }
+        self.regions.push(Region {
+            label: format!("R{n}"),
+            from_ppm: from_ppm.max(to_ppm),
+            to_ppm: from_ppm.min(to_ppm),
+        });
+        self.selected_region = Some(self.regions.len() - 1);
+        true
+    }
+
     fn click(&mut self, ppm: f64) {
         if let Some(a) = self.start.take() {
             if (ppm - a).abs() < 1e-10 {
                 return;
             }
-            self.remember();
-            let mut n = self.regions.len() + 1;
-            while self.regions.iter().any(|r| r.label == format!("R{n}")) {
-                n += 1;
-            }
-            self.regions.push(Region {
-                label: format!("R{n}"),
-                from_ppm: a.max(ppm),
-                to_ppm: a.min(ppm),
-            });
-            self.selected_region = Some(self.regions.len() - 1);
+            self.add_region(a, ppm);
         } else {
             self.start = Some(ppm);
         }
@@ -321,7 +337,9 @@ impl Integrals {
         let (mut download, reset) = self.show_toolbar(ui, s);
 
         if !self.notice.is_empty() {
-            ui.colored_label(GOLD, &self.notice);
+            a11y::status_banner(ui, ("integrals_notice", id), GOLD, &self.notice);
+        } else {
+            a11y::clear_live_region(ui, ("integrals_notice", id));
         }
         if self.cached_compare.is_none() && !comparisons.is_empty() {
             self.cached_compare = Some(evaluate_comparisons(
@@ -334,11 +352,21 @@ impl Integrals {
         if let Some(entries) = &self.cached_compare {
             for entry in entries {
                 if let Some(err) = &entry.axis_error {
-                    ui.colored_label(Color32::LIGHT_RED, format!("{}: {err}", entry.name));
+                    a11y::error_alert_banner(
+                        ui,
+                        ("integrals_cmp_err", id, entry.id),
+                        &format!("{}: {err}", entry.name),
+                    );
                 } else if !self.regions.is_empty()
                     && let Err(err) = &entry.result
                 {
-                    ui.colored_label(Color32::LIGHT_RED, format!("{}: {err}", entry.name));
+                    a11y::error_alert_banner(
+                        ui,
+                        ("integrals_cmp_err", id, entry.id),
+                        &format!("{}: {err}", entry.name),
+                    );
+                } else {
+                    a11y::clear_live_region(ui, ("integrals_cmp_err", id, entry.id));
                 }
             }
         }
@@ -381,13 +409,12 @@ impl Integrals {
         let mut reset = false;
         let old = self.opts;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Auto regions")
-                .on_hover_text(
-                    "Replace regions with merged windows around positive lines. Undo restores the previous list.",
-                )
-                .clicked()
-            {
+            let auto_resp = a11y::action_button(ui, "Auto regions");
+            a11y::accessible_tooltip(
+                &auto_resp,
+                "Replace regions with merged windows around positive lines. Undo restores the previous list.",
+            );
+            if auto_resp.clicked() {
                 match auto_regions(s, self.opts.snr, self.padding) {
                     Ok(v) if !v.is_empty() => {
                         self.remember();
@@ -416,10 +443,11 @@ impl Integrals {
                     .suffix(" ppm"),
             );
             ui.separator();
-            ui.checkbox(&mut self.opts.local_baseline, "Local baseline")
-                .on_hover_text(
-                    "Subtract the straight line through the two endpoint intensities of each interval.",
-                );
+            let bl_resp = ui.checkbox(&mut self.opts.local_baseline, "Local baseline");
+            a11y::accessible_tooltip(
+                &bl_resp,
+                "Subtract the straight line through the two endpoint intensities of each interval.",
+            );
             observe_frequency(ui, &mut self.opts.sf_mhz);
             ui.separator();
             if let Some((_, value)) = &mut self.opts.reference {
@@ -429,7 +457,7 @@ impl Integrals {
                         .range(0.00001..=1e9)
                         .prefix("Ref = "),
                 );
-                if ui.button("Unlink").clicked() {
+                if a11y::action_button(ui, "Unlink").clicked() {
                     self.opts.reference = None;
                 }
             } else {
@@ -442,16 +470,39 @@ impl Integrals {
                     GOLD,
                     format!("Start {a:.5} ppm   ·   Click the other boundary"),
                 );
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if a11y::action_button(ui, "Cancel").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
                     self.start = None;
                 }
             } else {
                 ui.colored_label(
                     CYAN,
-                    "Click two boundaries on the real spectrum to add a region.",
+                    "Click two boundaries on the real spectrum or enter From/To ppm to add a region.",
                 );
             }
-            reset = ui.button("Full range").clicked();
+            ui.add(
+                DragValue::new(&mut self.new_from_ppm)
+                    .speed(0.01)
+                    .min_decimals(2)
+                    .max_decimals(5)
+                    .prefix("From ")
+                    .suffix(" ppm"),
+            );
+            ui.add(
+                DragValue::new(&mut self.new_to_ppm)
+                    .speed(0.01)
+                    .min_decimals(2)
+                    .max_decimals(5)
+                    .prefix("To ")
+                    .suffix(" ppm"),
+            );
+            if a11y::action_button(ui, "Add region").clicked()
+                && self.add_region(self.new_from_ppm, self.new_to_ppm)
+            {
+                ui.ctx().request_repaint();
+            }
+            reset = a11y::action_button(ui, "Full range").clicked();
             if ui
                 .add_enabled(!self.regions.is_empty(), egui::Button::new("Clear"))
                 .clicked()
@@ -569,77 +620,89 @@ impl Integrals {
             primary_name
         };
         let main_pts = self.trace_cache.get(id, TraceChannel::Real).unwrap_or(&[]);
-        let hit = plot
-            .show(ui, |p| {
-                let hovered_on_plot = p.pointer_coordinate().and_then(|pos| {
-                    let ppm = -pos.x;
-                    self.regions.iter().position(|r| {
-                        let lo = r.from_ppm.min(r.to_ppm);
-                        let hi = r.from_ppm.max(r.to_ppm);
-                        (lo..=hi).contains(&ppm)
-                    })
-                });
-                for (i, r) in self.regions.iter().enumerate() {
-                    let is_ref = self.opts.reference.is_some_and(|(idx, _)| idx == i);
-                    let is_selected = self.selected_region == Some(i);
-                    let is_hovered = hovered_on_plot == Some(i) || self.hovered_region == Some(i);
-                    let color = if is_ref { GOLD } else { MINT };
-                    let (a, b) = (r.from_ppm, r.to_ppm);
-                    if self.regions.len() <= 12 || is_selected || is_hovered {
-                        let caption = self
-                            .cached
-                            .as_ref()
-                            .and_then(|v| v.as_ref().ok())
-                            .and_then(|v| v.get(i))
-                            .and_then(|v| v.relative)
-                            .map_or_else(|| r.label.clone(), |v| format!("{}   {v:.2}", r.label));
-                        p.text(
-                            Text::new(
-                                format!("region {i}"),
-                                PlotPoint::new(-0.5 * (a + b), top * 1.08),
-                                caption,
-                            )
-                            .color(color),
-                        );
-                    }
-                    let fill_alpha = if is_selected || is_hovered {
-                        0.24
+        let plot_resp = plot.show(ui, |p| {
+            let hovered_on_plot = p.pointer_coordinate().and_then(|pos| {
+                let ppm = -pos.x;
+                self.regions.iter().position(|r| {
+                    let lo = r.from_ppm.min(r.to_ppm);
+                    let hi = r.from_ppm.max(r.to_ppm);
+                    (lo..=hi).contains(&ppm)
+                })
+            });
+            for (i, r) in self.regions.iter().enumerate() {
+                let is_ref = self.opts.reference.is_some_and(|(idx, _)| idx == i);
+                let is_selected = self.selected_region == Some(i);
+                let is_hovered = hovered_on_plot == Some(i) || self.hovered_region == Some(i);
+                let color = if is_ref { GOLD } else { MINT };
+                let (a, b) = (r.from_ppm, r.to_ppm);
+                if self.regions.len() <= 12 || is_selected || is_hovered {
+                    let base_caption = self
+                        .cached
+                        .as_ref()
+                        .and_then(|v| v.as_ref().ok())
+                        .and_then(|v| v.get(i))
+                        .and_then(|v| v.relative)
+                        .map_or_else(|| r.label.clone(), |v| format!("{}   {v:.2}", r.label));
+                    let caption = if is_ref {
+                        format!("[Ref] {base_caption}")
                     } else {
-                        0.14
+                        base_caption
                     };
-                    let border_width = if is_selected { 1.8 } else { 1.0 };
-                    p.span(
-                        Span::new(&r.label, -a.max(b)..=-a.min(b))
-                            .fill(color.gamma_multiply(fill_alpha))
-                            .border((border_width, color.gamma_multiply(0.75))),
+                    p.text(
+                        Text::new(
+                            format!("region {i}"),
+                            PlotPoint::new(-0.5 * (a + b), top * 1.08),
+                            caption,
+                        )
+                        .color(color),
                     );
                 }
-                p.line(trace_styled(main_pts, primary_label, CYAN));
-                for cmp in &compatible_comparisons {
-                    if let Some(cpts) = self.trace_cache.get(cmp.id, TraceChannel::Real) {
-                        p.line(trace_styled(cpts, &cmp.name, cmp.color));
-                    }
-                }
-                if let Some(x) = self.start {
-                    p.vline(VLine::new("First limit", -x).color(GOLD));
-                }
-                if let Some((full_bounds, x_only)) = zoom_bounds {
-                    if let Some((min, max)) = full_bounds {
-                        p.set_plot_bounds(PlotBounds::from_min_max(min, max));
-                    } else if let Some((lo, hi)) = x_only {
-                        p.set_plot_bounds_x(lo..=hi);
-                    }
-                }
-                if p.response().double_clicked() {
-                    p.ctx().request_repaint();
-                }
-                if p.response().clicked() {
-                    p.pointer_coordinate().map(|v| -v.x)
+                let fill_alpha = if is_selected || is_hovered {
+                    0.24
+                } else if is_ref {
+                    0.20
                 } else {
-                    None
+                    0.14
+                };
+                let span = Span::new(&r.label, -a.max(b)..=-a.min(b))
+                    .fill(color.gamma_multiply(fill_alpha));
+                let span = if is_ref {
+                    let width = if is_selected { 2.4 } else { 2.0 };
+                    span.border((width, GOLD)).border_style(LineStyle::Solid)
+                } else {
+                    let width = if is_selected { 1.8 } else { 1.2 };
+                    span.border((width, MINT))
+                        .border_style(LineStyle::dashed_dense())
+                };
+                p.span(span);
+            }
+            p.line(trace_styled(main_pts, primary_label, CYAN));
+            for cmp in &compatible_comparisons {
+                if let Some(cpts) = self.trace_cache.get(cmp.id, TraceChannel::Real) {
+                    p.line(trace_styled(cpts, &cmp.name, cmp.color));
                 }
-            })
-            .inner;
+            }
+            if let Some(x) = self.start {
+                p.vline(VLine::new("First limit", -x).color(GOLD));
+            }
+            if let Some((full_bounds, x_only)) = zoom_bounds {
+                if let Some((min, max)) = full_bounds {
+                    p.set_plot_bounds(PlotBounds::from_min_max(min, max));
+                } else if let Some((lo, hi)) = x_only {
+                    p.set_plot_bounds_x(lo..=hi);
+                }
+            }
+            if p.response().double_clicked() {
+                p.ctx().request_repaint();
+            }
+            if p.response().clicked() {
+                p.pointer_coordinate().map(|v| -v.x)
+            } else {
+                None
+            }
+        });
+        a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
+        let hit = plot_resp.inner;
         if let Some(x) = hit
             && (s.meta.axis.index_to_ppm(s.len() - 1, s.len())
                 ..=s.meta.axis.index_to_ppm(0, s.len()))
@@ -662,6 +725,7 @@ impl Integrals {
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{} regions", self.regions.len()));
             if let Ok(rows) = primary_result {
+                a11y::clear_live_region(ui, ("integrals_error", id));
                 let mut export_samples: Vec<(&str, &[Measurement])> =
                     vec![(primary_name, rows.as_slice())];
                 if let Some(entries) = &self.cached_compare {
@@ -674,7 +738,7 @@ impl Integrals {
                     }
                 }
                 let multi = export_samples.len() > 1;
-                if ui.button("Export CSV").clicked() {
+                if a11y::action_button(ui, "Export CSV").clicked() {
                     let csv = if multi {
                         batch_measurements_csv(&export_samples)
                     } else {
@@ -682,7 +746,7 @@ impl Integrals {
                     };
                     download = Some(Action::Export("integrals.csv", csv.into_bytes()));
                 }
-                if ui.button("Export JSON").clicked() {
+                if a11y::action_button(ui, "Export JSON").clicked() {
                     let bytes = if multi {
                         multi_source_json(&export_samples)
                     } else {
@@ -700,7 +764,7 @@ impl Integrals {
                     "Signed area in intensity × ppm. Patterns and line spacings are estimates.",
                 );
             } else if let Err(e) = primary_result {
-                ui.colored_label(Color32::LIGHT_RED, e.as_str());
+                a11y::error_alert_banner(ui, ("integrals_error", id), e.as_str());
             }
         });
         download
@@ -786,7 +850,12 @@ impl Integrals {
                 let row = &rows[region_idx];
                 let color = if row.is_reference { GOLD } else { MINT };
                 col.horizontal(|ui| {
-                    ui.colored_label(color, egui::RichText::new(&row.label).strong());
+                    let heading = if row.is_reference {
+                        format!("[Ref] {}", row.label)
+                    } else {
+                        row.label.clone()
+                    };
+                    ui.colored_label(color, egui::RichText::new(heading).strong());
                     let pattern = match row.suggestion.as_str() {
                         "s" => "Singlet",
                         "d" => "Doublet",
@@ -890,12 +959,21 @@ impl Integrals {
                             ui.strong(h);
                         }
                         ui.end_row();
+                        let region_names = a11y::contextual_region_names(
+                            self.regions.iter().map(|r| r.label.as_str()),
+                        );
                         for (i, r) in self.regions.iter_mut().enumerate() {
+                            let region_name = &region_names[i];
                             let is_selected = self.selected_region == Some(i);
                             ui.push_id(i, |ui| {
-                                if ui
-                                    .radio(self.opts.reference.is_some_and(|(idx, _)| idx == i), "")
-                                    .clicked()
+                                let is_ref = self.opts.reference.is_some_and(|(idx, _)| idx == i);
+                                if a11y::labeled_radio(
+                                    ui,
+                                    is_ref,
+                                    if is_ref { "Ref" } else { "Set" },
+                                    format!("Set {region_name} as reference region"),
+                                )
+                                .clicked()
                                 {
                                     self.opts.reference =
                                         Some((i, self.opts.reference.map_or(1., |(_, n)| n)));
@@ -905,15 +983,22 @@ impl Integrals {
                             let mut row_hovered = false;
                             ui.horizontal(|ui| {
                                 let marker = if is_selected { "●" } else { "○" };
-                                if ui
-                                    .selectable_label(is_selected, marker)
-                                    .on_hover_text("Select region for close-up pin and plot label")
-                                    .clicked()
-                                {
+                                let sel_resp = ui.selectable_label(is_selected, marker);
+                                a11y::set_accessible_name(
+                                    &sel_resp,
+                                    format!("Select {region_name}"),
+                                );
+                                a11y::accessible_tooltip(
+                                    &sel_resp,
+                                    "Select region for close-up pin and plot label",
+                                );
+                                if sel_resp.clicked() {
                                     self.selected_region = if is_selected { None } else { Some(i) };
                                 }
-                                let edit = ui.add(
+                                let edit = a11y::labeled_text_edit(
+                                    ui,
                                     egui::TextEdit::singleline(&mut r.label).desired_width(94.),
+                                    format!("Region name for {region_name}"),
                                 );
                                 if edit.gained_focus() {
                                     self.selected_region = Some(i);
@@ -921,28 +1006,43 @@ impl Integrals {
                                 row_hovered |= edit.hovered();
                                 changed |= edit.changed();
                             });
-                            for v in [&mut r.from_ppm, &mut r.to_ppm] {
-                                let resp = ui.add(
+                            for (bound_label, v) in
+                                [("From ppm", &mut r.from_ppm), ("To ppm", &mut r.to_ppm)]
+                            {
+                                let resp = a11y::labeled_drag_value(
+                                    ui,
                                     DragValue::new(v)
                                         .speed(0.0005)
                                         .min_decimals(4)
                                         .max_decimals(7),
+                                    format!("{bound_label} for {region_name}"),
                                 );
                                 row_hovered |= resp.hovered();
                                 changed |= resp.changed();
                             }
                             if let Some(row) = primary_result.as_ref().ok().and_then(|v| v.get(i)) {
-                                let area_resp = ui
-                                    .monospace(format!("{:.5e}", row.area))
-                                    .on_hover_text(format!(
+                                let area_resp = a11y::focusable_label(
+                                    ui,
+                                    egui::RichText::new(format!("{:.5e}", row.area)).monospace(),
+                                    false,
+                                );
+                                a11y::accessible_tooltip(
+                                    &area_resp,
+                                    format!(
                                         "Integrated {:.6} to {:.6} ppm",
                                         row.from_ppm, row.to_ppm
-                                    ));
+                                    ),
+                                );
                                 row_hovered |= area_resp.hovered();
+                                let rel_text = match (row.is_reference, row.relative) {
+                                    (true, Some(v)) => format!("[Ref] {v:.3}"),
+                                    (true, None) => "[Ref] —".into(),
+                                    (false, Some(v)) => format!("{v:.3}"),
+                                    (false, None) => "—".into(),
+                                };
                                 let rel_resp = ui.colored_label(
                                     if row.is_reference { GOLD } else { MINT },
-                                    row.relative
-                                        .map_or_else(|| "—".into(), |v| format!("{v:.3}")),
+                                    rel_text,
                                 );
                                 row_hovered |= rel_resp.hovered();
                             } else {
@@ -981,7 +1081,13 @@ impl Integrals {
                                 }
                             }
                             if let Some(row) = primary_result.as_ref().ok().and_then(|v| v.get(i)) {
-                                ui.label(row.lines_ppm.len().to_string()).on_hover_text(
+                                let lines_resp = a11y::focusable_label(
+                                    ui,
+                                    row.lines_ppm.len().to_string(),
+                                    false,
+                                );
+                                a11y::accessible_tooltip(
+                                    &lines_resp,
                                     row.lines_ppm
                                         .iter()
                                         .take(50)
@@ -999,13 +1105,23 @@ impl Integrals {
                                     ui.weak("—");
                                 }
                             }
-                            let zoom_btn = ui.small_button("Zoom");
+                            let zoom_btn = a11y::labeled_action_button(
+                                ui,
+                                "Zoom",
+                                format!("Zoom to {region_name}"),
+                            );
                             row_hovered |= zoom_btn.hovered();
                             if zoom_btn.clicked() {
                                 self.zoom = Some((r.from_ppm, r.to_ppm));
                                 self.selected_region = Some(i);
                             }
-                            if ui.small_button("Remove").clicked() {
+                            if a11y::labeled_action_button(
+                                ui,
+                                "Remove",
+                                format!("Remove {region_name}"),
+                            )
+                            .clicked()
+                            {
                                 remove = Some(i);
                             }
                             if row_hovered {
@@ -1201,5 +1317,18 @@ mod tests {
                 .unwrap()
                 .contains("does not fully cover")
         );
+    }
+
+    #[test]
+    fn keyboard_add_region_normalizes_bounds_and_rejects_empty() {
+        let mut a = Integrals::default();
+        assert!(!a.add_region(1.5, 1.5));
+        assert!(a.regions.is_empty());
+
+        assert!(a.add_region(1.1, 1.35));
+        assert_eq!(a.regions.len(), 1);
+        assert_eq!(a.regions[0].label, "R1");
+        assert_eq!(a.regions[0].from_ppm, 1.35);
+        assert_eq!(a.regions[0].to_ppm, 1.1);
     }
 }

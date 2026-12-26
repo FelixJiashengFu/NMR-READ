@@ -1,9 +1,10 @@
+use crate::a11y;
 use crate::engine::EvalResults;
-use crate::nodes::{NmrNode, NodeOutput, pin_color};
+use crate::nodes::{NmrNode, NodeOutput, pin_info};
 use egui::{Color32, Ui};
 use egui_snarl::{
-    InPin, NodeId, OutPin, Snarl,
-    ui::{PinInfo, SnarlPin, SnarlViewer},
+    InPin, InPinId, NodeId, OutPin, OutPinId, Snarl,
+    ui::{SnarlPin, SnarlViewer},
 };
 use nmr_dsp::{
     ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode, WaveletConfig,
@@ -12,11 +13,80 @@ use nmr_dsp::{
 
 pub(super) struct NmrSnarlViewer<'a> {
     pub fit: Option<egui::Rect>,
+    pub view_rect: egui::Rect,
+    pub pan_delta: egui::Vec2,
+    pub zoom_factor: f32,
     pub dirty: &'a mut bool,
     pub status_msg: &'a mut String,
     pub eval: &'a EvalResults,
     pub dataset_keys_1d: Vec<String>,
     pub dataset_keys_2d: Vec<String>,
+}
+
+pub(super) fn apply_canvas_transform(
+    transform: &mut egui::emath::TSTransform,
+    view_rect: egui::Rect,
+    pan_delta: egui::Vec2,
+    zoom_factor: f32,
+) {
+    if pan_delta != egui::Vec2::ZERO {
+        transform.translation += pan_delta;
+    }
+    if (zoom_factor - 1.0).abs() > 1e-4 {
+        let new_scale = (transform.scaling * zoom_factor).clamp(0.2, 2.5);
+        let ratio = new_scale / transform.scaling;
+        let center = view_rect.center().to_vec2();
+        transform.translation = center + (transform.translation - center) * ratio;
+        transform.scaling = new_scale;
+    }
+}
+
+pub(super) fn connect_pins(
+    snarl: &mut Snarl<NmrNode>,
+    from: OutPinId,
+    to: InPinId,
+    status_msg: &mut String,
+) -> bool {
+    if from.node == to.node {
+        *status_msg = "Cannot connect a node to itself: that would create a cycle".into();
+        return false;
+    }
+    let Some((out_label, out_kind)) = snarl
+        .get_node(from.node)
+        .and_then(|n| n.output_pins().get(from.output).copied())
+    else {
+        *status_msg = "Error: Source pin is no longer available".into();
+        return false;
+    };
+    let Some(in_spec) = snarl
+        .get_node(to.node)
+        .and_then(|n| n.input_pins().get(to.input).copied())
+    else {
+        *status_msg = "Error: Target pin is no longer available".into();
+        return false;
+    };
+    if out_kind != in_spec.kind {
+        *status_msg = format!(
+            "Cannot connect '{out_label}' into '{}': pin kinds differ ({} output into {} input)",
+            in_spec.label,
+            out_kind.label(),
+            in_spec.kind.label(),
+        );
+        return false;
+    }
+    let existing: Vec<OutPinId> = snarl
+        .wires()
+        .filter_map(|(out_id, in_id)| (in_id == to).then_some(out_id))
+        .collect();
+    for remote in existing {
+        snarl.disconnect(remote, to);
+    }
+    snarl.connect(from, to);
+    *status_msg = format!(
+        "Connected #{} ({out_label}) → #{} ({})",
+        from.node.0, to.node.0, in_spec.label
+    );
+    true
 }
 
 fn show_synthetic_1d_body(
@@ -27,9 +97,13 @@ fn show_synthetic_1d_body(
     noise_sigma: &mut f64,
 ) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(("syn_preset", node_id))
-        .selected_text(format!("{preset:?}"))
-        .show_ui(ui, |ui| {
+    a11y::labeled_combo_box(
+        ui,
+        ("syn_preset", node_id),
+        "Synthetic 1D preset",
+        format!("{preset:?}"),
+        None,
+        |ui| {
             for p in [
                 SyntheticPreset::Ethanol,
                 SyntheticPreset::Ethylbenzene,
@@ -39,7 +113,8 @@ fn show_synthetic_1d_body(
                     changed = true;
                 }
             }
-        });
+        },
+    );
     changed |= ui
         .add(
             egui::Slider::new(points, 128..=65536)
@@ -92,9 +167,13 @@ fn show_remove_digital_filter_body(
 
 fn show_apodization_body(ui: &mut Ui, node_id: NodeId, config: &mut ApodizationConfig) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(("apod", node_id))
-        .selected_text(format!("{:?}", config.window))
-        .show_ui(ui, |ui| {
+    a11y::labeled_combo_box(
+        ui,
+        ("apod", node_id),
+        "Apodization window",
+        format!("{:?}", config.window),
+        None,
+        |ui| {
             for w in [
                 WindowType::Exponential,
                 WindowType::LorentzToGauss,
@@ -109,7 +188,8 @@ fn show_apodization_body(ui: &mut Ui, node_id: NodeId, config: &mut ApodizationC
                     changed = true;
                 }
             }
-        });
+        },
+    );
     changed |= ui
         .add(egui::Slider::new(&mut config.lb_hz, -5.0..=15.0).text("LB (Hz)"))
         .changed();
@@ -118,9 +198,13 @@ fn show_apodization_body(ui: &mut Ui, node_id: NodeId, config: &mut ApodizationC
 
 fn show_wavelet_denoise_body(ui: &mut Ui, node_id: NodeId, config: &mut WaveletConfig) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(("wav_fam", node_id))
-        .selected_text(format!("{:?}", config.family))
-        .show_ui(ui, |ui| {
+    a11y::labeled_combo_box(
+        ui,
+        ("wav_fam", node_id),
+        "Wavelet family",
+        format!("{:?}", config.family),
+        None,
+        |ui| {
             for f in [
                 WaveletFamily::Haar,
                 WaveletFamily::Db2,
@@ -135,10 +219,15 @@ fn show_wavelet_denoise_body(ui: &mut Ui, node_id: NodeId, config: &mut WaveletC
                     changed = true;
                 }
             }
-        });
-    egui::ComboBox::from_id_salt(("wav_mode", node_id))
-        .selected_text(format!("{:?}", config.mode))
-        .show_ui(ui, |ui| {
+        },
+    );
+    a11y::labeled_combo_box(
+        ui,
+        ("wav_mode", node_id),
+        "Wavelet threshold mode",
+        format!("{:?}", config.mode),
+        None,
+        |ui| {
             for m in [
                 ThresholdMode::Soft,
                 ThresholdMode::Hard,
@@ -151,7 +240,8 @@ fn show_wavelet_denoise_body(ui: &mut Ui, node_id: NodeId, config: &mut WaveletC
                     changed = true;
                 }
             }
-        });
+        },
+    );
     changed |= ui
         .add(egui::Slider::new(&mut config.levels, 1..=7).text("Levels"))
         .changed();
@@ -266,15 +356,20 @@ fn show_baseline_correct_body(
     poly_degree: &mut usize,
 ) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(("bl_method", node_id))
-        .selected_text(format!("{method:?}"))
-        .show_ui(ui, |ui| {
+    a11y::labeled_combo_box(
+        ui,
+        ("bl_method", node_id),
+        "Baseline correction method",
+        format!("{method:?}"),
+        None,
+        |ui| {
             for m in [BaselineMethod::ArPls, BaselineMethod::Polynomial] {
                 if ui.selectable_value(method, m, format!("{m:?}")).changed() {
                     changed = true;
                 }
             }
-        });
+        },
+    );
     match method {
         BaselineMethod::ArPls => {
             changed |= ui
@@ -308,7 +403,7 @@ fn show_peak_pick_body(
 }
 
 fn show_compare_metrics_body(ui: &mut Ui, label: &mut String, output: Option<&NodeOutput>) -> bool {
-    let changed = ui.text_edit_singleline(label).changed();
+    let changed = a11y::labeled_text_edit_singleline(ui, label, "Comparison label").changed();
     if let Some(NodeOutput::Metrics(m)) = output {
         ui.colored_label(
             Color32::from_rgb(0x81, 0xc7, 0x84),
@@ -333,13 +428,16 @@ fn show_spectrum_plot_1d_body(
     show_magnitude: &mut bool,
     show_baseline: &mut bool,
 ) -> bool {
-    let mut changed = ui.text_edit_singleline(label).changed();
+    let mut changed =
+        a11y::labeled_text_edit_singleline(ui, label, "1D spectrum plot label").changed();
     ui.horizontal(|ui| {
-        changed |= ui.checkbox(visible, "Vis").changed();
-        changed |= ui.checkbox(show_real, "Re").changed();
-        changed |= ui.checkbox(show_imag, "Im").changed();
-        changed |= ui.checkbox(show_magnitude, "|M|").changed();
-        changed |= ui.checkbox(show_baseline, "BL").changed();
+        changed |= a11y::checkbox_with_accessible_name(ui, visible, "Vis", "Visible").changed();
+        changed |= a11y::checkbox_with_accessible_name(ui, show_real, "Re", "Real").changed();
+        changed |= a11y::checkbox_with_accessible_name(ui, show_imag, "Im", "Imaginary").changed();
+        changed |=
+            a11y::checkbox_with_accessible_name(ui, show_magnitude, "|M|", "Magnitude").changed();
+        changed |=
+            a11y::checkbox_with_accessible_name(ui, show_baseline, "BL", "Baseline").changed();
     });
     changed
 }
@@ -355,7 +453,8 @@ fn show_heatmap_plot_2d_body(
     scale: &mut crate::plot::IntensityScale,
     opacity: &mut f64,
 ) -> bool {
-    let mut changed = ui.text_edit_singleline(label).changed();
+    let mut changed =
+        a11y::labeled_text_edit_singleline(ui, label, "2D heatmap plot label").changed();
     ui.horizontal(|ui| {
         changed |= ui.checkbox(visible, "Visible").changed();
         changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
@@ -383,23 +482,23 @@ fn show_heatmap_plot_2d_body(
 fn show_dataset_selector(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
+    accessible_name: &str,
     dataset_key: &mut String,
     keys: &[String],
 ) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(if dataset_key.is_empty() {
-            "Select..."
-        } else {
-            dataset_key.as_str()
-        })
-        .show_ui(ui, |ui| {
-            for k in keys {
-                if ui.selectable_value(dataset_key, k.clone(), k).changed() {
-                    changed = true;
-                }
+    let selected_text = if dataset_key.is_empty() {
+        "Select...".to_owned()
+    } else {
+        dataset_key.clone()
+    };
+    a11y::labeled_combo_box(ui, id_salt, accessible_name, selected_text, None, |ui| {
+        for k in keys {
+            if ui.selectable_value(dataset_key, k.clone(), k).changed() {
+                changed = true;
             }
-        });
+        }
+    });
     changed
 }
 
@@ -409,23 +508,28 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         transform: &mut egui::emath::TSTransform,
         snarl: &mut Snarl<NmrNode>,
     ) {
-        let Some(view) = self.fit.take() else {
-            return;
-        };
-        let mut bounds = egui::Rect::NOTHING;
-        for (pos, _) in snarl.nodes_pos() {
-            bounds.extend_with(pos);
-            bounds.extend_with(pos + egui::vec2(260., 230.));
+        if let Some(view) = self.fit.take() {
+            let mut bounds = egui::Rect::NOTHING;
+            for (pos, _) in snarl.nodes_pos() {
+                bounds.extend_with(pos);
+                bounds.extend_with(pos + egui::vec2(260., 230.));
+            }
+            if bounds.is_finite() {
+                let scale = ((view.size() - egui::vec2(34., 34.)) / bounds.size())
+                    .min_elem()
+                    .clamp(0.2, 1.1);
+                *transform = egui::emath::TSTransform::new(
+                    view.center().to_vec2() - bounds.center().to_vec2() * scale,
+                    scale,
+                );
+            }
         }
-        if bounds.is_finite() {
-            let scale = ((view.size() - egui::vec2(34., 34.)) / bounds.size())
-                .min_elem()
-                .clamp(0.2, 1.1);
-            *transform = egui::emath::TSTransform::new(
-                view.center().to_vec2() - bounds.center().to_vec2() * scale,
-                scale,
-            );
-        }
+        apply_canvas_transform(
+            transform,
+            self.view_rect,
+            std::mem::take(&mut self.pan_delta),
+            std::mem::replace(&mut self.zoom_factor, 1.0),
+        );
     }
 
     fn title(&mut self, node: &NmrNode) -> String {
@@ -447,8 +551,8 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         snarl: &mut Snarl<NmrNode>,
     ) -> impl SnarlPin + 'static {
         let spec = snarl[pin.id.node].input_pins()[pin.id.input];
-        ui.label(spec.label);
-        PinInfo::circle().with_fill(pin_color(spec.kind))
+        ui.label(format!("{} [{}]", spec.label, spec.kind.short_tag()));
+        pin_info(spec.kind)
     }
 
     fn show_output(
@@ -458,8 +562,8 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         snarl: &mut Snarl<NmrNode>,
     ) -> impl SnarlPin + 'static {
         let (label, kind) = snarl[pin.id.node].output_pins()[pin.id.output];
-        ui.label(label);
-        PinInfo::circle().with_fill(pin_color(kind))
+        ui.label(format!("{label} [{}]", kind.short_tag()));
+        pin_info(kind)
     }
 
     fn has_body(&mut self, _node: &NmrNode) -> bool {
@@ -491,12 +595,20 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     noise_sigma,
                     ..
                 } => show_synthetic_2d_cosy_body(ui, rows, cols, noise_sigma),
-                NmrNode::LoadedDataset1D { dataset_key } => {
-                    show_dataset_selector(ui, ("ds1d", node_id), dataset_key, &self.dataset_keys_1d)
-                }
-                NmrNode::LoadedDataset2D { dataset_key } => {
-                    show_dataset_selector(ui, ("ds2d", node_id), dataset_key, &self.dataset_keys_2d)
-                }
+                NmrNode::LoadedDataset1D { dataset_key } => show_dataset_selector(
+                    ui,
+                    ("ds1d", node_id),
+                    "1D dataset",
+                    dataset_key,
+                    &self.dataset_keys_1d,
+                ),
+                NmrNode::LoadedDataset2D { dataset_key } => show_dataset_selector(
+                    ui,
+                    ("ds2d", node_id),
+                    "2D dataset",
+                    dataset_key,
+                    &self.dataset_keys_2d,
+                ),
                 NmrNode::RemoveDigitalFilter {
                     use_override,
                     grpdly_override,
@@ -592,9 +704,12 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
             };
 
             if let Some(err) = self.eval.errors.get(&node_id) {
-                ui.colored_label(Color32::LIGHT_RED, err);
-            } else if let Some(ms) = self.eval.timings_ms.get(&node_id) {
-                ui.weak(format!("{ms:.2} ms"));
+                a11y::error_alert_banner(ui, ("node_error", node_id), err);
+            } else {
+                a11y::clear_live_region(ui, ("node_error", node_id));
+                if let Some(ms) = self.eval.timings_ms.get(&node_id) {
+                    ui.weak(format!("{ms:.2} ms"));
+                }
             }
         });
         if changed {
@@ -622,27 +737,9 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     }
 
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NmrNode>) {
-        let (out_label, out_kind) = snarl[from.id.node].output_pins()[from.id.output];
-        let in_spec = snarl[to.id.node].input_pins()[to.id.input];
-        if from.id.node == to.id.node {
-            *self.status_msg = "Cannot connect a node to itself: that would create a cycle".into();
-            return;
+        if connect_pins(snarl, from.id, to.id, self.status_msg) {
+            *self.dirty = true;
         }
-        if out_kind != in_spec.kind {
-            // Previously rejected silently; the drag appeared to do nothing.
-            *self.status_msg = format!(
-                "Cannot connect '{out_label}' into '{}': pin kinds differ ({} output into {} input)",
-                in_spec.label,
-                out_kind.label(),
-                in_spec.kind.label(),
-            );
-            return;
-        }
-        for &remote in &to.remotes {
-            snarl.disconnect(remote, to.id);
-        }
-        snarl.connect(from.id, to.id);
-        *self.dirty = true;
     }
 
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NmrNode>) {

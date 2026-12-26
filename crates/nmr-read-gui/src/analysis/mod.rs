@@ -4,6 +4,7 @@ mod explorer;
 mod integrals;
 
 use crate::{
+    a11y,
     engine::EvalResults,
     nodes::{NmrNode, NodeOutput},
 };
@@ -267,14 +268,22 @@ impl Analysis {
                 .iter()
                 .find(|c| Some(c.1) == *selected)
                 .map_or("Select a spectrum", |c| c.2.as_str());
-            egui::ComboBox::from_id_salt(("analysis_source", two))
-                .width(278.0)
-                .selected_text(label)
-                .show_ui(ui, |ui| {
+            a11y::labeled_combo_box(
+                ui,
+                ("analysis_source", two),
+                if two {
+                    "2D spectrum source"
+                } else {
+                    "1D spectrum source"
+                },
+                label,
+                Some(278.0),
+                |ui| {
                     for (_, id, name, _) in &choices {
                         ui.selectable_value(selected, Some(*id), name);
                     }
-                });
+                },
+            );
             if let Some(id) = *selected {
                 match eval.outputs.get(&NodeId(id)) {
                     Some(NodeOutput::D1(s) | NodeOutput::Plot1D { signal: s, .. }) => {
@@ -344,12 +353,15 @@ impl Analysis {
         }
         ui.separator();
         if !choices.iter().any(|c| c.1 == id) {
-            ui.colored_label(
+            a11y::status_banner(
+                ui,
+                ("analysis_unavailable", two),
                 GOLD,
                 "Selected output unavailable. Check missing files or choose another source.",
             );
             return header_action;
         }
+        a11y::clear_live_region(ui, ("analysis_unavailable", two));
         let primary_name = choices
             .iter()
             .find(|c| c.1 == id)
@@ -439,16 +451,20 @@ impl Analysis {
         ui.horizontal_wrapped(|ui| {
             ui.weak("Compare:");
             if !addable.is_empty() {
-                egui::ComboBox::from_id_salt(("compare_add", primary_id))
-                    .width(200.0)
-                    .selected_text("+ Add spectrum...")
-                    .show_ui(ui, |ui| {
+                a11y::labeled_combo_box(
+                    ui,
+                    ("compare_add", primary_id),
+                    "Add comparison spectrum",
+                    "+ Add spectrum...",
+                    Some(200.0),
+                    |ui| {
                         for (_, cid, display, _) in &addable {
                             if ui.selectable_label(false, display).clicked() {
                                 self.compare_spectra.push(*cid);
                             }
                         }
-                    });
+                    },
+                );
             }
             for (idx, &cid) in self.compare_spectra.iter().enumerate() {
                 let color = COMPARE_PALETTE[idx % COMPARE_PALETTE.len()];
@@ -507,13 +523,18 @@ pub fn trace_controls(ui: &mut Ui, axis: &mut Axis, mode: &mut Option<Projection
         (Some(Projection::MaxMagnitude), "Max magnitude"),
         (Some(Projection::Sum), "Complex sum"),
     ];
-    egui::ComboBox::from_id_salt("projection")
-        .selected_text(choices.iter().find(|x| x.0 == *mode).unwrap().1)
-        .show_ui(ui, |ui| {
+    a11y::labeled_combo_box(
+        ui,
+        "projection",
+        "Trace projection mode",
+        choices.iter().find(|x| x.0 == *mode).unwrap().1,
+        None,
+        |ui| {
             for (v, label) in choices {
                 ui.selectable_value(mode, v, label);
             }
-        });
+        },
+    );
     old != (*axis, *mode)
 }
 
@@ -533,11 +554,7 @@ fn trace<'a>(points: &'a [PlotPoint]) -> Line<'a> {
     trace_styled(points, "Intensity", CYAN)
 }
 
-fn trace_styled<'a>(
-    points: &'a [PlotPoint],
-    name: impl Into<String>,
-    color: Color32,
-) -> Line<'a> {
+fn trace_styled<'a>(points: &'a [PlotPoint], name: impl Into<String>, color: Color32) -> Line<'a> {
     Line::new(name.into(), PlotPoints::Borrowed(points))
         .width(1.35)
         .color(color)

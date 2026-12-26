@@ -1,0 +1,13 @@
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    # Scientific math formulas, CLI command templates, and SVG markup in scripts/
+    # frequently exceed 88 characters for readability.
+    "E501",
+]
+
+[lint.per-file-ignores]
+# Single-letter mathematical filter length `l` is standard in the wavelet reference checks.
+"scripts/verify_math.py" = ["E741"]

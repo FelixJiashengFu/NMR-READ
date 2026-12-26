@@ -62,7 +62,8 @@ fn map_in_d1(
     ctx: &ExecContext<'_>,
     f: impl FnOnce(&Signal1D) -> Signal1D,
 ) -> Option<NodeOutput> {
-    get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0).map(|s| NodeOutput::D1(Arc::new(f(&s))))
+    get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0)
+        .map(|s| NodeOutput::D1(Arc::new(f(&s))))
 }
 
 /// Execute a single validated node and return its produced output, recording

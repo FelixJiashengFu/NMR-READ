@@ -1,10 +1,11 @@
 use super::{Action, CYAN, GOLD, MINT, spectrum_plot, trace, trace_controls};
+use crate::a11y;
 use crate::plot::{
     HeatmapStyle, HoverLayer, IntensityScale, TextureCacheKey, build_2d_color_image,
     format_2d_hover, image_axis, layer_swatch_color,
 };
 use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
-use egui::{Color32, DragValue, TextureHandle, TextureOptions, Ui};
+use egui::{DragValue, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HLine, HoverPosition, Plot, PlotImage, PlotPoint, PlotPoints, Points, VLine};
 use egui_snarl::NodeId;
 use nmr_core::{Signal1D, Signal2D};
@@ -71,6 +72,26 @@ fn nearest(first: f64, width: f64, n: usize, ppm: f64) -> Option<usize> {
         .then(|| (i.round() as usize).min(n - 1))
 }
 
+fn nearest_clamped(first: f64, width: f64, n: usize, ppm: f64) -> usize {
+    if n <= 1 || width == 0.0 {
+        return 0;
+    }
+    let i = ((first - ppm) / width).round();
+    (i.clamp(0.0, (n - 1) as f64)) as usize
+}
+
+fn step_cursor(
+    current: (usize, usize),
+    rows: usize,
+    cols: usize,
+    d_row: isize,
+    d_col: isize,
+) -> (usize, usize) {
+    let r = (current.0 as isize + d_row).clamp(0, rows.saturating_sub(1) as isize) as usize;
+    let c = (current.1 as isize + d_col).clamp(0, cols.saturating_sub(1) as isize) as usize;
+    (r, c)
+}
+
 impl Explorer {
     pub fn from_settings(settings: ExplorerSettings) -> Self {
         Self {
@@ -129,9 +150,15 @@ impl Explorer {
     ) -> Option<Action> {
         let mut download = None;
         let Some(a1) = &s.meta.indirect_axis else {
-            ui.colored_label(GOLD, "Missing F1 axis. Cannot position peaks.");
+            a11y::status_banner(
+                ui,
+                ("explorer_missing_f1", id),
+                GOLD,
+                "Missing F1 axis. Cannot position peaks.",
+            );
             return None;
         };
+        a11y::clear_live_region(ui, ("explorer_missing_f1", id));
         let a2 = &s.meta.axis;
         let old = self.cfg;
         let mut reset = false;
@@ -165,14 +192,15 @@ impl Explorer {
                     .prefix("Top "),
             );
             if plane::comparable_axes(s) {
-                ui.add(
+                let mask_resp = ui.add(
                     DragValue::new(&mut self.cfg.exclude_diagonal_ppm)
                         .range(0.0..=1000.)
                         .speed(0.005)
                         .prefix("Mask ±")
                         .suffix(" ppm"),
-                )
-                .on_hover_text(
+                );
+                a11y::accessible_tooltip(
+                    &mask_resp,
                     "Ignore candidate centres close to the diagonal. Zero keeps diagonal peaks.",
                 );
             } else {
@@ -189,9 +217,12 @@ impl Explorer {
             .report
             .get_or_insert_with(|| plane::pick_peaks_2d(s, &self.cfg))
         {
-            Ok(v) => v,
+            Ok(v) => {
+                a11y::clear_live_region(ui, ("explorer_report_error", id));
+                v
+            }
             Err(e) => {
-                ui.colored_label(Color32::LIGHT_RED, *e);
+                a11y::error_alert_banner(ui, ("explorer_report_error", id), e);
                 return None;
             }
         };
@@ -432,7 +463,7 @@ impl Explorer {
             if reset {
                 plot = plot.reset();
             }
-            plot.show(ui, |p| {
+            let plane_resp = plot.show(ui, |p| {
                 p.image(PlotImage::new(
                     "Plane",
                     tex_id,
@@ -475,9 +506,39 @@ impl Explorer {
                     selected = (r, c);
                 }
             });
+            if plane_resp.response.has_focus() {
+                ui.input(|i| {
+                    let step: isize = if i.modifiers.shift { 5 } else { 1 };
+                    let mut d_row = 0;
+                    let mut d_col = 0;
+                    if i.key_pressed(egui::Key::ArrowUp) {
+                        d_row += step;
+                    }
+                    if i.key_pressed(egui::Key::ArrowDown) {
+                        d_row -= step;
+                    }
+                    if i.key_pressed(egui::Key::ArrowRight) {
+                        d_col += step;
+                    }
+                    if i.key_pressed(egui::Key::ArrowLeft) {
+                        d_col -= step;
+                    }
+                    if d_row != 0 || d_col != 0 {
+                        selected = step_cursor(selected, s.rows, s.cols, d_row, d_col);
+                    }
+                });
+            }
+            a11y::draw_focus_ring(
+                ui,
+                plane_resp.response.rect,
+                plane_resp.response.has_focus(),
+            );
             ui.vertical(|ui| {
                 ui.set_width(table_w);
-                ui.colored_label(CYAN, "Click the map or an F1 value to slice");
+                ui.colored_label(
+                    CYAN,
+                    "Click the map, use arrow keys when focused, or edit F1/F2 ppm",
+                );
                 egui::ScrollArea::both()
                     .max_height((height - 30.).max(70.))
                     .show(ui, |ui| {
@@ -519,37 +580,123 @@ impl Explorer {
             }
             ui.ctx().request_repaint();
         }
-        let f1_ppm = a1.index_to_ppm(selected.0, s.rows);
-        let f2_ppm = a2.index_to_ppm(selected.1, s.cols);
+        let mut f1_ppm = a1.index_to_ppm(selected.0, s.rows);
+        let mut f2_ppm = a2.index_to_ppm(selected.1, s.cols);
+        let f1_min = a1.index_to_ppm(s.rows.saturating_sub(1), s.rows);
+        let f1_max = a1.index_to_ppm(0, s.rows);
+        let f2_min = a2.index_to_ppm(s.cols.saturating_sub(1), s.cols);
+        let f2_max = a2.index_to_ppm(0, s.cols);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(GOLD,format!("F1  {f1_ppm:.5}    F2  {f2_ppm:.5} ppm"));
+            let f1_step = a1.bin_width_ppm(s.rows).abs().max(1e-4);
+            let f2_step = a2.bin_width_ppm(s.cols).abs().max(1e-4);
+            if a11y::labeled_drag_value(
+                ui,
+                DragValue::new(&mut f1_ppm)
+                    .speed(f1_step)
+                    .range(f1_min.min(f1_max)..=f1_min.max(f1_max))
+                    .min_decimals(3)
+                    .max_decimals(5)
+                    .prefix("F1 ")
+                    .suffix(" ppm"),
+                "Crosshair F1 chemical shift ppm",
+            )
+            .changed()
+            {
+                let r = nearest_clamped(
+                    a1.index_to_ppm(0, s.rows),
+                    a1.bin_width_ppm(s.rows),
+                    s.rows,
+                    f1_ppm,
+                );
+                selected.0 = r;
+                self.cursor = Some(selected);
+                if self.mode.is_none() {
+                    self.line = None;
+                    self.trace_cache.clear();
+                }
+                f1_ppm = a1.index_to_ppm(selected.0, s.rows);
+                ui.ctx().request_repaint();
+            }
+            if a11y::labeled_drag_value(
+                ui,
+                DragValue::new(&mut f2_ppm)
+                    .speed(f2_step)
+                    .range(f2_min.min(f2_max)..=f2_min.max(f2_max))
+                    .min_decimals(3)
+                    .max_decimals(5)
+                    .prefix("F2 ")
+                    .suffix(" ppm"),
+                "Crosshair F2 chemical shift ppm",
+            )
+            .changed()
+            {
+                let c = nearest_clamped(
+                    a2.index_to_ppm(0, s.cols),
+                    a2.bin_width_ppm(s.cols),
+                    s.cols,
+                    f2_ppm,
+                );
+                selected.1 = c;
+                self.cursor = Some(selected);
+                if self.mode.is_none() {
+                    self.line = None;
+                    self.trace_cache.clear();
+                }
+                f2_ppm = a2.index_to_ppm(selected.1, s.cols);
+                ui.ctx().request_repaint();
+            }
             ui.separator();
-            if trace_controls(ui,&mut self.output,&mut self.mode) {
+            if trace_controls(ui, &mut self.output, &mut self.mode) {
                 self.line = None;
                 self.trace_cache.clear();
             }
-            let at = if self.output == Axis::F2 { f1_ppm } else { f2_ppm };
+            let at = if self.output == Axis::F2 {
+                f1_ppm
+            } else {
+                f2_ppm
+            };
             let result = self.line.get_or_insert_with(|| match self.mode {
-                Some(kind) => plane::projection(s,self.output,kind),
-                None => plane::slice(s,self.output,at),
+                Some(kind) => plane::projection(s, self.output, kind),
+                None => plane::slice(s, self.output, at),
             });
             match result {
                 Ok(signal) => {
-                    if ui.button("Analyze trace").on_hover_text("Add a linked 1D node and open it in Integrals. Measurements use its real channel.").clicked() {
-                        download = Some(Action::Extract { plane: id, axis:self.output, fixed_ppm:at, projection:self.mode });
+                    a11y::clear_live_region(ui, ("explorer_trace_error", id));
+                    let analyze_resp = a11y::action_button(ui, "Analyze trace");
+                    a11y::accessible_tooltip(
+                        &analyze_resp,
+                        "Add a linked 1D node and open it in Integrals. Measurements use its real channel.",
+                    );
+                    if analyze_resp.clicked() {
+                        download = Some(Action::Extract {
+                            plane: id,
+                            axis: self.output,
+                            fixed_ppm: at,
+                            projection: self.mode,
+                        });
                     }
-                    if ui.button("Trace + axis CSV").clicked() {
-                        download = Some(Action::Export("trace.csv", nmr_io::export::export_axis_csv(signal).into_bytes()));
+                    if a11y::action_button(ui, "Trace + axis CSV").clicked() {
+                        download = Some(Action::Export(
+                            "trace.csv",
+                            nmr_io::export::export_axis_csv(signal).into_bytes(),
+                        ));
                     }
-                    if ui.button("NMRPipe").clicked() {
-                        download = Some(Action::Export("trace.ft1",nmr_io::pipe::write_nmrpipe_1d(signal)));
+                    if a11y::action_button(ui, "NMRPipe").clicked() {
+                        download = Some(Action::Export(
+                            "trace.ft1",
+                            nmr_io::pipe::write_nmrpipe_1d(signal),
+                        ));
                     }
                     ui.weak(if is_mag && self.mode != Some(Projection::MaxAbs) {
                         "Magnitude preview"
-                    } else { "Real preview" });
-                },
-                Err(e) => { ui.colored_label(Color32::LIGHT_RED,*e); }
+                    } else {
+                        "Real preview"
+                    });
+                }
+                Err(e) => {
+                    a11y::error_alert_banner(ui, ("explorer_trace_error", id), e);
+                }
             }
         });
         if let Some(Ok(signal)) = &self.line {
@@ -570,7 +717,7 @@ impl Explorer {
             self.trace_cache
                 .prepare(id, channel, signal, x_range, buckets);
             let pts = self.trace_cache.get(id, channel).unwrap_or(&[]);
-            spectrum_plot(plot_id_source, ui.available_height().max(80.))
+            let trace_resp = spectrum_plot(plot_id_source, ui.available_height().max(80.))
                 .id(plot_id)
                 .show(ui, |p| {
                     p.line(trace(pts));
@@ -578,6 +725,11 @@ impl Explorer {
                         p.ctx().request_repaint();
                     }
                 });
+            a11y::draw_focus_ring(
+                ui,
+                trace_resp.response.rect,
+                trace_resp.response.has_focus(),
+            );
         }
         download
     }
@@ -605,5 +757,16 @@ mod tests {
         assert_eq!(nearest(10., 0.25, 8, 9.49), Some(2));
         assert_eq!(nearest(10., 0.25, 8, 8.14), Some(7));
         assert_eq!(nearest(10., 0.25, 8, 10.13), None);
+    }
+
+    #[test]
+    fn keyboard_crosshair_stepping_and_ppm_clamping() {
+        assert_eq!(step_cursor((0, 0), 8, 8, -1, -1), (0, 0));
+        assert_eq!(step_cursor((2, 3), 8, 8, 1, -2), (3, 1));
+        assert_eq!(step_cursor((6, 7), 8, 8, 5, 5), (7, 7));
+
+        assert_eq!(nearest_clamped(10., 0.25, 8, 9.5), 2);
+        assert_eq!(nearest_clamped(10., 0.25, 8, 12.0), 0);
+        assert_eq!(nearest_clamped(10., 0.25, 8, 0.0), 7);
     }
 }

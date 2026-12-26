@@ -13,8 +13,35 @@ pub fn pin_color(kind: PinKind) -> egui::Color32 {
     }
 }
 
+/// Distinct pin shape + fill color per [`PinKind`] (WCAG 2.2 SC 1.4.1).
+pub fn pin_info(kind: PinKind) -> egui_snarl::ui::PinInfo {
+    let info = match kind {
+        PinKind::Signal1D => egui_snarl::ui::PinInfo::circle(),
+        PinKind::Signal2D => egui_snarl::ui::PinInfo::square(),
+        PinKind::PeakList => egui_snarl::ui::PinInfo::triangle(),
+    };
+    info.with_fill(pin_color(kind))
+}
+
 /// Build ready-to-run workflow presets as an `egui_snarl::Snarl<NmrNode>`.
 pub fn build_preset_snarl(preset: WorkflowPreset) -> Snarl<NmrNode> {
     let graph = nmr_workflow::build_preset_graph(preset);
     crate::engine::workflow_graph_to_snarl(&graph).expect("built-in preset must convert to Snarl")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn pin_kinds_have_unique_shapes_and_text_cues() {
+        let kinds = [PinKind::Signal1D, PinKind::Signal2D, PinKind::PeakList];
+        let shapes: BTreeSet<_> = kinds.iter().map(|k| k.shape_name()).collect();
+        let tags: BTreeSet<_> = kinds.iter().map(|k| k.short_tag()).collect();
+        let labels: BTreeSet<_> = kinds.iter().map(|k| k.label()).collect();
+        assert_eq!(shapes.len(), kinds.len());
+        assert_eq!(tags.len(), kinds.len());
+        assert_eq!(labels.len(), kinds.len());
+    }
 }

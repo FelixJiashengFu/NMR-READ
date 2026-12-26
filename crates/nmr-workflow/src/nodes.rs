@@ -62,6 +62,22 @@ impl PinKind {
             PinKind::PeakList => "peak list",
         }
     }
+
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            PinKind::Signal1D => "1D",
+            PinKind::Signal2D => "2D",
+            PinKind::PeakList => "PK",
+        }
+    }
+
+    pub const fn shape_name(self) -> &'static str {
+        match self {
+            PinKind::Signal1D => "circle",
+            PinKind::Signal2D => "square",
+            PinKind::PeakList => "triangle",
+        }
+    }
 }
 
 /// Declarative metadata for an input pin on an [`NmrNode`].

@@ -1357,8 +1357,10 @@ mod tests {
                 half_first_point: true,
             },
         );
-        let independent =
-            graph.insert_node(NodePos::new(0.0, 200.0), NmrNode::default_synthetic_ethanol());
+        let independent = graph.insert_node(
+            NodePos::new(0.0, 200.0),
+            NmrNode::default_synthetic_ethanol(),
+        );
         graph.connect(
             OutPinId {
                 node: loaded,

@@ -1,10 +1,11 @@
+use crate::a11y;
 use crate::engine::EvalResults;
 use crate::nodes::NodeOutput;
 use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
 use egui_plot::{
-    HoverPosition, Legend, Line, MarkerShape, Plot, PlotBounds, PlotImage, PlotPoint, PlotPoints,
-    Points, Text,
+    HoverPosition, Legend, Line, LineStyle, MarkerShape, Plot, PlotBounds, PlotImage, PlotPoint,
+    PlotPoints, Points, Text,
 };
 use nmr_core::{AxisMeta, Domain, Peak, Signal1D, Signal2D};
 use nmr_dsp::plane::{Polarity, estimate_noise_sigma};
@@ -12,13 +13,27 @@ pub use nmr_workflow::IntensityScale;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-const PALETTE: &[Color32] = &[
+pub const PALETTE: &[Color32] = &[
     Color32::from_rgb(0x4f, 0xc3, 0xf7),
     Color32::from_rgb(0xff, 0x8a, 0x65),
     Color32::from_rgb(0x81, 0xc7, 0x84),
     Color32::from_rgb(0xf0, 0x62, 0x92),
     Color32::from_rgb(0xff, 0xd5, 0x4f),
 ];
+
+/// High-contrast imaginary trace palette (>= 3.00:1 against `EXTREME_BG`),
+/// paired with a dashed stroke instead of low-luminance dimming.
+pub const IMAGINARY_PALETTE: &[Color32] = &[
+    Color32::from_rgb(0x81, 0xd4, 0xfa),
+    Color32::from_rgb(0xff, 0xab, 0x91),
+    Color32::from_rgb(0xa5, 0xd6, 0xa7),
+    Color32::from_rgb(0xf4, 0x8f, 0xb1),
+    Color32::from_rgb(0xff, 0xe0, 0x82),
+];
+
+pub fn imaginary_trace_color(idx: usize) -> Color32 {
+    IMAGINARY_PALETTE[idx % IMAGINARY_PALETTE.len()]
+}
 
 /// Active picked peak synchronized between the Peaks table and the 1D plot.
 #[derive(Debug, Clone, PartialEq)]
@@ -523,34 +538,29 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     let traces = &state.traces_1d;
     let focused_peak = state.focused_peak.as_ref();
     let mut clicked_peak: Option<(usize, usize, Peak)> = None;
-    plot.show(ui, |plot_ui| {
+    let plot_resp = plot.show(ui, |plot_ui| {
         let mut rendered_peaks: Vec<(usize, usize, &Peak, f64)> = Vec::new();
         for (idx, (node_id, label, sig, peaks, show_re, show_im, show_mag, show_bl)) in
             shown.iter().enumerate()
         {
             let base_color = PALETTE[idx % PALETTE.len()];
 
-            if *show_re
-                && let Some(pts) = traces.get(*node_id, TraceChannel::Real)
-            {
+            if *show_re && let Some(pts) = traces.get(*node_id, TraceChannel::Real) {
                 plot_ui.line(
                     Line::new(format!("{label} (Re)"), PlotPoints::Borrowed(pts))
                         .color(base_color)
                         .width(1.6),
                 );
             }
-            if *show_im
-                && let Some(pts) = traces.get(*node_id, TraceChannel::Imag)
-            {
+            if *show_im && let Some(pts) = traces.get(*node_id, TraceChannel::Imag) {
                 plot_ui.line(
                     Line::new(format!("{label} (Im)"), PlotPoints::Borrowed(pts))
-                        .color(base_color.gamma_multiply(0.6))
-                        .width(1.0),
+                        .color(imaginary_trace_color(idx))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.4),
                 );
             }
-            if *show_mag
-                && let Some(pts) = traces.get(*node_id, TraceChannel::Magnitude)
-            {
+            if *show_mag && let Some(pts) = traces.get(*node_id, TraceChannel::Magnitude) {
                 plot_ui.line(
                     Line::new(format!("{label} (|Mag|)"), PlotPoints::Borrowed(pts))
                         .color(Color32::from_rgb(0xba, 0x68, 0xc8))
@@ -646,6 +656,7 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
             }
         }
     });
+    a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
     if let Some((nid, p_idx, peak)) = clicked_peak {
         state.focus_peak(nid, p_idx, &peak, false);
     }
@@ -789,7 +800,7 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
 
     let (_, _, _, _, f1_freq, f2_freq) = rendered_layers[0];
 
-    Plot::new("nmr_2d_heatmap")
+    let plot_resp = Plot::new("nmr_2d_heatmap")
         .label_formatter(|pos| {
             let (HoverPosition::NearDataPoint { position, .. }
             | HoverPosition::Elsewhere { position }) = pos;
@@ -822,6 +833,7 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
                 plot_ui.image(PlotImage::new(label, tex_id, center, size));
             }
         });
+    a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
 }
 
 pub(crate) struct HoverLayer<'a> {
@@ -1590,5 +1602,18 @@ mod tests {
         let (min, max) = peak_zoom_bounds(&sig, &focused, false).unwrap();
         assert!(min[0] < -2.0 && max[0] > -2.0);
         assert!(min[1] < 0.0 && max[1] > 3.0 && max[1] < 10.0);
+    }
+
+    #[test]
+    fn all_imaginary_trace_colors_meet_wcag_non_text_contrast() {
+        assert_eq!(IMAGINARY_PALETTE.len(), PALETTE.len());
+        for idx in 0..PALETTE.len() {
+            let c = imaginary_trace_color(idx);
+            let ratio = a11y::contrast_ratio(c, a11y::EXTREME_BG);
+            assert!(
+                ratio >= 3.0,
+                "IMAGINARY_PALETTE[{idx}] ({c:?}) vs EXTREME_BG contrast {ratio:.2}:1 < 3.00:1"
+            );
+        }
     }
 }
