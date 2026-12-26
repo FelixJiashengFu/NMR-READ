@@ -4,6 +4,7 @@ use egui::{Color32, DragValue, TextureHandle, TextureOptions, Ui};
 use egui_plot::{HLine, HoverPosition, Plot, PlotImage, PlotPoint, PlotPoints, Points, VLine};
 use nmr_core::{Signal1D, Signal2D};
 use nmr_dsp::plane::{self, Axis, PlaneConfig, PlaneReport, Polarity, Projection};
+use nmr_workflow::ExplorerSettings;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +48,29 @@ fn nearest(first: f64, width: f64, n: usize, ppm: f64) -> Option<usize> {
 }
 
 impl Explorer {
+    pub fn from_settings(settings: ExplorerSettings) -> Self {
+        Self {
+            cfg: settings.cfg,
+            cursor: settings.cursor,
+            output: settings.output,
+            mode: settings.mode,
+            floor: settings.floor,
+            markers: settings.markers,
+            ..Default::default()
+        }
+    }
+
+    pub fn to_settings(&self) -> ExplorerSettings {
+        ExplorerSettings {
+            cfg: self.cfg,
+            cursor: self.cursor,
+            output: self.output,
+            mode: self.mode,
+            floor: self.floor,
+            markers: self.markers,
+        }
+    }
+
     pub fn invalidate(&mut self) {
         self.map = None;
         self.report = None;

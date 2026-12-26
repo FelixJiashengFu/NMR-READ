@@ -4,6 +4,7 @@ members = [
     "crates/nmr-core",
     "crates/nmr-io",
     "crates/nmr-dsp",
+    "crates/nmr-workflow",
     "crates/nmr-read-cli",
     "crates/nmr-read-gui",
 ]

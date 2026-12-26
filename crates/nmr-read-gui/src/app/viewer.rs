@@ -1,5 +1,5 @@
 use crate::engine::EvalResults;
-use crate::nodes::{NmrNode, NodeOutput, PinKind};
+use crate::nodes::{NmrNode, NodeOutput, PinKind, pin_color};
 use egui::{Color32, Ui};
 use egui_snarl::{
     InPin, NodeId, OutPin, Snarl,
@@ -459,7 +459,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     ) -> impl SnarlPin + 'static {
         let (label, kind) = snarl[pin.id.node].input_pins()[pin.id.input];
         ui.label(label);
-        PinInfo::circle().with_fill(kind.color())
+        PinInfo::circle().with_fill(pin_color(kind))
     }
 
     fn show_output(
@@ -470,7 +470,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     ) -> impl SnarlPin + 'static {
         let (label, kind) = snarl[pin.id.node].output_pins()[pin.id.output];
         ui.label(label);
-        PinInfo::circle().with_fill(kind.color())
+        PinInfo::circle().with_fill(pin_color(kind))
     }
 
     fn has_body(&mut self, _node: &NmrNode) -> bool {

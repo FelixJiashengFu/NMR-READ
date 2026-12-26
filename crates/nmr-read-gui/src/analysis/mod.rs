@@ -12,20 +12,15 @@ use egui_plot::{HoverPosition, Line, Plot, PlotPoints};
 use egui_snarl::{NodeId, Snarl};
 use nmr_core::{Domain, Signal1D};
 use nmr_dsp::plane::{Axis, Projection};
+use nmr_workflow::AnalysisSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+pub use nmr_workflow::AnalysisPage as Page;
 
 const CYAN: Color32 = Color32::from_rgb(91, 203, 247);
 const GOLD: Color32 = Color32::from_rgb(255, 193, 97);
 const MINT: Color32 = Color32::from_rgb(105, 221, 186);
-
-#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum Page {
-    #[default]
-    Workflow,
-    Integrals,
-    Explorer,
-}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +43,42 @@ pub enum Action {
 }
 
 impl Analysis {
+    pub fn from_settings(settings: AnalysisSettings) -> Self {
+        Self {
+            page: settings.page,
+            spectrum: settings.spectrum,
+            plane: settings.plane,
+            areas: settings
+                .areas
+                .into_iter()
+                .map(|(id, s)| (id, integrals::Integrals::from_settings(s)))
+                .collect(),
+            maps: settings
+                .maps
+                .into_iter()
+                .map(|(id, s)| (id, explorer::Explorer::from_settings(s)))
+                .collect(),
+        }
+    }
+
+    pub fn to_settings(&self) -> AnalysisSettings {
+        AnalysisSettings {
+            page: self.page,
+            spectrum: self.spectrum,
+            plane: self.plane,
+            areas: self
+                .areas
+                .iter()
+                .map(|(&id, s)| (id, s.to_settings()))
+                .collect(),
+            maps: self
+                .maps
+                .iter()
+                .map(|(&id, s)| (id, s.to_settings()))
+                .collect(),
+        }
+    }
+
     pub fn selected_mhz(&self) -> Option<f64> {
         self.areas.get(&self.spectrum?)?.opts.sf_mhz
     }

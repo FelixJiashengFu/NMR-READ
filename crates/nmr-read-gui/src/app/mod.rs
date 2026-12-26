@@ -3,13 +3,17 @@ mod layout;
 mod viewer;
 
 use crate::analysis::{Analysis, Page};
-use crate::engine::{EvalResults, evaluate_graph, register_loaded_dataset};
+use crate::engine::{
+    EvalResults, evaluate_graph, register_loaded_dataset, snarl_to_workflow_graph,
+    workflow_graph_to_snarl,
+};
 use crate::nodes::{NmrNode, NodeOutput, WorkflowPreset, build_preset_snarl};
 use crate::plot::PlotViewState;
 use egui::Color32;
 use egui_snarl::{NodeId, Snarl};
 use nmr_core::{Domain, Signal1D, Signal2D};
 use nmr_io::{LoadedDataset, load_from_virtual_tree};
+use nmr_workflow::WorkflowDocument;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -152,15 +156,12 @@ impl NmrReadApp {
     /// Replace the graph from `.nmrflow.json` bytes. On parse failure the
     /// current graph is kept untouched (no data loss from a bad file).
     fn apply_workflow_bytes(&mut self, name: &str, bytes: &[u8]) -> bool {
-        #[derive(serde::Deserialize)]
-        struct Settings {
-            #[serde(default)]
-            analysis: Analysis,
-        }
-        // Keep the legacy Snarl schema at the top level. Validate both
-        // parts before replacing either one, including on malformed saves.
-        let parsed = serde_json::from_slice::<Snarl<NmrNode>>(bytes)
-            .and_then(|g| serde_json::from_slice::<Settings>(bytes).map(|v| (g, v.analysis)));
+        // Parse via the shared headless WorkflowDocument schema first so both
+        // graph and analysis settings are validated before replacing state.
+        let parsed = WorkflowDocument::from_json_bytes(bytes).and_then(|doc| {
+            let loaded_snarl = workflow_graph_to_snarl(&doc.to_graph())?;
+            Ok((loaded_snarl, Analysis::from_settings(doc.analysis)))
+        });
         match parsed {
             Ok((loaded_snarl, analysis)) => {
                 self.snarl = loaded_snarl;
@@ -179,9 +180,11 @@ impl NmrReadApp {
     }
 
     pub(super) fn workflow_json(&self) -> serde_json::Result<String> {
-        let mut obj = serde_json::to_value(&self.snarl)?;
-        obj["analysis"] = serde_json::to_value(&self.analysis)?;
-        serde_json::to_string_pretty(&obj)
+        let doc = WorkflowDocument::from_graph(
+            snarl_to_workflow_graph(&self.snarl),
+            self.analysis.to_settings(),
+        );
+        doc.to_json_pretty()
     }
 
     pub(super) fn preset(&mut self, kind: WorkflowPreset) {
