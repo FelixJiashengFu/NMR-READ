@@ -1,11 +1,14 @@
 use clap::{Args, ValueEnum};
-use nmr_core::Domain;
-use nmr_dsp::fft_2d;
+use nmr_core::{Domain, Peak2D, QuadratureMode, Signal2D, SvgOptions};
+use nmr_dsp::contour::{ContourOptions, extract_contours_2d, integrate_peak_2d_ellipse};
 use nmr_dsp::plane::{Axis, PlaneConfig, Polarity, Projection, pick_peaks_2d, projection, slice};
+use nmr_dsp::{
+    Fft2DPhaseOptions, fft_2d, fft_2d_phase_sensitive, hilbert_reconstruct_2d, phase_correct_4quad,
+};
 use nmr_io::{
     LoadedDataset,
     export::{export_axis_csv, export_csv},
-    load_from_path,
+    export_svg_2d, load_from_path,
 };
 use std::{error::Error, fs, path::PathBuf};
 
@@ -24,12 +27,52 @@ enum Reduction {
     MaxMagnitude,
 }
 
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum QuadratureArg {
+    Auto,
+    States,
+    StatesTppi,
+    EchoAntiecho,
+    Tppi,
+    Qseq,
+    Qf,
+}
+
+impl QuadratureArg {
+    fn to_mode(self) -> QuadratureMode {
+        match self {
+            Self::Auto => QuadratureMode::Undefined,
+            Self::States => QuadratureMode::States,
+            Self::StatesTppi => QuadratureMode::StatesTppi,
+            Self::EchoAntiecho => QuadratureMode::EchoAntiecho,
+            Self::Tppi => QuadratureMode::Tppi,
+            Self::Qseq => QuadratureMode::Qseq,
+            Self::Qf => QuadratureMode::Qf,
+        }
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct Analyze2d {
     input: PathBuf,
     /// Complete the FFT on time-domain axes before analysis.
     #[arg(long)]
     fft: bool,
+    /// Indirect-dimension quadrature detection mode for phase-sensitive 2D FFT.
+    #[arg(long, value_enum, default_value_t = QuadratureArg::Auto)]
+    quadrature: QuadratureArg,
+    /// Direct-dimension (F2) zero-order phase correction in degrees.
+    #[arg(long, allow_negative_numbers = true)]
+    f2_p0: Option<f64>,
+    /// Direct-dimension (F2) first-order phase correction in degrees.
+    #[arg(long, allow_negative_numbers = true)]
+    f2_p1: Option<f64>,
+    /// Indirect-dimension (F1) zero-order phase correction in degrees.
+    #[arg(long, allow_negative_numbers = true)]
+    f1_p0: Option<f64>,
+    /// Indirect-dimension (F1) first-order phase correction in degrees.
+    #[arg(long, allow_negative_numbers = true)]
+    f1_p1: Option<f64>,
     /// Pick signed real peaks or local maxima of the complex modulus.
     #[arg(long, value_enum, default_value_t = Channel::Magnitude)]
     polarity: Channel,
@@ -45,9 +88,27 @@ pub(crate) struct Analyze2d {
     /// Keep at most this many candidates, strongest first.
     #[arg(long, default_value_t = PlaneConfig::default().max_peaks)]
     max_peaks: usize,
+    /// Integrate elliptical 2D peak volumes around each picked cross-peak.
+    #[arg(long)]
+    integrate_volume: bool,
+    /// Half-radius in bins used for elliptical 2D peak volume integration.
+    #[arg(long, default_value_t = 3)]
+    radius_bins: usize,
     /// Write the peak table as CSV with zero-based bin indices.
     #[arg(long, value_name = "CSV")]
     out_peaks: Option<PathBuf>,
+    /// Export a publication vector SVG contour plot with linked F2/F1 projections.
+    #[arg(long, value_name = "SVG")]
+    out_svg: Option<PathBuf>,
+    /// Number of geometric contour levels for --out-svg.
+    #[arg(long, default_value_t = 12)]
+    contour_levels: usize,
+    /// Geometric spacing factor between contour levels (> 1.0).
+    #[arg(long, default_value_t = 1.4)]
+    contour_factor: f64,
+    /// Base contour floor fraction of peak max (0..1).
+    #[arg(long, default_value_t = 0.05)]
+    contour_floor: f64,
     /// Print a calibrated JSON peak report instead of the text table.
     #[arg(long)]
     json: bool,
@@ -88,17 +149,62 @@ pub(crate) struct Analyze2d {
 }
 
 impl Analyze2d {
-    pub(crate) fn run(self) -> Result<(), Box<dyn Error>> {
-        let LoadedDataset::D2(mut plane) = load_from_path(&self.input)? else {
-            return Err("analyze2d requires a 2D dataset.".into());
-        };
-        let original_domains = [plane.f1_domain, plane.f2_domain];
-        if original_domains.contains(&Domain::Time) {
+    fn transform_and_phase(&self, mut plane: Signal2D) -> Result<Signal2D, Box<dyn Error>> {
+        let has_phase = self.f2_p0.is_some()
+            || self.f2_p1.is_some()
+            || self.f1_p0.is_some()
+            || self.f1_p1.is_some();
+        let (f2_p0, f2_p1, f1_p0, f1_p1) = (
+            self.f2_p0.unwrap_or(0.0),
+            self.f2_p1.unwrap_or(0.0),
+            self.f1_p0.unwrap_or(0.0),
+            self.f1_p1.unwrap_or(0.0),
+        );
+        if [f2_p0, f2_p1, f1_p0, f1_p1].iter().any(|v| !v.is_finite()) {
+            return Err("2D phase correction angles must be finite.".into());
+        }
+
+        let needs_fft = [plane.f1_domain, plane.f2_domain].contains(&Domain::Time);
+        if needs_fft {
             if !self.fft {
                 return Err("Use --fft to transform time-domain axes before 2D analysis.".into());
             }
-            plane = fft_2d(&plane, true);
+            let req_quad = self.quadrature.to_mode();
+            let eff_quad = if req_quad != QuadratureMode::Undefined {
+                req_quad
+            } else {
+                plane.meta.quadrature_mode
+            };
+            let use_phase_sensitive = plane.f1_domain == Domain::Time
+                && plane.f2_domain == Domain::Time
+                && (eff_quad != QuadratureMode::Undefined || has_phase);
+            if use_phase_sensitive {
+                let opts = Fft2DPhaseOptions {
+                    quadrature_mode: eff_quad,
+                    ..Default::default()
+                };
+                let hc = fft_2d_phase_sensitive(&plane, &opts)?;
+                plane = phase_correct_4quad(&hc, f2_p0, f2_p1, 0.5, f1_p0, f1_p1, 0.5);
+            } else {
+                plane = fft_2d(&plane, true);
+                if has_phase {
+                    let hc = hilbert_reconstruct_2d(&plane)?;
+                    plane = phase_correct_4quad(&hc, f2_p0, f2_p1, 0.5, f1_p0, f1_p1, 0.5);
+                }
+            }
+        } else if has_phase {
+            let hc = hilbert_reconstruct_2d(&plane)?;
+            plane = phase_correct_4quad(&hc, f2_p0, f2_p1, 0.5, f1_p0, f1_p1, 0.5);
         }
+        Ok(plane)
+    }
+
+    pub(crate) fn run(self) -> Result<(), Box<dyn Error>> {
+        let LoadedDataset::D2(raw_plane) = load_from_path(&self.input)? else {
+            return Err("analyze2d requires a 2D dataset.".into());
+        };
+        let original_domains = [raw_plane.f1_domain, raw_plane.f2_domain];
+        let plane = self.transform_and_phase(raw_plane)?;
         let cfg = PlaneConfig {
             polarity: match self.polarity {
                 Channel::Positive => Polarity::Positive,
@@ -112,15 +218,32 @@ impl Analyze2d {
             max_peaks: self.max_peaks,
         };
         let report = pick_peaks_2d(&plane, &cfg)?;
+        let use_mag = matches!(self.polarity, Channel::Magnitude);
+        let volumes: Vec<Option<f64>> = report
+            .peaks
+            .iter()
+            .map(|p| {
+                self.integrate_volume.then(|| {
+                    integrate_peak_2d_ellipse(
+                        &plane,
+                        p.row,
+                        p.col,
+                        self.radius_bins,
+                        self.radius_bins,
+                        use_mag,
+                    )
+                })
+            })
+            .collect();
+
         let kind = match self.projection {
             Reduction::MaxAbs => Projection::MaxAbs,
             Reduction::Sum => Projection::Sum,
             Reduction::MaxMagnitude => Projection::MaxMagnitude,
         };
-        // Validate every selection and filename before writing any output.
         let mut files = Vec::new();
-        if let Some(path) = self.out_peaks {
-            files.push((path, report.to_csv()));
+        if let Some(path) = &self.out_peaks {
+            files.push((path.clone(), report.to_csv()));
         }
         let trace_csv = if self.axis_csv {
             export_axis_csv
@@ -128,18 +251,23 @@ impl Analyze2d {
             export_csv
         };
         for (selection, axis) in [
-            (self.out_row.zip(self.row_at_f1), Axis::F2),
-            (self.out_col.zip(self.col_at_f2), Axis::F1),
+            (self.out_row.as_ref().zip(self.row_at_f1), Axis::F2),
+            (self.out_col.as_ref().zip(self.col_at_f2), Axis::F1),
         ] {
             if let Some((path, ppm)) = selection {
-                files.push((path, trace_csv(&slice(&plane, axis, ppm)?)));
+                files.push((path.clone(), trace_csv(&slice(&plane, axis, ppm)?)));
             }
         }
-        for (path, axis) in [(self.out_f1, Axis::F1), (self.out_f2, Axis::F2)] {
+        for (path, axis) in [(&self.out_f1, Axis::F1), (&self.out_f2, Axis::F2)] {
             if let Some(path) = path {
-                files.push((path, trace_csv(&projection(&plane, axis, kind)?)));
+                files.push((path.clone(), trace_csv(&projection(&plane, axis, kind)?)));
             }
         }
+        if let Some(svg_path) = &self.out_svg {
+            let svg = self.render_2d_svg(&plane, &report.peaks, &volumes, kind, use_mag)?;
+            files.push((svg_path.clone(), svg));
+        }
+
         crate::output::validate([&self.input], files.iter().map(|(path, _)| path))?;
         for (path, text) in files {
             fs::write(path, text)?;
@@ -147,6 +275,13 @@ impl Analyze2d {
 
         if self.json {
             let mut json = serde_json::to_value(&report)?;
+            if self.integrate_volume
+                && let Some(arr) = json["peaks"].as_array_mut()
+            {
+                for (entry, vol) in arr.iter_mut().zip(&volumes) {
+                    entry["volume"] = serde_json::json!(vol);
+                }
+            }
             json["title"] = serde_json::json!(plane.meta.title);
             json["shape"] = serde_json::json!([plane.rows, plane.cols]);
             json["axes"] = serde_json::json!([plane.meta.indirect_axis, plane.meta.axis]);
@@ -154,29 +289,101 @@ impl Analyze2d {
             json["config"] = serde_json::json!(cfg);
             println!("{}", serde_json::to_string_pretty(&json)?);
         } else {
-            println!(
-                "{} | F1 × F2: {} × {} | {:?} | noise={:.4e}, threshold={:.4e} | {} of {} candidates",
-                plane.meta.title,
-                plane.rows,
-                plane.cols,
-                cfg.polarity,
-                report.noise_sigma,
-                report.threshold,
-                report.peaks.len(),
-                report.total_candidates
-            );
+            self.print_text_summary(&plane, &cfg, &report, &volumes);
+        }
+        Ok(())
+    }
+
+    fn render_2d_svg(
+        &self,
+        plane: &Signal2D,
+        peaks: &[nmr_dsp::plane::Peak2D],
+        volumes: &[Option<f64>],
+        kind: Projection,
+        use_mag: bool,
+    ) -> Result<String, Box<dyn Error>> {
+        if !self.contour_floor.is_finite()
+            || self.contour_floor <= 0.0
+            || self.contour_floor >= 1.0
+            || !self.contour_factor.is_finite()
+            || self.contour_factor <= 1.0
+        {
+            return Err("Expected 0 < --contour-floor < 1 and --contour-factor > 1.".into());
+        }
+        let copts = ContourOptions {
+            base_fraction: self.contour_floor,
+            level_factor: self.contour_factor,
+            num_levels: self.contour_levels.max(1),
+            positive: true,
+            negative: !use_mag,
+            use_magnitude: use_mag,
+        };
+        let contours = extract_contours_2d(plane, &copts)?;
+        let f2_proj = projection(plane, Axis::F2, kind)?.real();
+        let f1_proj = projection(plane, Axis::F1, kind)?.real();
+        let peak_markers: Vec<Peak2D> = peaks
+            .iter()
+            .zip(volumes)
+            .map(|(p, &vol)| Peak2D {
+                f1_index: p.row as f64,
+                f2_index: p.col as f64,
+                f1_ppm: p.f1_ppm,
+                f2_ppm: p.f2_ppm,
+                intensity: p.intensity,
+                snr: p.snr.unwrap_or(0.0),
+                volume: vol,
+                label: None,
+            })
+            .collect();
+        Ok(export_svg_2d(
+            plane,
+            &contours,
+            &SvgOptions::default(),
+            Some(&peak_markers),
+            Some(&f2_proj),
+            Some(&f1_proj),
+        ))
+    }
+
+    fn print_text_summary(
+        &self,
+        plane: &Signal2D,
+        cfg: &PlaneConfig,
+        report: &nmr_dsp::plane::PlaneReport,
+        volumes: &[Option<f64>],
+    ) {
+        println!(
+            "{} | F1 × F2: {} × {} | {:?} | noise={:.4e}, threshold={:.4e} | {} of {} candidates",
+            plane.meta.title,
+            plane.rows,
+            plane.cols,
+            cfg.polarity,
+            report.noise_sigma,
+            report.threshold,
+            report.peaks.len(),
+            report.total_candidates
+        );
+        if self.integrate_volume {
+            println!("    F1 (ppm)     F2 (ppm)      Intensity        SNR         Volume");
+        } else {
             println!("    F1 (ppm)     F2 (ppm)      Intensity        SNR");
-            for p in report.peaks {
-                let snr = p
-                    .snr
-                    .map(|v| format!("{v:.2}"))
-                    .unwrap_or_else(|| "n/a".into());
+        }
+        for (p, &vol) in report.peaks.iter().zip(volumes) {
+            let snr = p
+                .snr
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "n/a".into());
+            if let Some(v) = vol {
+                println!(
+                    "{:12.6} {:12.6} {:14.5e} {:>10} {:14.5e}",
+                    p.f1_ppm, p.f2_ppm, p.intensity, snr, v
+                );
+            } else {
                 println!(
                     "{:12.6} {:12.6} {:14.5e} {:>10}",
                     p.f1_ppm, p.f2_ppm, p.intensity, snr
                 );
             }
         }
-        Ok(())
     }
 }
