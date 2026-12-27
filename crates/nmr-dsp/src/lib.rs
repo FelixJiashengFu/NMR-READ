@@ -6,13 +6,21 @@
 pub mod apodization;
 pub mod baseline;
 pub mod cadzow;
+pub mod compare;
+pub mod contour;
+pub mod deconv;
 pub mod digital_filter;
 pub mod fft;
 pub mod measure;
+pub mod multiplet;
 pub mod multiscan;
 pub mod peaks;
 pub mod phase;
 pub mod plane;
+pub mod qnmr;
+pub mod relaxation;
+pub mod screen;
+pub mod solvents;
 pub mod synthetic;
 pub mod wavelet;
 
