@@ -124,3 +124,89 @@ The matrix has 256 F1 rows (¹⁵N) and 2,048 F2 columns (¹H). The strongest ca
 Use `--fft` only when time-domain axes remain. The picker reports local extrema among eight neighbours, including edge candidates. Inspect the slices before assigning peaks. `total_candidates` counts all qualifying extrema before `--max-peaks` limits the table.
 
 仅在仍有时域轴时使用 `--fft`。寻峰按八邻域判断局部极值，包括边缘点。归属前请先检查切片。`total_candidates` 是应用 `--max-peaks` 数量限制前符合条件的极值总数。
+
+For phase-sensitive raw `ser` datasets, pass `--quadrature states-tppi` (or `auto`, `states`, `echo-antiecho`, `tppi`, `qseq`, `qf`) together with optional 4-quadrant phase parameters, cross-peak volume integration, and vector contour export; use `convert --to pipe2d` or `--to ucsf` to export 2D planes:
+
+对于相敏原始 `ser` 二维数据，可通过 `--quadrature` 指定正交模式、四象限相位参数、交叉峰体积积分与矢量等高线导出；也可用 `convert --to pipe2d` 或 `--to ucsf` 导出二维谱面：
+
+```bash
+nmr-read analyze2d path/to/bruker_2d --fft --quadrature auto \
+  --f2-p0 0 --f1-p0 0 --integrate-volume --radius-bins 4 \
+  --contour-levels 12 --contour-factor 1.4 --contour-floor 5 \
+  --out-svg hsqc.svg --json
+nmr-read convert pdata/1 --to ucsf --output hsqc.ucsf
+```
+
+## 4. Deconvolution, multiplets & qNMR · 反卷积、多重峰与定量核磁
+
+Run Global Spectral Deconvolution (GSD) with Lorentzian, Gaussian, or Pseudo-Voigt Levenberg–Marquardt fitting, extract Hoye $`J`$-coupling trees in journal formats (`acs`, `rsc`, `angewandte`, `nature`), and compute internal-standard qNMR purity with RSS uncertainty:
+
+对频域一维谱执行 GSD + 洛伦兹/高斯/伪 Voigt 反卷积、提取 Hoye $`J`$-裂分树并生成期刊规范文本，以及开展内标 qNMR 纯度与不确定度计算：
+
+```bash
+# GSD + Pseudo-Voigt deconvolution (outputs per-peak areas, R², CSV & overlay SVG)
+nmr-read deconvolve referenced.csv --shape pseudo-voigt --snr 5 \
+  --out-csv deconv.csv --out-svg deconv.svg --json
+
+# Automated multiplet J-tree classification and ACS journal report string
+nmr-read multiplets referenced.csv --style acs --format text \
+  --solvent cdcl3 --max-j 20 --out-csv multiplets.csv --json
+
+# Internal-standard qNMR purity (%) with USP <761> SNR and impurity overlap warnings
+nmr-read qnmr spectrum.csv \
+  --std-from 6.20 --std-to 6.00 --std-mw 116.07 --std-mass 10.0 --std-purity 99.8 --std-h 2 \
+  --analyte-region 3.80:3.55 --analyte-mw 46.07 --analyte-mass 12.5 --analyte-h 2 \
+  --solvent cdcl3 --json
+```
+
+## 5. Solvent auto-referencing, screening & comparison · 溶剂自动定标、筛查与多谱对比
+
+Auto-reference a spectrum to the Fulmer/Gottlieb residual solvent peak, screen for common laboratory impurities and reagents, or normalize and compare multiple spectra (including Pearson/Cosine similarity and `A − B` difference export):
+
+基于 Fulmer/Gottlieb 溶剂库自动校准化学位移、筛查常见实验室杂质与试剂，或对多份谱图归一化比较并导出差谱与相似度矩阵：
+
+```bash
+# Smart solvent auto-referencing + impurity overlap check
+nmr-read reference spectrum.csv --solvent cdcl3 --window 0.3 \
+  --screen-impurities --output referenced.csv --json
+
+# Compound and lab-impurity signature screening
+nmr-read screen referenced.csv --solvent cdcl3 --tol-ppm 0.05 --min-coverage 0.5 --snr 5 --json
+
+# Multi-spectrum normalization, pairwise similarity matrix & difference trace
+nmr-read compare referenced.csv second.csv --norm area --diff-out diff.csv --json
+```
+
+## 6. Pseudo-2D dynamics (T₁, T₂, DOSY) · 伪二维弛豫与扩散拟合
+
+Fit Bruker pseudo-2D relaxation (`vdlist`/`vclist`) or diffusion (`difflist`) datasets—or generate built-in synthetic fixtures with `--synthetic t1|t2|dosy`—and optionally export a 2D HR-DOSY pseudo-spectrum as CSV and contour SVG:
+
+拟合 Bruker 伪二维弛豫（`vdlist`/`vclist`）或扩散（`difflist`）阵列，或通过 `--synthetic t1|t2|dosy` 直接试跑内置合成数据，并可导出二维 HR-DOSY 伪谱 CSV 与等高线 SVG：
+
+```bash
+# Built-in synthetic DOSY Stejskal-Tanner demo with 2D HR-DOSY contour SVG
+nmr-read dynamics --synthetic dosy --model dosy-mono \
+  --out-dosy-csv dosy.csv --out-dosy-svg dosy.svg --json
+
+# Acquired Bruker T1 inversion-recovery pseudo-2D experiment at selected peaks
+nmr-read dynamics path/to/bruker_t1 --model t1-ir --peaks 3.65,1.18 --json
+```
+
+## 7. Publication SVG, analytical reports & batch workflows · 出版级 SVG、报告与批量工作流
+
+Export publication-ready 1D/2D vector SVGs, generate self-contained offline/print HTML5, Markdown, or JSON analytical reports, or execute saved Studio `.nmrflow.json` graphs headlessly across directories:
+
+导出出版级一维/二维矢量 SVG、生成离线可打印 HTML5/Markdown/JSON 综合分析报告，或直接用命令行批量运行工作台保存的 `.nmrflow.json` 节点图：
+
+```bash
+# Publication 1D vector SVG (mm viewBox, peak labels, integral S-curves, multiplet brackets)
+nmr-read export-svg referenced.csv -o figure.svg --theme light --width-mm 178 \
+  --peaks --integrals --multiplets
+
+# One-click self-contained HTML5 report (inline SVG, multiplet text, deconv & screening tables)
+nmr-read report referenced.csv --format html -o report.html \
+  --solvent cdcl3 --style acs --theme light --include-deconv --include-screen
+
+# Batch-run a saved Studio workflow over multiple samples
+nmr-read run workflow.nmrflow.json samples/*.fid --out-dir out/ --format axis-csv --json
+```

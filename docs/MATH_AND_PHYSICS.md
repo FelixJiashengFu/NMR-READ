@@ -21,7 +21,15 @@
 7. [Orthonormal QMF Wavelet Filter Banks, À Trous SWT & MAD Shrinkage](#7-orthonormal-qmf-wavelet-filter-banks-à-trous-swt--mad-shrinkage)
 8. [Cadzow Hankel Low-Rank SVD: Kronecker Theorem & Matrix-Free O(N log N) Algorithm](#8-cadzow-hankel-low-rank-svd-kronecker-theorem--matrix-free-on-log-n-algorithm)
 9. [Coherent Multi-Scan √M SNR Scaling, Peak Interpolation & 1D SSIM](#9-coherent-multi-scan-m-snr-scaling-peak-interpolation--1d-ssim)
-10. [Complete Theory ↔ Code ↔ Verification Traceability Matrix](#10-complete-theory--code--verification-matrix)
+10. [2D Quadrature Detection & 4-Quadrant Hypercomplex Phasing](#10-2d-quadrature-detection--4-quadrant-hypercomplex-phasing)
+11. [Discrete Hilbert Transform for Real-Only Spectra](#11-discrete-hilbert-transform-for-real-only-spectra)
+12. [Linear Prediction (Burg, SVD/TLS, Mirror-Image) & Pole Reflection](#12-linear-prediction-burg-svdtls-mirror-image--pole-reflection)
+13. [Non-Uniform Sampling (NUS) Iterative Soft Thresholding](#13-non-uniform-sampling-nus-iterative-soft-thresholding)
+14. [Solvent Suppression, Traficante Apodization & airPLS/Bernstein Baselines](#14-solvent-suppression-traficante-apodization--airplsbernstein-baselines)
+15. [Global Spectral Deconvolution (GSD) & Pseudo-Voigt Fitting](#15-global-spectral-deconvolution-gsd--pseudo-voigt-fitting)
+16. [Hoye Multiplet Splitting Trees & qNMR Uncertainty Propagation](#16-hoye-multiplet-splitting-trees--qnmr-uncertainty-propagation)
+17. [Pseudo-2D Relaxation (T₁, T₂) & DOSY Stejskal–Tanner Diffusion](#17-pseudo-2d-relaxation-t1-t2--dosy-stejskaltanner-diffusion)
+18. [Complete Theory ↔ Code ↔ Verification Traceability Matrix](#18-complete-theory--code--verification-matrix)
 
 ---
 
@@ -474,7 +482,213 @@ with $`C_1 = (0.01\,S_{\max})^2`$ and $`C_2 = (0.03\,S_{\max})^2`$, preserving c
 
 ---
 
-## 10. Complete Theory ↔ Code ↔ Verification Matrix
+## 10. 2D Quadrature Detection & 4-Quadrant Hypercomplex Phasing
+
+Phase-sensitive 2D NMR resolves positive and negative indirect frequencies $`\pm\Omega_1`$ without mirror-image artifacts by recording paired cosine/sine or echo/antiecho rows $`(S_{2k}, S_{2k+1})`$ at each indirect increment $`k = 0, \dots, M_1 - 1`$. [`combine_hypercomplex_2d`](../crates/nmr-dsp/src/quadrature2d.rs) unifies `States`, `States-TPPI`, `Echo-Antiecho`, and custom Varian/Bruker `f1coef` matrices via an 8-coefficient linear combiner:
+
+```math
+\begin{aligned}
+S_{\cos}[k, n] &= \alpha\,(-1)^{s k}\Big[(c_0 - i c_1)\,S_{2k}[n] + (c_2 - i c_3)\,S_{2k+1}[n]\Big], \\
+S_{\sin}[k, n] &= \alpha\,(-1)^{s k}\Big[(c_4 - i c_5)\,S_{2k}[n] + (c_6 - i c_7)\,S_{2k+1}[n]\Big],
+\end{aligned}
+```
+
+where $`s = 1`$ applies TPPI carrier-shift sign alternation ($`(-1)^k`$) and standard modes select:
+- **States** ($`s=0,\; \alpha=1`$): $`\mathbf{c} = [1, 0, 0, 0,\; 0, 0, 1, 0]`$ (`S_cos = S_{2k}`, `S_sin = S_{2k+1}`).
+- **States-TPPI** ($`s=1,\; \alpha=1`$): same $`\mathbf{c}`$ with $`(-1)^k`$ moving axial artifacts to the spectral edge.
+- **Echo–Antiecho** ($`s=0,\; \alpha=\frac{1}{2}`$): $`\mathbf{c} = [1, 0, 1, 0,\; 0, 1, 0, -1]`$, converting $`P/N`$ coherence-selected echoes $`S_P = e^{+i\Omega_1 t_1}e^{i\Omega_2 t_2}`$ and $`S_N = e^{-i\Omega_1 t_1}e^{i\Omega_2 t_2}`$ into pure hypercomplex channels $`\cos(\Omega_1 t_1)e^{i\Omega_2 t_2}`$ and $`\sin(\Omega_1 t_1)e^{i\Omega_2 t_2}`$.
+- **TPPI / QSEQ**: single-channel real F1 FFT over $`2 M_1`$ half-dwell increments retaining the positive half-spectrum in downfield-left order (`QSEQ` multiplies pairs by $`(-1)^{\lfloor r/2\rfloor}`$).
+
+Applying unitary F2 FFT to both planes and complex F1 FFT to $`\operatorname{Re}(S_{\cos}) + i\operatorname{Re}(S_{\sin})`$ and $`\operatorname{Im}(S_{\cos}) + i\operatorname{Im}(S_{\sin})`$ yields the four real quadrants $`(RR, RI, IR, II)`$ (`HyperComplex4Quad`). Live 2D phasing ([`phase_correct_4quad`](../crates/nmr-dsp/src/quadrature2d.rs)) rotates F2 by $`\theta_2(c) = \phi_{2,0} + \phi_{2,1}(c/(N_2-1) - p_2)`$ and F1 by $`\theta_1(r) = \phi_{1,0} + \phi_{1,1}(r/(N_1-1) - p_1)`$ directly without re-running FFTs:
+
+```math
+\begin{aligned}
+R_{1} &= RR\cos\theta_2 + RI\sin\theta_2, \qquad
+I_{1} = IR\cos\theta_2 + II\sin\theta_2, \\
+\operatorname{Re}\big(S_{\mathrm{out}}[r, c]\big) &= R_{1}\cos\theta_1 + I_{1}\sin\theta_1.
+\end{aligned}
+```
+
+---
+
+## 11. Discrete Hilbert Transform for Real-Only Spectra
+
+Processed real-only files (Bruker `1r`, `2rr`, JCAMP-DX, or real CSV) discard the dispersive imaginary channel needed for phase rotation. By causality ($`s(t) = 0`$ for $`t < 0`$), [`hilbert_reconstruct`](../crates/nmr-dsp/src/hilbert.rs) zero-pads the real spectrum $`R[0..N]`$ to $`M = 2N`$ (preventing circular wrap-around), computes the forward DFT $`F[k]`$ matching `fft_1d`'s unitary downfield-left ordering, applies the analytic causal mask $`H[0]=1,\; H[1..N-1]=2,\; H[N]=1,\; H[N+1..2N-1]=0`$, and inverts:
+
+```math
+\widehat{S}[i] = R[i] + i\,\operatorname{Im}\!\left(\frac{1}{M}\sum_{k=0}^{M-1} H[k]\,F[k]\,e^{+i 2\pi k i / M}\right),
+\qquad 0 \le i < N.
+```
+
+Keeping the original real channel intact (`Re = R[i]`) and matching `fft_1d`'s exact dispersive sign guarantees that subsequent `phase_correct` rotations behave identically to natively complex FIDs. In 2D, [`hilbert_reconstruct_2d`](../crates/nmr-dsp/src/hilbert.rs) applies separable 1D Hilbert transforms along F2 (`RR -> RI`) and then F1 (`(RR, RI) -> (IR, II)`) to recover all four quadrants of `HyperComplex4Quad`.
+
+---
+
+## 12. Linear Prediction (Burg, SVD/TLS, Mirror-Image) & Pole Reflection
+
+Because an $`r`$-pole NMR FID satisfies an order-$`p`$ complex autoregressive recurrence ($`p \ge r`$), [`crates/nmr-dsp/src/lp.rs`](../crates/nmr-dsp/src/lp.rs) extrapolates truncated indirect dimensions forward or recovers corrupted dead-time points backward:
+
+```math
+\hat{x}[n] = \sum_{j=1}^{p} c_j\,x[n - j],
+\qquad
+\hat{x}_{\mathrm{bwd}}[n] = \sum_{j=1}^{p} \overline{c_j}\,x[n + j].
+```
+
+- **Complex Burg Recursion** (Andersen, 1974): estimates reflection coefficients $`k_m`$ from forward/backward prediction errors $`(e_f, e_b)`$ via $`k_m = -2 \sum e_f[n]\overline{e_b[n-1]} / \sum (\lvert e_f[n]\rvert^2 + \lvert e_b[n-1]\rvert^2)`$, guaranteeing $`\lvert k_m\rvert < 1`$ and strict pole stability in $`\mathcal{O}(Np)`$ time.
+- **SVD & Total Least Squares (TLS) LP**: constructs the $`(N-p)\times p`$ prediction matrix $`\mathbf{D}`$ and target vector $`\mathbf{d}`$; SVD truncates noise singular values before computing $`\mathbf{c} = \mathbf{V}_r \mathbf{\Sigma}_r^{-1}\mathbf{U}_r^H \mathbf{d}`$, while TLS extracts the minimal right singular vector of the augmented matrix $`[\mathbf{D}\;\mathbf{d}]`$.
+- **Mirror-Image LP** (Zhu & Bax, 1990): for zero-phase constant-time signals, prepending the conjugate mirror $`x[-k] = \overline{x[k]}`$ doubles effective sample support without extra acquisition time.
+- **Root Stabilization (`fix_roots`)**: computes the eigenvalues $`z_k`$ of the $`p\times p`$ companion matrix via `faer` and reflects any growing pole ($`\lvert z_k\rvert > 1`$) inside the unit circle while preserving its exact Larmor frequency:
+
+```math
+z_k' = \frac{1}{\overline{z_k}} = \frac{z_k}{\lvert z_k\rvert^2}
+\qquad (\lvert z_k\rvert > 1),
+```
+
+then reconstructs the stabilized polynomial $`P(z) = \prod_{k=1}^p (z - z_k')`$.
+
+---
+
+## 13. Non-Uniform Sampling (NUS) Iterative Soft Thresholding
+
+In Non-Uniform Sampling, only a sparse subset $`\Omega \subset \{0, \dots, N-1\}`$ of indirect-dimension increments is acquired, causing severe sampling-schedule PSF artifacts under naive zero-filled FFT. [`crates/nmr-dsp/src/nus.rs`](../crates/nmr-dsp/src/nus.rs) recovers the uniform grid via sparse $`\ell_1`$ **Iterative Soft Thresholding (IST)** using the complex soft-thresholding operator
+
+```math
+\mathcal{S}_\tau(z) = z \cdot \max\!\left(0,\; 1 - \frac{\tau}{\lvert z\rvert}\right),
+\qquad \tau_k = \alpha\,\max_i \lvert R^{(k)}[i]\rvert,
+```
+
+on an internally zero-filled grid of size $`M \ge 2N`$:
+1. **Residual-Accumulation `IST-S`** (`hmsIST` / Stern–Kazimierczuk–Orekhov): maintains an accumulated clean spectrum $`Y^{(k)}`$ and a time-domain residual $`r^{(k)}`$ restricted strictly to $`\Omega`$:
+
+```math
+\begin{aligned}
+R^{(k)} &= \mathcal{F}\!\big[r^{(k)}\big], \qquad
+\Delta Y^{(k)} = \mathcal{S}_{\tau_k}\!\big(R^{(k)}\big), \\
+Y^{(k+1)} &= Y^{(k)} + \Delta Y^{(k)}, \qquad
+r^{(k+1)} = r^{(k)} - \gamma\,P_\Omega\,\mathcal{F}^{-1}\!\big[\Delta Y^{(k)}\big],
+\end{aligned}
+```
+
+with Parseval-safe step $`\gamma = \min\!\big(M/\lvert\Omega\rvert,\; 0.8/(1-\alpha)\big)`$ guaranteeing monotone residual decay across sparse schedules (`25%` NUS recovers $`R^2 > 0.99`$).
+2. **Direct Cooling `IST-D`** (Drori, 2007): enforces data consistency $`P_\Omega \hat{x}^{(k+1)} = x_\Omega`$ after each geometric threshold step $`\tau_k = \tau_0 \alpha^k`$.
+3. **Virtual-Echo IST** (Mayzel et al., 2014): mirrors measured points into negative time $`s[M - n] = \overline{s[n]}`$ on $`M \ge 4N`$ so zero-phase resonances become purely real in frequency space, doubling effective SNR during thresholding.
+
+---
+
+## 14. Solvent Suppression, Traficante Apodization & airPLS/Bernstein Baselines
+
+### 14.1 Marion–Ikura–Bax Convolution Difference & HLSVD Pole Removal
+
+[`suppress_solvent`](../crates/nmr-dsp/src/solvent_suppression.rs) implements three complementary suppression kernels:
+- **Time-Domain Convolution Difference** (Marion, Ikura & Bax, 1989): demodulates the solvent offset $`\Delta\nu`$, estimates the slow low-frequency solvent envelope with symmetric mirror padding and normalized kernel $`g_m`$ (`Boxcar`, `Sine`, `Sine2`, `Gaussian` of half-width $`w`$), and subtracts the re-modulated solvent:
+
+```math
+s_{\mathrm{sup}}[n] = s[n] - e^{i 2\pi \Delta\nu\,n\Delta t}
+  \sum_{m=-w}^{w} g_m\,\Big(s[n+m]\,e^{-i 2\pi \Delta\nu (n+m)\Delta t}\Big),
+```
+
+achieving `> 25 dB` water suppression without phase distortion.
+- **HLSVD State-Space Pole Subtraction** (Pijnappel et al., 1992): forms a truncated Hankel matrix of the leading $`L_H`$ points, computes the rank-$`r`$ left singular subspace $`\mathbf{U}_r`$ via `faer` thin SVD, solves the shift-invariance problem $`\mathbf{U}_r^{\uparrow}\mathbf{Z} \approx \mathbf{U}_r^{\downarrow}`$ for eigenvalues $`z_k = e^{(-\lambda_k + i 2\pi f_k)\Delta t}`$, fits complex amplitudes of poles inside $`[f_{\mathrm{low}}, f_{\mathrm{high}}]`$ by QR least squares, and subtracts the reconstructed solvent FID (`> 40 dB` attenuation).
+- **Frequency-Domain Whittaker Gap-Fill**: zeroes the weights inside $`[\delta_0 - \Delta\delta, \delta_0 + \Delta\delta]`$ and smoothly bridges the band via the $`O(N)`$ pentadiagonal $`\mathbf{D}_2`$ solver.
+
+### 14.2 Traficante Window, airPLS & Bernstein Baselines
+
+[`crates/nmr-dsp/src/advanced_filters.rs`](../crates/nmr-dsp/src/advanced_filters.rs) extends apodization and baseline correction:
+- **TopSpin Shifted Sine-Bell** (`SSB`): $`w[n] = \sin^p\!\big(\pi[\mathrm{off} + (1-\mathrm{off}) n/(N-1)]\big)`$ with $`\mathrm{off} = 1/\mathrm{SSB}`$ (`SSB >= 2`, `SSB=2` gives cosine-bell).
+- **Traficante `TRAF` / `TRAFS`** (Traficante & Nemeth, 1987): with $`E(t) = e^{-\pi\,\mathrm{LB}\,t}`$ and $`E_c(t) = e^{-\pi\,\mathrm{LB}\,(T_{\max} - t)}`$, balances late-FID noise suppression against resolution enhancement:
+
+```math
+w_{\mathrm{TRAF}}(t) = \frac{E(t)}{E(t)^2 + E_c(t)^2},
+\qquad
+w_{\mathrm{TRAFS}}(t) = \frac{E(t)^2}{E(t)^3 + E_c(t)^3}.
+```
+
+- **airPLS Baseline** (Zhang et al., 2010): solves the same $`O(N)`$ pentadiagonal Whittaker system as arPLS but updates weights at iteration $`t`$ using exponential negative-residual decay: $`w_i^{(t)} = 0`$ for $`d_i \ge 0`$ and $`w_i^{(t)} = \exp\!\big(t\lvert d_i\rvert / \sum_{d_j < 0} \lvert d_j\rvert\big)`$ for $`d_i < 0`$.
+- **Bernstein Polynomial Baseline**: fits a degree-$`d`$ convex-hull basis $`B_{k,d}(u) = \binom{d}{k} u^k (1-u)^{d-k}`$ with iterative MAD sigma-clipping over active baseline points.
+
+---
+
+## 15. Global Spectral Deconvolution (GSD) & Pseudo-Voigt Fitting
+
+[`crates/nmr-dsp/src/deconv.rs`](../crates/nmr-dsp/src/deconv.rs) separates overlapping resonances using derivative seeding followed by nonlinear least-squares lineshape fitting:
+
+1. **GSD Derivative Seeding**: computes smooth 1st and 2nd derivatives $`(y', y'')`$ via [`savitzky_golay_derivative`](../crates/nmr-dsp/src/advanced_filters.rs); resolved peaks appear as negative minima of $`y''`$ paired with downward zero-crossings of $`y'`$, while unresolved shoulders appear as negative local minima of $`y''`$ without a sign change in $`y'`$.
+2. **Pseudo-Voigt Model & Analytical Area**: each peak $`k`$ is modeled as a convex blend ($`\eta_k \in [0, 1]`$) of Lorentzian and Gaussian components sharing half-width at half-maximum $`\gamma_k`$:
+
+```math
+\begin{aligned}
+V_k(x) &= A_k \left[
+  \eta_k\,\frac{\gamma_k^2}{(x - x_{0,k})^2 + \gamma_k^2}
+  + (1 - \eta_k)\,\exp\!\left(-\ln 2\,\frac{(x - x_{0,k})^2}{\gamma_k^2}\right)
+\right], \\
+\mathcal{A}_k &= \int_{-\infty}^{\infty} V_k(x)\,dx
+= A_k\,\gamma_k\left(\eta_k\,\pi + (1 - \eta_k)\sqrt{\frac{\pi}{\ln 2}}\right).
+\end{aligned}
+```
+
+3. **Pure-Rust Levenberg–Marquardt (`faer`)**: partitions detected peaks into connected spectral clusters and minimizes $`\sum_i (y_i - \sum_k V_k(x_i))^2`$ using analytical Jacobians $`\mathbf{J}`$ and Marquardt damping:
+
+```math
+\Big(\mathbf{J}^\top\mathbf{J} + \mu\,\operatorname{diag}(\mathbf{J}^\top\mathbf{J})\Big)\,\Delta\boldsymbol{\theta}
+= \mathbf{J}^\top\mathbf{r},
+```
+
+reporting exact per-peak areas, residual traces, RMSE, and global $`R^2`$.
+
+---
+
+## 16. Hoye Multiplet Splitting Trees & qNMR Uncertainty Propagation
+
+### 16.1 Recursive Inverted $`J`$-Coupling Tree (Hoye et al., 1994)
+
+Given deconvolved lines sorted by frequency in Hz, [`analyze_multiplets`](../crates/nmr-dsp/src/multiplet.rs) groups peaks within `max_j_hz` and recursively strips symmetric doublet pairs from the outside inward:
+- At each step, the candidate coupling $`J = \nu_{\max} - \nu_{\mathrm{next}}`$ is accepted if every line $`\nu_i`$ pairs with $`\nu_i - J`$ within `j_merge_tol_hz` and consistent intensity ratios; replacing each matched pair by its midpoint collapses $`2^k`$ lines down to a single center $`\delta_0`$.
+- Identical couplings within tolerance merge into multiplicities (two equal $`J`$ → triplet `t`, three → quartet `q`; distinct couplings → `dd`, `dt`, `td`, `ddd`; broad peaks → `br s`; non-first-order clusters → `m`), formatted directly into `ACS / JOC`, `RSC`, `Angewandte`, or `Nature` journal strings.
+
+### 16.2 Quantitative NMR (qNMR) Purity & RSS Uncertainty
+
+[`compute_qnmr`](../crates/nmr-dsp/src/qnmr.rs) implements internal-standard quantitative purity and molar concentration with USP `<761>` SNR checks (`>= 150`) and solvent/impurity overlap auditing:
+
+```math
+\begin{aligned}
+P_x &= \frac{I_x}{I_{\mathrm{std}}}\,\frac{N_{\mathrm{std}}}{N_x}\,\frac{M_x}{M_{\mathrm{std}}}\,\frac{m_{\mathrm{std}}}{m_x}\,P_{\mathrm{std}}, \\
+\frac{u(P_x)}{P_x} &= \sqrt{
+  \left(\frac{u(I_x)}{I_x}\right)^2
+  + \left(\frac{u(I_{\mathrm{std}})}{I_{\mathrm{std}}}\right)^2
+  + \left(\frac{u(m_x)}{m_x}\right)^2
+  + \left(\frac{u(m_{\mathrm{std}})}{m_{\mathrm{std}}}\right)^2
+  + \left(\frac{u(P_{\mathrm{std}})}{P_{\mathrm{std}}}\right)^2
+},
+\end{aligned}
+```
+
+where $`I`$ is integrated signal area, $`N`$ is the number of contributing nuclei, $`M`$ is molar mass, $`m`$ is weighed mass, and $`P_{\mathrm{std}}`$ is certified standard purity.
+
+---
+
+## 17. Pseudo-2D Relaxation (T₁, T₂) & DOSY Stejskal–Tanner Diffusion
+
+[`crates/nmr-dsp/src/relaxation.rs`](../crates/nmr-dsp/src/relaxation.rs) extracts peak intensities across pseudo-2D arrays (`vdlist`, `vclist`, `difflist`) and fits physical exponential models via pure-Rust `faer` Levenberg–Marquardt with asymptotic $`1\sigma`$ parameter standard errors from $`\hat{\sigma}_r^2 (\mathbf{J}^\top\mathbf{J})^{-1}`$:
+
+```math
+\begin{aligned}
+\text{T1 Inversion Recovery:} &\quad M(t) = M_0\left(1 - 2\alpha\,e^{-t/T_1}\right), \\
+\text{T1 Saturation Recovery:} &\quad M(t) = M_0\left(1 - e^{-t/T_1}\right), \\
+\text{T2 CPMG Decay:} &\quad M(t) = M_0\,e^{-t/T_2} + c, \\
+\text{DOSY Stejskal–Tanner:} &\quad I(g) = I_0\,\exp\!\left(-D\,(\gamma\,g\,\delta\,s_{\mathrm{shape}})^2\,\Delta_{\mathrm{eff}}\right),
+\end{aligned}
+```
+
+where $`g`$ is gradient strength in $`\mathrm{T\,m^{-1}}`$, $`s_{\mathrm{shape}}`$ is the gradient shape factor (`0.9` for Bruker `SMSQ10.100`, $`2/\pi`$ for `SINE`, `1.0` for rectangular), and the effective diffusion time $`\Delta_{\mathrm{eff}}`$ follows the pulse sequence:
+- **Monopolar (`Monopolar`)**: $`\Delta_{\mathrm{eff}} = \Delta - \delta/3`$.
+- **Bipolar LED (`BipolarLed`, `ledbpgp2s`)**: $`\Delta_{\mathrm{eff}} = \Delta - \delta/3 - \tau/2`$.
+- **Convection-Compensated Double-STE (`DoubleSte`, `dstebpgp3s`)**: $`\Delta_{\mathrm{eff}} = \Delta - 5\delta/3 - \tau`$.
+
+To render a **2D HR-DOSY pseudo-spectrum** ([`build_dosy_2d_pseudo_spectrum`](../crates/nmr-dsp/src/relaxation.rs)), each fitted resonance $`(D_k, \sigma_{D_k})`$ is projected onto a logarithmic diffusion axis $`y = \log_{10} D`$ as a normalized Gaussian slice weighted by the first-row 1D spectrum intensity, with width $`\sigma_{\log D} = \sigma_{D_k} / (D_k \ln 10)`$.
+
+---
+
+## 18. Complete Theory ↔ Code ↔ Verification Matrix
 
 | # | Mathematical / Physical Theorem | Rust Implementation | Automated Check & Verified Precision |
 | :---: | :--- | :--- | :--- |
@@ -487,3 +701,6 @@ with $`C_1 = (0.01\,S_{\max})^2`$ and $`C_2 = (0.03\,S_{\max})^2`$, preserving c
 | 16–18 | QMF Smith–Barnwell ($`\lvert H_0\rvert^2+\lvert H_1\rvert^2\equiv 2`$), à trous SWT, MAD $`\Phi^{-1}(3/4)`$ | `nmr-dsp/wavelet.rs`, `nmr-core/metrics.rs` | `verify_math.py` #16–18 (`4.55e-12`, `5.21e-12`, `0.24%`); Rust #8 |
 | 19–21 | Vandermonde rank-9, `FftHankelOperator`, Lanczos + single-IFFT anti-diagonal projection | `nmr-dsp/cadzow.rs` | `verify_math.py` #19–21 (`6.46e-12`, `1.83e-14`, `2.84e-14`); Rust #9 |
 | 22–24 | Multi-scan $`\sqrt{M}`$ SNR, SplitMix64 Box–Muller, parabolic peak, live Rust CLI parity | `nmr-dsp/multiscan.rs`, `peaks.rs`, `metrics.rs` | `verify_math.py` #22–24 (`R²=0.99968`, `102.90 dB` exact); Rust #10 |
+| 25–26 | 2D hypercomplex quadrature (`States`/`States-TPPI`/`Echo-Antiecho`), 4-quadrant phasing & Hilbert `ht` | `nmr-dsp/quadrature2d.rs`, `nmr-dsp/hilbert.rs` | Rust unit tests (mirror rejection, 4-quadrant `< 1e-10`, `hilbert_exact` machine precision) |
+| 27–29 | Burg/SVD/TLS/Mirror LP + root reflection, NUS `IST-S`/`IST-D`/`VirtualEcho`, MIB/HLSVD suppression | `nmr-dsp/lp.rs`, `nus.rs`, `solvent_suppression.rs`, `advanced_filters.rs` | Rust unit tests (SVD/TLS `< 1e-4`, 25% NUS `R² > 0.99`, MIB `> 25 dB`, HLSVD `> 40 dB`) |
+| 30–32 | GSD + Pseudo-Voigt LM deconvolution, Hoye $`J`$-tree multiplets, qNMR RSS, Marching Squares, T1/T2/DOSY LM | `nmr-dsp/deconv.rs`, `multiplet.rs`, `qnmr.rs`, `contour.rs`, `relaxation.rs` | Rust unit & workflow integration tests (ethanol `t`/`q`, qNMR RSS, T1/T2/DOSY parameter recovery) |

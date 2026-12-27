@@ -4,7 +4,7 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Download v0.2.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.2.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
 
-NMR-READ reads and processes 1D and 2D NMR data in Rust. Explore spectra in the browser or desktop Studio, build a reusable processing graph and run the same analysis on multiple spectra with the CLI.
+NMR-READ reads, processes, deconvolves, and reports 1D, 2D, and pseudo-2D NMR data in pure Rust (zero C/Fortran FFI, native Desktop + browser WebAssembly). Explore spectra in the Studio with a TopSpin-style command palette (`Ctrl+K` / `/`), 5-mode **1D Studio**, dual-polarity contour **2D Explorer**, **Dynamics** (T₁/T₂/DOSY) studio, publication SVG/HTML reports, and a reusable node graph that runs identically in batch from the CLI.
 
 [![The 1D Integrals screen shows three enlarged ethanol signals, measured spacings and relative integrals](docs/assets/integrals.png)](docs/assets/integrals.png)
 
@@ -69,11 +69,14 @@ The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethano
 
 | Goal | In Studio |
 | --- | --- |
-| Integrate a spectrum | In **1D Integrals**, select the output by node number. Click the two limits on the real trace or choose **Auto regions**. Edit names and limits in the table, choose **Ref**, and set its relative value. **Local baseline** subtracts a straight line between the endpoints. |
-| Check splitting | Inspect the enlarged regions or choose **Zoom**. The pattern and mean spacing are provisional. Supply the actual observing frequency with **Set MHz** if it is missing. **Spectrum + axis CSV** retains it on reimport. |
-| Find cross-peaks | In **2D Explorer**, choose signed real or magnitude peaks, adjust both thresholds and click a candidate or the map. On comparable axes, **Mask** excludes centres near the diagonal. Display floor affects the image only. |
-| Follow a slice | Select an F2 row, an F1 column or a projection. **Analyze trace** adds a linked node and opens the real trace in **1D Integrals**. Save a trace as CSV or NMRPipe. For a complex slice, the exported samples retain both components even with a magnitude preview. |
-| Reuse settings | **File → Save Workflow** stores the graph, selected outputs, region limits, normalization and 2D settings. Reopen the original files with the workflow. Previous graph-only files remain readable. |
+| Drive via TopSpin commands | Press `Ctrl+K` or `/` (or click **⌘ Command**) from any page to run non-destructive DAG commands (`efp`, `ft`, `ht`, `apk`, `abs`, `airpls`, `lb <Hz>`, `si 32k`, `sref <solvent>`, `lp`, `solv`, `pp`, `int`, `gsd`, `mult`/`acs`, `xfb`, `t1`/`t2`/`dosy`, `svg`, `report`). |
+| Phase, Hilbert & auto-reference | In **1D Studio → Phase & Ref**, click to set pivot ppm, adjust live PH0/PH1 sliders or drag-phase, apply 1-click **Hilbert (`ht`)** on real-only `1r`/CSV/JCAMP data, and run **Smart Solvent Auto-Ref (`sref`)** seeded from `SOLVENT`. |
+| Integrate & qNMR purity | In **1D Studio → Integrals & qNMR**, pick or auto-detect regions with toggleable Mnova **integral S-curves**, edit names and **Ref** normalization, and open the **qNMR Purity & Concentration** drawer (RSS uncertainty, USP `<761>` SNR, and impurity overlap warnings). |
+| Deconvolve & copy journal text | In **1D Studio → Multiplets & GSD**, run GSD + Lorentzian/Gaussian/Pseudo-Voigt fitting (component + sum + linked residual + $`R^2`$) and Hoye J-coupling tree brackets with 1-click **ACS / RSC / Angewandte / Nature** clipboard copy. |
+| Compare & screen compounds | In **1D Studio → Compare**, stack, overlay, or slant-waterfall multiple spectra with `Raw`/`MaxAbs`/`TotalArea`/`NoiseSigma` normalization and `A − B` difference + Pearson/Cosine similarity. In **Screen**, match residual solvents, lab impurities, and compounds with toggleable canvas markers. |
+| Explore 2D contours & volumes | In **2D Explorer**, toggle **Contour / Heatmap / Hybrid** dual-polarity Marching Squares contours (`*2` / `/2` scaling), flank the map with linked **top F2 and left F1 projections**, pick refined cross-peaks with box/elliptical volumes, extract F2/F1 slices, and export **2D SVG**. |
+| Fit T₁, T₂ & DOSY dynamics | In **Dynamics**, load Bruker `vdlist`/`vclist`/`difflist` pseudo-2D arrays (or click **Load Demo: T1 / T2 / DOSY**) to fit relaxation and Stejskal–Tanner diffusion curves with $`1\sigma`$ errors and render a **2D HR-DOSY** pseudo-spectrum. |
+| Export publication figures & reports | From **File** or the Studio toolbar, export 1D/2D **Publication Vector SVG** (`Light`/`Dark`, mm viewBox) and self-contained offline/print **HTML5 / Markdown / JSON** analytical reports, or save reusable `.nmrflow.json` graphs. |
 
 [![COSY peak candidates, ppm coordinates and the selected F2 row in 2D Explorer](docs/assets/explorer.png)](docs/assets/explorer.png)
 
@@ -85,6 +88,8 @@ The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethano
 | **1H Ethanol: Noisy vs Wavelet vs Cadzow** | Toggle visibility on individual spectrum nodes to compare how denoising affects the CH₃ triplet and CH₂ quartet. |
 | **1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline** | Follow apodization, FFT, automatic phasing, and baseline correction along the graph. |
 | **2D COSY FFT & Heatmap** | Inspect the diagonal and symmetric cross-peaks in the F1/F2 heatmap. |
+| **Phase-Sensitive 2D States-TPPI & Contours** | Inspect hypercomplex States-TPPI quadrature decoding and dual-polarity Marching Squares contours. |
+| **Pseudo-2D T1 / DOSY Dynamics** | Run automated nonlinear relaxation/diffusion fitting on synthetic pseudo-2D arrays. |
 
 ### Process your own spectrum
 
@@ -109,8 +114,22 @@ cargo run --locked --release -p nmr-read-cli -- process path/to/bruker_exp \
 # Convert a 1D spectrum to JCAMP-DX
 cargo run --locked --release -p nmr-read-cli -- convert spectrum.csv --to jdx --output spectrum.jdx
 
-# Integrate real intensity over a selected spectral region, in intensity × ppm
-cargo run --locked --release -p nmr-read-cli -- integrate spectrum.csv --from-ppm 1.0 --to-ppm 1.4
+# Run a saved Studio workflow in batch across multiple spectra
+cargo run --locked --release -p nmr-read-cli -- run workflow.nmrflow.json samples/*.fid \
+  --out-dir out/ --format axis-csv --json
+
+# GSD + Pseudo-Voigt deconvolution, Hoye multiplet report, qNMR, solvent auto-ref & screening
+cargo run --locked --release -p nmr-read-cli -- deconvolve spectrum.csv --shape pseudo-voigt --out-svg deconv.svg --json
+cargo run --locked --release -p nmr-read-cli -- multiplets spectrum.csv --style acs --solvent cdcl3 --json
+cargo run --locked --release -p nmr-read-cli -- qnmr spectrum.csv --std-from 6.20 --std-to 6.00 --std-mw 116.07 --std-mass 10.0 --std-purity 99.8 --std-h 2 --analyte-region 3.80:3.55 --analyte-mw 46.07 --analyte-mass 12.5 --analyte-h 2 --json
+cargo run --locked --release -p nmr-read-cli -- reference spectrum.csv --solvent cdcl3 --screen-impurities --output referenced.csv
+cargo run --locked --release -p nmr-read-cli -- screen spectrum.csv --solvent cdcl3 --json
+cargo run --locked --release -p nmr-read-cli -- compare sample_a.csv sample_b.csv --norm area --diff-out diff.csv --json
+
+# Pseudo-2D T1 / T2 / DOSY fitting, publication SVG, and self-contained HTML/MD/JSON report
+cargo run --locked --release -p nmr-read-cli -- dynamics --synthetic dosy --model dosy-mono --out-dosy-svg dosy.svg --json
+cargo run --locked --release -p nmr-read-cli -- export-svg spectrum.csv -o fig.svg --theme light --peaks --integrals --multiplets
+cargo run --locked --release -p nmr-read-cli -- report spectrum.csv --format html -o report.html --solvent cdcl3 --style acs --include-deconv --include-screen
 ```
 
 `inspect` also supports a human-readable report without `--json`. The JSON shapes are `[points]` for 1D and `[F1 rows, F2 columns]` for 2D, with domains and axes in the same order. The report includes quality metrics for 1D data.
@@ -123,15 +142,15 @@ Use `quantify --also` for multiple spectra and `analyze2d` for planes. [Examples
 
 | Format | Input | Coverage |
 | --- | --- | --- |
-| **Bruker TopSpin** | `acqus` with `fid` or `ser`, `acqu2s`, `1r` and optional `1i` with `procs`, or `2rr` with `procs` and `proc2s` | Raw 1D/2D, processed 1D and tiled real 2D. Open or ZIP the processing folder for `2rr`. Experiment roots prioritize raw data. Raw and processed files use their respective byte-order and scaling parameters. The digital filter node uses `GRPDLY` or a 75-entry `DSPFVS`/`DECIM` fallback table. |
-| **Varian / Agilent** | `procpar` and `fid` | Big-endian 1D and supported 2D traces with `i16`, `i32`, or `f32` samples. |
-| **JEOL Delta** | `.jdf` | 1D real/complex and supported 2D tiled real/two-component `f32`/`f64`. Hypercomplex, dimensions above 2D, cropped 2D, and cropped frequency axes are rejected. |
-| **NMRPipe** | `.fid`, `.ft1`, `.ft2` | 1D read/write. 2D reads include transposed planes with a real indirect dimension and real or complex direct samples. Interleaved indirect quadrature is unsupported. |
+| **Bruker TopSpin** | `acqus` with `fid` or `ser`, `acqu2s`, `1r`/`1i` with `procs`, `2rr` with `procs`/`proc2s`, plus `nuslist`, `vdlist`, `vclist`, `difflist` | Raw 1D/2D/pseudo-2D, processed 1D and tiled/pseudo-2D `2rr`, `SOLVENT`, `FnMODE`/`MC2`/`F1COEF` hypercomplex quadrature, NUS schedules (`FnTYPE==2`), relaxation/diffusion lists, and `GRPDLY` / 75-entry `DSPFVS`/`DECIM` digital filter removal. |
+| **Varian / Agilent** | `procpar` and `fid` | Big-endian 1D and 2D (`i16`/`i32`/`f32`) with multi-line `procpar` parsing, `indirect_axis` (`sw1`/`dfrq`/`ni`/`reffrq1`), `phase`/`phase2`/`array` hypercomplex re-interleaving, `f1coef`, and `solvent`. |
+| **JEOL Delta** | `.jdf` | 1D real/complex and supported 2D tiled real/two-component `f32`/`f64`, with `solvent` extraction and finiteness validation. Hypercomplex, >2D, and cropped axes are rejected. |
+| **NMRPipe** | `.fid`, `.ft1`, `.ft2` | 1D and 2D read/write (`write_nmrpipe_2d`, 2048B little-endian `fdata`). |
 | **Magritek Spinsolve** | `acqu.par` with `data.1d`, `fid.1d`, `spectrum.1d`, `spectrum_processed.1d`, or `nmr_fid.dx` | Supported little-endian 1D binary layouts and JCAMP-DX import. |
-| **Sparky UCSF** | `.ucsf` | Read tiled 2D spectra from big-endian files. |
+| **Sparky UCSF** | `.ucsf` | Read and write tiled 2D spectra (`write_sparky_2d`, big-endian global + axis headers). |
 | **JCAMP-DX** | `.dx`, `.jdx` | Import AFFN, ASDF (`SQZ`, `DIF`, `DUP`), and complex `NTUPLES`/`PAGE` data. Export 1D AFFN. |
 | **nmrML** | `.nmrML` | 1D Base64 data with optional zlib compression. Supports `Float32`, `Float64`, `Integer32`, `Integer64`, `Complex64`, `Complex128`, and legacy Java integer FIDs. |
-| **Tabular and containers** | `.csv`, `.tsv`, `.zip`, `.nmrflow.json` | Import 1D CSV/TSV, export 1D data and peaks as CSV, read zipped experiments, and save workflow graphs. |
+| **Tabular, vector & reports** | `.csv`, `.tsv`, `.svg`, `.html`, `.md`, `.zip`, `.nmrflow.json` | 1D CSV/TSV import/export, 1D/2D publication vector SVG, self-contained HTML5/Markdown/JSON reports, ZIP experiment bundles (incl. `nuslist`/`vdlist`/`vclist`/`difflist`), and v0.2/v0.3 workflow graphs. |
 
 Use `ppm` or `time_s` as the first column heading in CSV or TSV. Ascending ppm input is reversed together with the samples and any named `baseline` column. For headerless data, descending coordinates imply ppm and ascending coordinates imply seconds. [Byte layouts and decoding details](docs/ARCHITECTURE.md#2-九大波谱格式底层规范--multi-vendor-wire-specifications)
 
@@ -180,10 +199,10 @@ The traces use Python reference implementations and Rust-derived parameters. CI 
 
 | Stage | Implemented method |
 | --- | --- |
-| **Signal and calibration** | Rotating-frame Bloch decay, Pascal weights for weakly coupled multiplets, Bruker group-delay correction, and FFT bins spaced at `SW/N`. |
-| **Fourier processing** | First-point weighting for trapezoidal quadrature, zero filling, unitary 1D/2D FFTs, and an IFFT path for 1D data. |
-| **Conditioning** | Exponential matched filtering, Lorentz-to-Gaussian apodization, ACME entropy phasing, and a banded Whittaker solve for arPLS baseline estimation. |
-| **Denoising and measurement** | Five stationary wavelet families, FFT-based Hankel products for matrix-free Cadzow, and peak interpolation, FWHM, RMSE, PSNR, and SSIM. |
+| **Signal & calibration** | Rotating-frame Bloch decay, Pascal weights for weakly coupled multiplets, Bruker group-delay correction, Fulmer/Gottlieb solvent & impurity DB, and smart solvent auto-referencing (`sref`). |
+| **Fourier, quadrature & reconstruction** | Half-dwell unitary 1D/2D FFT, 8-coefficient hypercomplex 2D quadrature (`States`, `States-TPPI`, `Echo-Antiecho`, `TPPI`, `QSEQ`) + 4-quadrant phasing, Hilbert transform (`ht`), Burg/SVD/TLS/Mirror LP, and NUS `IST-S`/`IST-D`/Virtual-Echo. |
+| **Conditioning & suppression** | EM, GM, TopSpin `SSB` sine-bell, Traficante (`TRAF`/`TRAFS`), ACME auto-phasing, Marion–Ikura–Bax / Whittaker / HLSVD solvent suppression, and banded $`O(N)`$ arPLS / airPLS / Bernstein baselines. |
+| **Analysis, dynamics & denoising** | GSD + Pseudo-Voigt LM deconvolution, Hoye $`J`$-tree multiplets + ACS/RSC/Angewandte/Nature formatting, qNMR purity + RSS uncertainty, Marching Squares 2D contours + volume integration, T₁/T₂/DOSY LM fitting, 5 SWT families, and matrix-free Cadzow SVD. |
 
 <details>
 <summary>See the workspace pipeline and scientific figures</summary>
@@ -194,7 +213,7 @@ The traces use Python reference implementations and Rust-derived parameters. CI 
 
 </details>
 
-The shared graph connects typed 1D signals, 2D signals, and peak lists. Frequency coordinates use the same calibration in the processing kernels, plots, and tabular exports. The graph engine evaluates upstream dependencies before downstream nodes and reports cycles and invalid inputs where they occur. [Derivations](docs/MATH_AND_PHYSICS.md) · [Signal types](crates/nmr-core) · [I/O](crates/nmr-io) · [DSP](crates/nmr-dsp) · [CLI](crates/nmr-read-cli) · [Studio](crates/nmr-read-gui)
+The shared [`nmr-workflow`](crates/nmr-workflow) engine connects 32 typed nodes across 6 port kinds (`Signal1D`, `Signal2D`, `PeakList`, `Deconvolution`, `Multiplets`, `Dynamics`) with incremental `Arc` memoization and cycle checks. [Derivations](docs/MATH_AND_PHYSICS.md) · [Signal types](crates/nmr-core) · [I/O](crates/nmr-io) · [DSP](crates/nmr-dsp) · [Workflow](crates/nmr-workflow) · [CLI](crates/nmr-read-cli) · [Studio](crates/nmr-read-gui)
 
 ## Verification
 
