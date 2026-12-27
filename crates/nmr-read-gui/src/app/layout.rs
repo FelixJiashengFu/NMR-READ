@@ -1,4 +1,7 @@
 use super::NmrReadApp;
+use super::export_helpers::{
+    ReportBundle, build_1d_report_bytes, build_1d_svg_bytes, build_2d_svg_bytes,
+};
 use super::io::trigger_save_bytes;
 use super::metadata::MetadataTarget;
 use super::viewer::NmrSnarlViewer;
@@ -11,6 +14,8 @@ use egui_snarl::{
     NodeId,
     ui::{SnarlStyle, SnarlWidget},
 };
+use nmr_core::{ReportFormat, SvgOptions};
+use nmr_dsp::contour::ContourOptions;
 use nmr_io::export::{export_csv, export_peaks_csv};
 use nmr_io::jcamp::write_jcamp_dx;
 use nmr_io::pipe::write_nmrpipe_1d;
@@ -20,6 +25,7 @@ impl eframe::App for NmrReadApp {
         let ctx = ui.ctx().clone();
         self.poll_async_loads();
         self.handle_dropped_files(&ctx);
+        self.command_palette.handle_global_shortcut(&ctx);
 
         self.show_top_bar(ui, &ctx);
 
@@ -30,6 +36,12 @@ impl eframe::App for NmrReadApp {
         if self.analysis.page != Page::Workflow {
             self.show_analysis_page(ui, &ctx);
             self.inspector.show(&ctx);
+            if let Some(cmd) = self.command_palette.show(&ctx) {
+                self.run_command_line(&cmd, Some(&ctx));
+            }
+            if self.dirty {
+                self.refresh_graph(&ctx);
+            }
             return;
         }
 
@@ -38,6 +50,9 @@ impl eframe::App for NmrReadApp {
         self.show_plot_dock_panel(ui);
         self.show_graph_canvas(ui);
         self.inspector.show(&ctx);
+        if let Some(cmd) = self.command_palette.show(&ctx) {
+            self.run_command_line(&cmd, Some(&ctx));
+        }
 
         if self.dirty {
             self.refresh_graph(&ctx);
@@ -61,6 +76,11 @@ impl NmrReadApp {
                 ui.separator();
                 self.analysis.navigation(ui);
                 ui.separator();
+                let cmd_resp = a11y::action_button(ui, "⌘ Command");
+                a11y::accessible_tooltip(&cmd_resp, "Open TopSpin Quick Command Bar (Ctrl+K or /)");
+                if cmd_resp.clicked() {
+                    self.command_palette.open_palette();
+                }
                 if ui.button("⟳ Re-run Graph").clicked() {
                     self.eval.clear_cache();
                     self.plot_state.clear_caches();
@@ -114,7 +134,37 @@ impl NmrReadApp {
             ui.close();
         }
         if self.analysis.page == Page::Explorer {
-            ui.weak("Use Peaks CSV or Trace + axis CSV in the explorer.");
+            if ui
+                .button("Export Active 2D -> Publication SVG (.svg)")
+                .clicked()
+            {
+                match self.first_visible_2d() {
+                    Some(sig2d) => match build_2d_svg_bytes(
+                        &sig2d,
+                        None,
+                        ContourOptions::default(),
+                        &SvgOptions {
+                            title: Some(sig2d.meta.title.clone()),
+                            ..Default::default()
+                        },
+                        None,
+                        true,
+                    ) {
+                        Ok(bytes) => trigger_save_bytes(
+                            "spectrum-2d.svg".into(),
+                            bytes,
+                            self.tx.clone(),
+                            ctx.clone(),
+                        ),
+                        Err(e) => self.status_msg = format!("Error: 2D SVG export failed: {e}"),
+                    },
+                    None => {
+                        self.status_msg = "Nothing to export: no visible 2D frequency plane".into()
+                    }
+                }
+                ui.close();
+            }
+            ui.weak("Use Peaks CSV or Trace + axis CSV in 2D Explorer.");
             return;
         }
         if let Some(source) = self.first_visible_1d() {
@@ -122,6 +172,51 @@ impl NmrReadApp {
         }
         // Exports now say why nothing happened instead of
         // silently closing the menu when there is nothing to save.
+        if ui
+            .button("Export Active Spectrum -> Publication SVG (.svg)")
+            .clicked()
+        {
+            self.export_active_1d(
+                "spectrum.svg",
+                |sig| {
+                    build_1d_svg_bytes(
+                        sig,
+                        &SvgOptions {
+                            title: Some(sig.meta.title.clone()),
+                            ..Default::default()
+                        },
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                },
+                ctx,
+            );
+            ui.close();
+        }
+        if ui
+            .button("Export Analytical Report -> HTML (.html)")
+            .clicked()
+        {
+            self.export_active_1d_report(ReportFormat::Html, ctx);
+            ui.close();
+        }
+        if ui
+            .button("Export Analytical Report -> Markdown (.md)")
+            .clicked()
+        {
+            self.export_active_1d_report(ReportFormat::Markdown, ctx);
+            ui.close();
+        }
+        if ui
+            .button("Export Analytical Report -> JSON (.json)")
+            .clicked()
+        {
+            self.export_active_1d_report(ReportFormat::Json, ctx);
+            ui.close();
+        }
+        ui.separator();
         if ui.button("Export Active Spectrum -> CSV").clicked() {
             self.export_active_1d("spectrum.csv", |sig| export_csv(sig).into_bytes(), ctx);
             ui.close();
@@ -156,6 +251,18 @@ impl NmrReadApp {
                 }
             }
             ui.close();
+        }
+    }
+
+    fn export_active_1d_report(&mut self, fmt: ReportFormat, ctx: &egui::Context) {
+        match self.first_visible_1d() {
+            Some(sig) => {
+                let (filename, bytes) = build_1d_report_bytes(&sig, ReportBundle::default(), fmt);
+                trigger_save_bytes(filename, bytes, self.tx.clone(), ctx.clone());
+            }
+            None => {
+                self.status_msg = "Nothing to export: no visible 1D spectrum".into();
+            }
         }
     }
 
@@ -219,7 +326,7 @@ impl NmrReadApp {
             if let Some(action) = self.analysis.show(ui, &self.snarl, &self.eval) {
                 match action {
                     Action::Export(filename, bytes) => {
-                        trigger_save_bytes(filename.into(), bytes, self.tx.clone(), ctx.clone())
+                        trigger_save_bytes(filename, bytes, self.tx.clone(), ctx.clone())
                     }
                     Action::Extract {
                         plane,
@@ -250,6 +357,31 @@ impl NmrReadApp {
                         if let Some(target) = target {
                             self.inspector.open_target(target);
                         }
+                    }
+                    Action::ApplyPhase {
+                        node_id,
+                        phi0_deg,
+                        phi1_deg,
+                        pivot_frac,
+                    } => {
+                        self.apply_phase_to_branch(node_id, phi0_deg, phi1_deg, pivot_frac);
+                        ctx.request_repaint();
+                    }
+                    Action::ApplyHilbert { node_id } => {
+                        self.apply_hilbert_to_branch(node_id);
+                        ctx.request_repaint();
+                    }
+                    Action::ApplyAutoRef {
+                        node_id,
+                        solvent,
+                        search_window_ppm,
+                    } => {
+                        self.apply_auto_ref_to_branch(node_id, solvent, search_window_ppm);
+                        ctx.request_repaint();
+                    }
+                    Action::LoadDynamicsDemo(kind) => {
+                        self.load_dynamics_demo(kind);
+                        ctx.request_repaint();
                     }
                 }
             }

@@ -1,11 +1,15 @@
+use super::studio1d::{draw_solvent_impurity_markers, impurity_tooltip_suffix};
+use super::studio1d_qnmr::QnmrDrawerState;
 use super::{
     Action, CYAN, CompareSpectrum, GOLD, MINT, observe_frequency, spectrum_plot, trace_styled,
 };
 use crate::a11y;
 use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, DragValue, Ui};
-use egui_plot::{Legend, Line, LineStyle, PlotBounds, PlotPoint, PlotPoints, Span, Text, VLine};
-use nmr_core::Signal1D;
+use egui_plot::{
+    HoverPosition, Legend, Line, LineStyle, PlotBounds, PlotPoint, PlotPoints, Span, Text, VLine,
+};
+use nmr_core::{IntegralRegion, OverlapWarning, Signal1D, SolventId};
 use nmr_dsp::measure::{
     MeasureOptions, Measurement, Region, auto_regions, batch_measurements_csv, check_batch_axis,
     measurements_csv, quantify,
@@ -62,6 +66,8 @@ pub(super) struct Integrals {
     hovered_region: Option<usize>,
     #[serde(skip)]
     pin_selected: bool,
+    #[serde(skip)]
+    show_step_curves: bool,
 }
 
 impl Default for Integrals {
@@ -86,6 +92,7 @@ impl Default for Integrals {
             selected_region: None,
             hovered_region: None,
             pin_selected: false,
+            show_step_curves: true,
         }
     }
 }
@@ -314,6 +321,44 @@ impl Integrals {
         }
     }
 
+    pub fn region_bounds(&self) -> Vec<(f64, f64)> {
+        self.regions
+            .iter()
+            .map(|r| (r.from_ppm.max(r.to_ppm), r.from_ppm.min(r.to_ppm)))
+            .collect()
+    }
+
+    pub fn trigger_auto_regions(&mut self, s: &Signal1D) {
+        match auto_regions(s, self.opts.snr, self.padding) {
+            Ok(v) if !v.is_empty() => {
+                self.remember();
+                self.regions = v;
+                self.opts.reference = None;
+                self.selected_region = None;
+            }
+            Ok(_) => {
+                self.notice = "No lines detected. Lower the threshold or check phasing.".into();
+            }
+            Err(e) => self.notice = e,
+        }
+    }
+
+    pub fn integral_regions_for_report(&self, s: &Signal1D) -> Vec<IntegralRegion> {
+        let rows = match &self.cached {
+            Some(Ok(v)) => v.clone(),
+            _ => quantify(s, &self.regions, &self.opts).unwrap_or_default(),
+        };
+        rows.into_iter()
+            .map(|m| IntegralRegion {
+                ppm_high: m.from_ppm,
+                ppm_low: m.to_ppm,
+                raw_integral: m.area,
+                normalized_integral: m.relative.unwrap_or(m.area),
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -321,6 +366,9 @@ impl Integrals {
         primary_name: &str,
         s: &Signal1D,
         comparisons: &[CompareSpectrum<'_>],
+        overlay_solvent: Option<SolventId>,
+        overlaps: &[OverlapWarning],
+        qnmr: &mut QnmrDrawerState,
     ) -> Option<Action> {
         if s.len() < 2 {
             ui.label("Integration requires at least two samples.");
@@ -371,7 +419,7 @@ impl Integrals {
             }
         }
 
-        self.show_main_plot(ui, id, primary_name, s, comparisons, reset);
+        self.show_main_plot(ui, id, primary_name, s, comparisons, overlay_solvent, reset);
 
         if self.regions.is_empty() {
             ui.add_space(8.);
@@ -400,7 +448,13 @@ impl Integrals {
             self.show_closeups(ui, id, s, comparisons, rows);
         }
 
-        self.show_table(ui, &primary_result);
+        self.show_table(ui, &primary_result, overlaps);
+
+        if let Ok(rows) = &primary_result
+            && let Some(q_action) = qnmr.show(ui, s, rows, overlaps)
+        {
+            download = Some(q_action);
+        }
         download
     }
 
@@ -448,6 +502,7 @@ impl Integrals {
                 &bl_resp,
                 "Subtract the straight line through the two endpoint intensities of each interval.",
             );
+            ui.checkbox(&mut self.show_step_curves, "Integral S-curves");
             observe_frequency(ui, &mut self.opts.sf_mhz);
             ui.separator();
             if let Some((_, value)) = &mut self.opts.reference {
@@ -530,7 +585,7 @@ impl Integrals {
                     return;
                 }
                 download = Some(Action::Export(
-                    "spectrum.csv",
+                    "spectrum.csv".into(),
                     nmr_io::export::export_axis_csv(&copy).into_bytes(),
                 ));
             }
@@ -541,6 +596,7 @@ impl Integrals {
         (download, reset)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn show_main_plot(
         &mut self,
         ui: &mut Ui,
@@ -548,6 +604,7 @@ impl Integrals {
         primary_name: &str,
         s: &Signal1D,
         comparisons: &[CompareSpectrum<'_>],
+        overlay_solvent: Option<SolventId>,
         reset: bool,
     ) {
         let compatible_comparisons: Vec<&CompareSpectrum<'_>> = comparisons
@@ -608,6 +665,15 @@ impl Integrals {
         }
 
         let mut plot = spectrum_plot(("integrate", id), height).id(plot_id);
+        if let Some(solv) = overlay_solvent {
+            plot = plot.label_formatter(move |p| {
+                let (HoverPosition::NearDataPoint { position, .. }
+                | HoverPosition::Elsewhere { position }) = p;
+                let ppm = -position.x;
+                let suffix = impurity_tooltip_suffix(s, solv, ppm);
+                Some(format!("{ppm:.5} ppm\n{:.5}{suffix}", position.y))
+            });
+        }
         if !compatible_comparisons.is_empty() {
             plot = plot.legend(Legend::default());
         }
@@ -677,6 +743,12 @@ impl Integrals {
                 p.span(span);
             }
             p.line(trace_styled(main_pts, primary_label, CYAN));
+            if let Some(solv) = overlay_solvent {
+                draw_solvent_impurity_markers(p, s, solv, top);
+            }
+            if self.show_step_curves {
+                draw_integral_step_curves(p, s, &self.regions, &self.opts, top);
+            }
             for cmp in &compatible_comparisons {
                 if let Some(cpts) = self.trace_cache.get(cmp.id, TraceChannel::Real) {
                     p.line(trace_styled(cpts, &cmp.name, cmp.color));
@@ -744,7 +816,7 @@ impl Integrals {
                     } else {
                         measurements_csv(rows)
                     };
-                    download = Some(Action::Export("integrals.csv", csv.into_bytes()));
+                    download = Some(Action::Export("integrals.csv".into(), csv.into_bytes()));
                 }
                 if a11y::action_button(ui, "Export JSON").clicked() {
                     let bytes = if multi {
@@ -758,7 +830,7 @@ impl Integrals {
                         });
                         serde_json::to_vec_pretty(&report).unwrap_or_default()
                     };
-                    download = Some(Action::Export("integrals.json", bytes));
+                    download = Some(Action::Export("integrals.json".into(), bytes));
                 }
                 ui.weak(
                     "Signed area in intensity × ppm. Patterns and line spacings are estimates.",
@@ -931,7 +1003,12 @@ impl Integrals {
         });
     }
 
-    fn show_table(&mut self, ui: &mut Ui, primary_result: &Result<Vec<Measurement>, String>) {
+    fn show_table(
+        &mut self,
+        ui: &mut Ui,
+        primary_result: &Result<Vec<Measurement>, String>,
+        overlaps: &[OverlapWarning],
+    ) {
         let mut changed = false;
         let mut remove = None;
         self.hovered_region = None;
@@ -1005,6 +1082,21 @@ impl Integrals {
                                 }
                                 row_hovered |= edit.hovered();
                                 changed |= edit.changed();
+                                let r_lo = r.from_ppm.min(r.to_ppm);
+                                let r_hi = r.from_ppm.max(r.to_ppm);
+                                let region_hits: Vec<&OverlapWarning> = overlaps
+                                    .iter()
+                                    .filter(|w| w.contaminant_ppm >= r_lo && w.contaminant_ppm <= r_hi)
+                                    .collect();
+                                if !region_hits.is_empty() {
+                                    let tip = region_hits
+                                        .iter()
+                                        .map(|w| w.message.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    let badge = ui.colored_label(GOLD, "⚠");
+                                    a11y::accessible_tooltip(&badge, tip);
+                                }
                             });
                             for (bound_label, v) in
                                 [("From ppm", &mut r.from_ppm), ("To ppm", &mut r.to_ppm)]
@@ -1150,6 +1242,88 @@ impl Integrals {
     #[cfg(test)]
     pub(super) fn has_cached_display_data(&self) -> bool {
         !self.trace_cache.is_empty() || !self.detail_cache.is_empty() || self.max_real.is_some()
+    }
+}
+
+/// Render Mnova-style cumulative integral step S-curves across each active integration region.
+fn draw_integral_step_curves(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    sig: &Signal1D,
+    regions: &[Region],
+    opts: &MeasureOptions,
+    top_y: f64,
+) {
+    if sig.len() < 2 || regions.is_empty() {
+        return;
+    }
+    let scale_ref = top_y.abs().max(1e-9);
+    let ax = &sig.meta.axis;
+    let n = sig.len();
+
+    // Compute per-region cumulative profiles to find global max integral height for proportional S-curves.
+    let mut curves: Vec<(usize, Vec<[f64; 2]>, f64)> = Vec::with_capacity(regions.len());
+    let mut max_span = 0.0_f64;
+    for (idx, r) in regions.iter().enumerate() {
+        let range = region_sample_range(sig, r.from_ppm, r.to_ppm);
+        if range.len() < 2 {
+            continue;
+        }
+        let start = range.start;
+        let end = range.end;
+        let y0 = sig.data[start].re;
+        let y1 = sig.data[end - 1].re;
+        let len_f = (end - 1 - start).max(1) as f64;
+        let mut cum = Vec::with_capacity(end - start);
+        let mut acc = 0.0_f64;
+        let mut lo_acc = 0.0_f64;
+        let mut hi_acc = 0.0_f64;
+        for i in start..end {
+            if i > start {
+                let t_prev = (i - 1 - start) as f64 / len_f;
+                let t_cur = (i - start) as f64 / len_f;
+                let bl_prev = if opts.local_baseline {
+                    y0 + t_prev * (y1 - y0)
+                } else {
+                    0.0
+                };
+                let bl_cur = if opts.local_baseline {
+                    y0 + t_cur * (y1 - y0)
+                } else {
+                    0.0
+                };
+                let dx = (ax.index_to_ppm(i - 1, n) - ax.index_to_ppm(i, n)).abs();
+                acc += 0.5 * ((sig.data[i - 1].re - bl_prev) + (sig.data[i].re - bl_cur)) * dx;
+            }
+            lo_acc = lo_acc.min(acc);
+            hi_acc = hi_acc.max(acc);
+            cum.push([-ax.index_to_ppm(i, n), acc]);
+        }
+        let span = (hi_acc - lo_acc).abs();
+        max_span = max_span.max(span);
+        curves.push((idx, cum, lo_acc));
+    }
+    if max_span <= 1e-18 {
+        return;
+    }
+    let y_base = scale_ref * 0.14;
+    let y_height = scale_ref * 0.68;
+    for (idx, mut pts, lo_acc) in curves {
+        let stride = (pts.len() / 256).max(1);
+        for p in &mut pts {
+            p[1] = y_base + ((p[1] - lo_acc) / max_span) * y_height;
+        }
+        let sampled: PlotPoints = pts.into_iter().step_by(stride).collect();
+        let is_ref = opts.reference.is_some_and(|(ri, _)| ri == idx);
+        let color = if is_ref {
+            GOLD
+        } else {
+            Color32::from_rgb(129, 230, 198)
+        };
+        plot_ui.line(
+            Line::new(format!("Integral {}", regions[idx].label), sampled)
+                .color(color)
+                .width(1.75),
+        );
     }
 }
 
