@@ -34,6 +34,8 @@ struct FftHankelOperator {
     fft_x_conj_rev: Vec<Complex64>,
     fft_fwd: std::sync::Arc<dyn rustfft::Fft<f64>>,
     fft_inv: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    buf: Vec<Complex64>,
+    scratch: Vec<Complex64>,
 }
 
 impl FftHankelOperator {
@@ -46,19 +48,23 @@ impl FftHankelOperator {
         let mut planner = FftPlanner::<f64>::new();
         let fft_fwd = planner.plan_fft_forward(n_fft);
         let fft_inv = planner.plan_fft_inverse(n_fft);
+        let scratch_len = fft_fwd
+            .get_inplace_scratch_len()
+            .max(fft_inv.get_inplace_scratch_len());
+        let mut scratch = vec![Complex64::new(0.0, 0.0); scratch_len];
 
         // For H * v: (H v)[r] = sum_{c=0}^{cols-1} x[r + c] v[c]
         // Reverse v -> v_rev[j] = v[cols - 1 - j], then (x * v_rev)[r + cols - 1] = sum_c x[r + c] v[c].
         let mut fft_x = vec![Complex64::new(0.0, 0.0); n_fft];
         fft_x[..n].copy_from_slice(signal);
-        fft_fwd.process(&mut fft_x);
+        fft_fwd.process_with_scratch(&mut fft_x, &mut scratch);
 
         // For H^H * u: (H^H u)[c] = sum_{r=0}^{rows-1} conj(x[r + c]) u[r]
         let mut fft_x_conj_rev = vec![Complex64::new(0.0, 0.0); n_fft];
         for r in 0..n {
             fft_x_conj_rev[r] = signal[r].conj();
         }
-        fft_fwd.process(&mut fft_x_conj_rev);
+        fft_fwd.process_with_scratch(&mut fft_x_conj_rev, &mut scratch);
 
         Self {
             rows,
@@ -68,40 +74,46 @@ impl FftHankelOperator {
             fft_x_conj_rev,
             fft_fwd,
             fft_inv,
+            buf: vec![Complex64::new(0.0, 0.0); n_fft],
+            scratch,
         }
     }
 
-    /// Compute `y = H * v` (`v.len() == cols`, returns `rows`).
-    fn mul_v(&self, v: &[Complex64]) -> Vec<Complex64> {
-        let mut buf = vec![Complex64::new(0.0, 0.0); self.n_fft];
+    /// Compute `y = H * v` (`v.len() == cols`, returns `rows`), reusing pre-allocated FFT buffers.
+    fn mul_v(&mut self, v: &[Complex64]) -> Vec<Complex64> {
+        self.buf.fill(Complex64::new(0.0, 0.0));
         for c in 0..self.cols {
-            buf[self.cols - 1 - c] = v[c];
+            self.buf[self.cols - 1 - c] = v[c];
         }
-        self.fft_fwd.process(&mut buf);
+        self.fft_fwd
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         for i in 0..self.n_fft {
-            buf[i] *= self.fft_x[i];
+            self.buf[i] *= self.fft_x[i];
         }
-        self.fft_inv.process(&mut buf);
+        self.fft_inv
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         let inv = 1.0 / self.n_fft as f64;
         (0..self.rows)
-            .map(|r| buf[r + self.cols - 1] * inv)
+            .map(|r| self.buf[r + self.cols - 1] * inv)
             .collect()
     }
 
-    /// Compute `z = H^H * u` (`u.len() == rows`, returns `cols`).
-    fn mul_hermitian_u(&self, u: &[Complex64]) -> Vec<Complex64> {
-        let mut buf = vec![Complex64::new(0.0, 0.0); self.n_fft];
+    /// Compute `z = H^H * u` (`u.len() == rows`, returns `cols`), reusing pre-allocated FFT buffers.
+    fn mul_hermitian_u(&mut self, u: &[Complex64]) -> Vec<Complex64> {
+        self.buf.fill(Complex64::new(0.0, 0.0));
         for r in 0..self.rows {
-            buf[self.rows - 1 - r] = u[r];
+            self.buf[self.rows - 1 - r] = u[r];
         }
-        self.fft_fwd.process(&mut buf);
+        self.fft_fwd
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         for i in 0..self.n_fft {
-            buf[i] *= self.fft_x_conj_rev[i];
+            self.buf[i] *= self.fft_x_conj_rev[i];
         }
-        self.fft_inv.process(&mut buf);
+        self.fft_inv
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         let inv = 1.0 / self.n_fft as f64;
         (0..self.cols)
-            .map(|c| buf[c + self.rows - 1] * inv)
+            .map(|c| self.buf[c + self.rows - 1] * inv)
             .collect()
     }
 }
@@ -117,7 +129,7 @@ fn norm(v: &[Complex64]) -> f64 {
 /// Golub-Kahan-Lanczos bidiagonalization with full reorthogonalization + `faer` small SVD,
 /// approximating the top `rank` singular triplets `(sigma_j, u_j, v_j)` of `H`.
 fn top_k_svd_lanczos(
-    op: &FftHankelOperator,
+    op: &mut FftHankelOperator,
     rank: usize,
 ) -> Vec<(f64, Vec<Complex64>, Vec<Complex64>)> {
     let max_dim = op.rows.min(op.cols);
@@ -259,6 +271,10 @@ fn reconstruct_antidiagonal_fft(
     let mut acc_freq = vec![Complex64::new(0.0, 0.0); n_fft];
     let mut u_buf = vec![Complex64::new(0.0, 0.0); n_fft];
     let mut v_buf = vec![Complex64::new(0.0, 0.0); n_fft];
+    let scratch_len = fft_fwd
+        .get_inplace_scratch_len()
+        .max(fft_inv.get_inplace_scratch_len());
+    let mut scratch = vec![Complex64::new(0.0, 0.0); scratch_len];
 
     for (sigma, u, v) in triplets {
         u_buf.fill(Complex64::new(0.0, 0.0));
@@ -267,14 +283,14 @@ fn reconstruct_antidiagonal_fft(
         for c in 0..cols {
             v_buf[c] = v[c].conj();
         }
-        fft_fwd.process(&mut u_buf);
-        fft_fwd.process(&mut v_buf);
+        fft_fwd.process_with_scratch(&mut u_buf, &mut scratch);
+        fft_fwd.process_with_scratch(&mut v_buf, &mut scratch);
         for i in 0..n_fft {
             acc_freq[i] += (*sigma) * u_buf[i] * v_buf[i];
         }
     }
 
-    fft_inv.process(&mut acc_freq);
+    fft_inv.process_with_scratch(&mut acc_freq, &mut scratch);
     let inv_fft = 1.0 / n_fft as f64;
     let min_rc = rows.min(cols);
 
@@ -308,8 +324,8 @@ pub fn cadzow_denoise(sig: &Signal1D, cfg: &CadzowConfig) -> Signal1D {
 
     let mut current = sig.data.clone();
     for _ in 0..cfg.iterations.max(1) {
-        let op = FftHankelOperator::new(&current, rows);
-        let triplets = top_k_svd_lanczos(&op, cfg.rank);
+        let mut op = FftHankelOperator::new(&current, rows);
+        let triplets = top_k_svd_lanczos(&mut op, cfg.rank);
         if triplets.is_empty() {
             break;
         }
@@ -337,7 +353,7 @@ mod tests {
             .collect();
         let rows = 6;
         let cols = sig.len() - rows + 1;
-        let op = FftHankelOperator::new(&sig, rows);
+        let mut op = FftHankelOperator::new(&sig, rows);
 
         let v: Vec<Complex64> = (0..cols)
             .map(|c| Complex64::new(c as f64 + 1.0, -(c as f64) * 0.3))
