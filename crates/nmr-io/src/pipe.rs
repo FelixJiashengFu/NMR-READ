@@ -417,6 +417,118 @@ pub fn write_nmrpipe_1d(sig: &Signal1D) -> Vec<u8> {
     out
 }
 
+/// Serialize a 2D [`Signal2D`] into standard little-endian NMRPipe format bytes
+/// (2048-byte `fdata` header + row-major 2D plane).
+///
+/// Writes real-only rows (`FDF2QUADFLAG = 1`) when all imaginary components are zero,
+/// and unappended complex rows (`Re[0..cols], Im[0..cols]`, `FDF2QUADFLAG = 0`) otherwise.
+/// Round-trips cleanly with [`load_nmrpipe_bytes`].
+pub fn write_nmrpipe_2d(sig: &Signal2D) -> Result<Vec<u8>> {
+    let malformed = |detail: String| NmrIoError::Malformed {
+        format: "NMRPipe",
+        detail,
+    };
+    if sig.rows == 0 || sig.cols == 0 {
+        return Err(malformed("Cannot write empty 2D matrix".into()));
+    }
+    let expected = sig
+        .rows
+        .checked_mul(sig.cols)
+        .ok_or_else(|| malformed("2D matrix dimensions overflow".into()))?;
+    if sig.data.len() != expected {
+        return Err(malformed(format!(
+            "2D matrix length {} does not match {}x{}",
+            sig.data.len(),
+            sig.rows,
+            sig.cols
+        )));
+    }
+    if (sig.cols as f32) as usize != sig.cols || (sig.rows as f32) as usize != sig.rows {
+        return Err(malformed(
+            "2D dimensions cannot be represented exactly in NMRPipe f32 header".into(),
+        ));
+    }
+
+    let all_real = sig.data.iter().all(|c| c.im == 0.0);
+    let f2 = &sig.meta.axis;
+    let f1 = sig.meta.indirect_axis.as_ref().unwrap_or(&sig.meta.axis);
+
+    let mut fdata = [0f32; FDATA_FLOATS];
+    fdata[IDX_FDMAGIC] = 0.0;
+    fdata[IDX_FDFLTFORMAT] = f32::from_le_bytes(PIPE_FLTFORMAT_BYTES);
+    fdata[IDX_FDFLTORDER] = 2.345;
+    fdata[IDX_FDDIMCOUNT] = 2.0;
+    fdata[IDX_FDDIMORDER1..IDX_FDDIMORDER1 + 4].copy_from_slice(&[2.0, 1.0, 3.0, 4.0]);
+    fdata[IDX_FDTRANSPOSED] = 0.0;
+    fdata[IDX_FDSIZE] = sig.cols as f32;
+    fdata[IDX_FDSPECNUM] = sig.rows as f32;
+    fdata[IDX_FDF1QUADFLAG] = 1.0;
+    fdata[IDX_FDF2QUADFLAG] = if all_real { 1.0 } else { 0.0 };
+    fdata[IDX_FDQUADFLAG] = if all_real { 1.0 } else { 0.0 };
+    fdata[IDX_FDF2FTFLAG] = if sig.f2_domain == Domain::Frequency {
+        1.0
+    } else {
+        0.0
+    };
+    fdata[IDX_FDF1FTFLAG] = if sig.f1_domain == Domain::Frequency {
+        1.0
+    } else {
+        0.0
+    };
+
+    fdata[IDX_FDF2SW] = f2.spectral_width_hz as f32;
+    fdata[IDX_FDF2OBS] = f2.spectrometer_freq_mhz as f32;
+    fdata[IDX_FDF2CAR] = f2.carrier_ppm as f32;
+    fdata[IDX_FDF2ORIG] =
+        (f2.index_to_ppm(sig.cols - 1, sig.cols) * f2.spectrometer_freq_mhz) as f32;
+
+    fdata[IDX_FDF1SW] = f1.spectral_width_hz as f32;
+    fdata[IDX_FDF1OBS] = f1.spectrometer_freq_mhz as f32;
+    fdata[IDX_FDF1CAR] = f1.carrier_ppm as f32;
+    fdata[IDX_FDF1ORIG] =
+        (f1.index_to_ppm(sig.rows - 1, sig.rows) * f1.spectrometer_freq_mhz) as f32;
+
+    let floats_per_row = if all_real { sig.cols } else { sig.cols * 2 };
+    let payload_bytes = sig
+        .rows
+        .checked_mul(floats_per_row)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| malformed("2D NMRPipe payload size overflows".into()))?;
+
+    let mut out = Vec::with_capacity(FDATA_BYTES + payload_bytes);
+    for f in fdata {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    write_hdr_str(&mut out, IDX_FDF2LABEL, 8, &f2.nucleus);
+    write_hdr_str(&mut out, IDX_FDF1LABEL, 8, &f1.nucleus);
+    write_hdr_str(&mut out, IDX_FDTITLE, 60, &sig.meta.title);
+
+    for r in 0..sig.rows {
+        let row = sig.row(r);
+        for c in row {
+            let re = c.re as f32;
+            if !c.re.is_finite() || !re.is_finite() {
+                return Err(malformed(
+                    "Cannot serialize non-finite intensity to NMRPipe 2D".into(),
+                ));
+            }
+            out.extend_from_slice(&re.to_le_bytes());
+        }
+        if !all_real {
+            for c in row {
+                let im = c.im as f32;
+                if !c.im.is_finite() || !im.is_finite() {
+                    return Err(malformed(
+                        "Cannot serialize non-finite intensity to NMRPipe 2D".into(),
+                    ));
+                }
+                out.extend_from_slice(&im.to_le_bytes());
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn write_hdr_str(buf: &mut [u8], idx_float: usize, max_bytes: usize, text: &str) {
     let start = idx_float * 4;
     let raw = text.as_bytes();
@@ -708,5 +820,95 @@ mod tests {
             }
             assert!(load_nmrpipe_bytes("bad.ft2", &bytes_2d).is_err());
         }
+    }
+
+    #[test]
+    fn write_nmrpipe_2d_roundtrips_real_and_complex_planes() {
+        let meta = AcquisitionParams {
+            title: "Pipe2D RT".into(),
+            axis: AxisMeta {
+                nucleus: "1H".into(),
+                spectrometer_freq_mhz: 500.0,
+                spectral_width_hz: 5000.0,
+                offset_ppm: Some(10.0),
+                carrier_ppm: 5.0,
+            },
+            indirect_axis: Some(AxisMeta {
+                nucleus: "13C".into(),
+                spectrometer_freq_mhz: 125.0,
+                spectral_width_hz: 20000.0,
+                offset_ppm: Some(160.0),
+                carrier_ppm: 80.0,
+            }),
+            ..Default::default()
+        };
+
+        // 1. Real-only 2D frequency plane
+        let real_data: Vec<Complex64> = (0..12)
+            .map(|i| Complex64::new((i as f64) * 2.5 - 7.0, 0.0))
+            .collect();
+        let real_sig = Signal2D::new(
+            3,
+            4,
+            real_data.clone(),
+            Domain::Frequency,
+            Domain::Frequency,
+            meta.clone(),
+        );
+        let bytes_real = write_nmrpipe_2d(&real_sig).unwrap();
+        assert!(looks_like_nmrpipe(&bytes_real));
+        assert_eq!(bytes_real.len(), FDATA_BYTES + 12 * 4);
+        let LoadedDataset::D2(back_real) = load_nmrpipe_bytes("rt.ft2", &bytes_real).unwrap()
+        else {
+            panic!("expected 2D");
+        };
+        assert_eq!((back_real.rows, back_real.cols), (3, 4));
+        assert_eq!(back_real.meta.title, "Pipe2D RT");
+        assert!((back_real.meta.axis.offset_ppm.unwrap() - 10.0).abs() < 1e-4);
+        let f1 = back_real.meta.indirect_axis.as_ref().unwrap();
+        assert_eq!(f1.nucleus, "13C");
+        assert!((f1.offset_ppm.unwrap() - 160.0).abs() < 1e-3);
+        for (g, e) in back_real.data.iter().zip(&real_data) {
+            assert!((g.re - e.re).abs() < 1e-5);
+            assert_eq!(g.im, 0.0);
+        }
+
+        // 2. Complex-F2 2D plane (F2=Freq, F1=Time)
+        let cplx_data: Vec<Complex64> = (0..6)
+            .map(|i| Complex64::new((i as f64) + 1.0, -((i as f64) * 0.5 + 0.25)))
+            .collect();
+        let cplx_sig = Signal2D::new(
+            2,
+            3,
+            cplx_data.clone(),
+            Domain::Frequency,
+            Domain::Time,
+            meta,
+        );
+        let bytes_cplx = write_nmrpipe_2d(&cplx_sig).unwrap();
+        assert_eq!(bytes_cplx.len(), FDATA_BYTES + 12 * 4);
+        let LoadedDataset::D2(back_cplx) = load_nmrpipe_bytes("rt.ft1", &bytes_cplx).unwrap()
+        else {
+            panic!("expected 2D");
+        };
+        assert_eq!(
+            (back_cplx.f2_domain, back_cplx.f1_domain),
+            (Domain::Frequency, Domain::Time)
+        );
+        for (g, e) in back_cplx.data.iter().zip(&cplx_data) {
+            assert!((g.re - e.re).abs() < 1e-5);
+            assert!((g.im - e.im).abs() < 1e-5);
+        }
+
+        // Non-finite input must be rejected
+        let bad = Signal2D::new(
+            1,
+            1,
+            vec![Complex64::new(f64::INFINITY, 0.0)],
+            Domain::Frequency,
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        );
+        assert!(write_nmrpipe_2d(&bad).is_err());
     }
 }
