@@ -1,5 +1,6 @@
 use crate::graph::{InPinId, NodeId, NodePos, OutPinId, WorkflowGraph};
-use crate::nodes::{IntensityScale, NmrNode, WorkflowPreset};
+use crate::nodes::{IntensityScale, NmrNode, Plot2DMode, SyntheticPseudo2DKind, WorkflowPreset};
+use nmr_core::{DynamicsModel, QuadratureMode};
 use nmr_dsp::{BaselineMethod, SyntheticPreset};
 
 /// Build ready-to-run workflow presets for immediate exploration.
@@ -10,6 +11,8 @@ pub fn build_preset_graph(preset: WorkflowPreset) -> WorkflowGraph {
         WorkflowPreset::EthanolDenoiseCompare => build_ethanol_denoise_compare(&mut graph),
         WorkflowPreset::PhaseAndBaseline => build_phase_and_baseline(&mut graph),
         WorkflowPreset::Cosy2D => add_cosy(&mut graph, 140.0),
+        WorkflowPreset::StatesTppi2D => build_states_tppi_2d(&mut graph),
+        WorkflowPreset::DynamicsPseudo2D => build_dynamics_pseudo_2d(&mut graph),
     }
     graph
 }
@@ -176,7 +179,10 @@ fn build_phase_and_baseline(graph: &mut WorkflowGraph) {
     let apod = graph.insert_node(NodePos::new(280.0, 120.0), NmrNode::default_apodization());
     let zf = graph.insert_node(
         NodePos::new(550.0, 120.0),
-        NmrNode::ZeroFill { multiplier: 2 },
+        NmrNode::ZeroFill {
+            multiplier: 2,
+            target_len: None,
+        },
     );
     let fft = graph.insert_node(
         NodePos::new(830.0, 120.0),
@@ -244,12 +250,10 @@ fn add_cosy(graph: &mut WorkflowGraph, y: f32) {
             cols: 128,
             noise_sigma: 0.05,
             seed: 12,
+            quadrature_mode: None,
         },
     );
-    let fft2 = graph.insert_node(
-        NodePos::new(340.0, y),
-        NmrNode::Fft2D { transform_f1: true },
-    );
+    let fft2 = graph.insert_node(NodePos::new(340.0, y), NmrNode::default_fft_2d());
     let heat = graph.insert_node(
         NodePos::new(570.0, y),
         NmrNode::HeatmapPlot2D {
@@ -260,8 +264,77 @@ fn add_cosy(graph: &mut WorkflowGraph, y: f32) {
             ceil_pct: 100.0,
             scale: IntensityScale::Linear,
             opacity: 1.0,
+            view_mode: Plot2DMode::Heatmap,
+            contour_levels: 12,
+            contour_factor: 1.4,
+            contour_floor_pct: 5.0,
+            show_projections: true,
         },
     );
     connect(graph, src, 0, fft2, 0);
     connect(graph, fft2, 0, heat, 0);
+}
+
+fn build_states_tppi_2d(graph: &mut WorkflowGraph) {
+    let src = graph.insert_node(
+        NodePos::new(40.0, 140.0),
+        NmrNode::Synthetic2DCosy {
+            rows: 64,
+            cols: 128,
+            noise_sigma: 0.0,
+            seed: 12,
+            quadrature_mode: Some(QuadratureMode::StatesTppi),
+        },
+    );
+    let fft2 = graph.insert_node(
+        NodePos::new(340.0, 140.0),
+        NmrNode::Fft2D {
+            transform_f1: true,
+            quadrature_mode: Some(QuadratureMode::StatesTppi),
+            f2_p0_deg: 0.0,
+            f2_p1_deg: 0.0,
+            f1_p0_deg: 0.0,
+            f1_p1_deg: 0.0,
+            f2_zero_fill: 2,
+            f1_zero_fill: 2,
+            remove_df_f2: false,
+        },
+    );
+    let plot = graph.insert_node(
+        NodePos::new(660.0, 140.0),
+        NmrNode::HeatmapPlot2D {
+            label: "2D States-TPPI Contours".into(),
+            visible: true,
+            use_magnitude: false,
+            floor_pct: 2.0,
+            ceil_pct: 100.0,
+            scale: IntensityScale::Linear,
+            opacity: 1.0,
+            view_mode: Plot2DMode::Contour,
+            contour_levels: 12,
+            contour_factor: 1.4,
+            contour_floor_pct: 5.0,
+            show_projections: true,
+        },
+    );
+    connect(graph, src, 0, fft2, 0);
+    connect(graph, fft2, 0, plot, 0);
+}
+
+fn build_dynamics_pseudo_2d(graph: &mut WorkflowGraph) {
+    let src = graph.insert_node(
+        NodePos::new(40.0, 140.0),
+        NmrNode::SyntheticPseudo2D {
+            model: SyntheticPseudo2DKind::T1InversionRecovery,
+        },
+    );
+    let fit = graph.insert_node(
+        NodePos::new(360.0, 140.0),
+        NmrNode::DynamicsFit {
+            model: DynamicsModel::T1InversionRecovery,
+            peak_ppms: Vec::new(),
+            half_window_bins: 2,
+        },
+    );
+    connect(graph, src, 0, fit, 0);
 }

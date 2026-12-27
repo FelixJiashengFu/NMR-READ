@@ -22,6 +22,6 @@ pub use graph::{
 };
 pub use nodes::{
     IntensityScale, NmrNode, NodeCategory, NodeDescriptor, NodeOutput, PALETTE_NODES, PinKind,
-    PinSpec, WorkflowPreset,
+    PinSpec, Plot2DMode, SyntheticPseudo2DKind, WorkflowPreset,
 };
 pub use presets::build_preset_graph;

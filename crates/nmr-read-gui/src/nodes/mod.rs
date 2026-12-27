@@ -1,7 +1,7 @@
 use egui_snarl::Snarl;
 pub use nmr_workflow::{
     IntensityScale, NmrNode, NodeCategory, NodeDescriptor, NodeOutput, PALETTE_NODES, PinKind,
-    PinSpec, WorkflowPreset,
+    PinSpec, Plot2DMode, SyntheticPseudo2DKind, WorkflowPreset,
 };
 
 /// UI pin color mapping kept inside `nmr-read-gui` so `nmr-workflow` stays headless.
@@ -10,6 +10,9 @@ pub fn pin_color(kind: PinKind) -> egui::Color32 {
         PinKind::Signal1D => egui::Color32::from_rgb(0x4f, 0xc3, 0xf7), // Cyan-blue
         PinKind::Signal2D => egui::Color32::from_rgb(0xab, 0x47, 0xbc), // Purple
         PinKind::PeakList => egui::Color32::from_rgb(0xff, 0xb7, 0x4d), // Amber
+        PinKind::Deconvolution => egui::Color32::from_rgb(0x66, 0xbb, 0x6a), // Emerald
+        PinKind::Multiplets => egui::Color32::from_rgb(0xf0, 0x62, 0x92), // Rose
+        PinKind::Dynamics => egui::Color32::from_rgb(0xff, 0xd5, 0x4f), // Gold
     }
 }
 
@@ -19,6 +22,9 @@ pub fn pin_info(kind: PinKind) -> egui_snarl::ui::PinInfo {
         PinKind::Signal1D => egui_snarl::ui::PinInfo::circle(),
         PinKind::Signal2D => egui_snarl::ui::PinInfo::square(),
         PinKind::PeakList => egui_snarl::ui::PinInfo::triangle(),
+        PinKind::Deconvolution => egui_snarl::ui::PinInfo::star(),
+        PinKind::Multiplets => egui_snarl::ui::PinInfo::triangle(),
+        PinKind::Dynamics => egui_snarl::ui::PinInfo::square(),
     };
     info.with_fill(pin_color(kind))
 }
@@ -36,7 +42,14 @@ mod tests {
 
     #[test]
     fn pin_kinds_have_unique_shapes_and_text_cues() {
-        let kinds = [PinKind::Signal1D, PinKind::Signal2D, PinKind::PeakList];
+        let kinds = [
+            PinKind::Signal1D,
+            PinKind::Signal2D,
+            PinKind::PeakList,
+            PinKind::Deconvolution,
+            PinKind::Multiplets,
+            PinKind::Dynamics,
+        ];
         let shapes: BTreeSet<_> = kinds.iter().map(|k| k.shape_name()).collect();
         let tags: BTreeSet<_> = kinds.iter().map(|k| k.short_tag()).collect();
         let labels: BTreeSet<_> = kinds.iter().map(|k| k.label()).collect();

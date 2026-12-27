@@ -20,6 +20,8 @@ fn all_workflow_presets_construct_evaluate_and_roundtrip_json() {
         (WorkflowPreset::EthanolDenoiseCompare, 12, 12),
         (WorkflowPreset::PhaseAndBaseline, 8, 8),
         (WorkflowPreset::Cosy2D, 3, 2),
+        (WorkflowPreset::StatesTppi2D, 3, 2),
+        (WorkflowPreset::DynamicsPseudo2D, 2, 1),
     ];
 
     for (preset, expected_nodes, expected_wires) in presets {
@@ -96,7 +98,13 @@ fn cycle_detection_blocks_cycle_and_downstream_without_affecting_independent_bra
             half_first_point: true,
         },
     );
-    let self_loop = snarl.insert_node(pos2(0.0, 100.0), NmrNode::ZeroFill { multiplier: 2 });
+    let self_loop = snarl.insert_node(
+        pos2(0.0, 100.0),
+        NmrNode::ZeroFill {
+            multiplier: 2,
+            target_len: None,
+        },
+    );
 
     let src = snarl.insert_node(pos2(0.0, 200.0), NmrNode::default_synthetic_ethanol());
     let ok_fft = snarl.insert_node(
@@ -168,7 +176,7 @@ fn missing_inputs_and_invalid_wires_surface_per_node_errors() {
             half_first_point: true,
         },
     );
-    let missing_2d = snarl.insert_node(pos2(0.0, 50.0), NmrNode::Fft2D { transform_f1: true });
+    let missing_2d = snarl.insert_node(pos2(0.0, 50.0), NmrNode::default_fft_2d());
     let missing_ds = snarl.insert_node(
         pos2(0.0, 100.0),
         NmrNode::LoadedDataset1D {
@@ -182,6 +190,7 @@ fn missing_inputs_and_invalid_wires_surface_per_node_errors() {
             cols: 16,
             noise_sigma: 0.0,
             seed: 1,
+            quadrature_mode: None,
         },
     );
     let valid_2d = snarl.insert_node(
@@ -191,6 +200,7 @@ fn missing_inputs_and_invalid_wires_surface_per_node_errors() {
             cols: 16,
             noise_sigma: 0.0,
             seed: 1,
+            quadrature_mode: None,
         },
     );
     let wrong_kind = snarl.insert_node(

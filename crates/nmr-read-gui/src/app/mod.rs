@@ -223,7 +223,7 @@ impl NmrReadApp {
                     dataset_key: key.clone(),
                 },
                 (s.f1_domain == Domain::Time || s.f2_domain == Domain::Time)
-                    .then_some(NmrNode::Fft2D { transform_f1: true }),
+                    .then(NmrNode::default_fft_2d),
             )
         } else {
             (

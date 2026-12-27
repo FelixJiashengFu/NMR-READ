@@ -94,7 +94,10 @@ fn run_1d_conditioning_manual_phase_and_poly_baseline_matches_studio() {
     );
     let zf = g.insert_node(
         NodePos::new(400.0, 20.0),
-        NmrNode::ZeroFill { multiplier: 2 },
+        NmrNode::ZeroFill {
+            multiplier: 2,
+            target_len: None,
+        },
     );
     let fft1 = g.insert_node(
         NodePos::new(500.0, 20.0),

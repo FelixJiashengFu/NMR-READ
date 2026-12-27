@@ -16,6 +16,9 @@ fn output_kind_name(out: &NodeOutput) -> &'static str {
         NodeOutput::D1(_) => "1D signal",
         NodeOutput::D2(_) => "2D signal",
         NodeOutput::Peaks(_) => "peak list",
+        NodeOutput::Deconvolution(_) => "deconvolution",
+        NodeOutput::Multiplets(_) => "multiplets",
+        NodeOutput::Dynamics(_) => "dynamics fit",
         NodeOutput::Metrics(_) => "metrics",
         NodeOutput::Plot1D { .. } => "1D plot",
         NodeOutput::Plot2D { .. } => "2D plot",
@@ -28,6 +31,9 @@ fn output_matches(out: &NodeOutput, kind: PinKind) -> bool {
         (NodeOutput::D1(_), PinKind::Signal1D)
             | (NodeOutput::D2(_), PinKind::Signal2D)
             | (NodeOutput::Peaks(_), PinKind::PeakList)
+            | (NodeOutput::Deconvolution(_), PinKind::Deconvolution)
+            | (NodeOutput::Multiplets(_), PinKind::Multiplets)
+            | (NodeOutput::Dynamics(_), PinKind::Dynamics)
     )
 }
 

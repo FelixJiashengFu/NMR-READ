@@ -106,6 +106,7 @@ impl Analysis {
         ui.selectable_value(&mut self.page, Page::Workflow, "Workflow");
         ui.selectable_value(&mut self.page, Page::Integrals, "1D Integrals");
         ui.selectable_value(&mut self.page, Page::Explorer, "2D Explorer");
+        ui.selectable_value(&mut self.page, Page::Dynamics, "Dynamics");
     }
 
     pub fn ethanol(graph: &Snarl<NmrNode>) -> Self {
@@ -186,6 +187,48 @@ impl Analysis {
         graph: &Snarl<NmrNode>,
         eval: &EvalResults,
     ) -> Option<Action> {
+        if self.page == Page::Dynamics {
+            ui.add_space(12.0);
+            ui.heading("Dynamics (T1 / T2 / DOSY)");
+            let mut fits: Vec<_> = eval
+                .outputs
+                .iter()
+                .filter_map(|(id, out)| match out {
+                    NodeOutput::Dynamics(fit) => Some((id.0, fit)),
+                    _ => None,
+                })
+                .collect();
+            fits.sort_by_key(|(id, _)| *id);
+            if fits.is_empty() {
+                ui.label(
+                    "Add a 'Synthetic Pseudo-2D' or pseudo-2D dataset connected to 'Dynamics Fit (T1/T2/DOSY)', or choose Presets > Pseudo-2D T1 / DOSY Dynamics.",
+                );
+                if ui.button("Back to workflow").clicked() {
+                    self.page = Page::Workflow;
+                }
+            } else {
+                for (id, fit) in fits {
+                    ui.group(|ui| {
+                        ui.strong(format!(
+                            "Node #{id} — {:?} ({} fitted curves)",
+                            fit.model,
+                            fit.curves.len()
+                        ));
+                        for curve in &fit.curves {
+                            ui.monospace(format!(
+                                "{:.3} ppm: {:.4e} ± {:.2e} {} (R² = {:.5})",
+                                curve.ppm,
+                                curve.primary_value,
+                                curve.primary_error,
+                                fit.primary_unit,
+                                curve.r_squared
+                            ));
+                        }
+                    });
+                }
+            }
+            return None;
+        }
         let two = self.page == Page::Explorer;
         let selected = if two {
             &mut self.plane

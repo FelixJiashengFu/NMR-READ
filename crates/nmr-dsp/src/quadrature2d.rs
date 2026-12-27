@@ -2,7 +2,7 @@
 //! `TPPI`, `QSEQ`, `QF`, custom 8-element `f1coef`), row-wise F2 digital filter removal,
 //! phase-sensitive 4-quadrant 2D FFT, live 2D phasing without re-FFT, and synthetic 2D generators.
 
-use crate::apodization::{ApodizationConfig, WindowType};
+use crate::apodization::{ApodizationConfig, compute_apodization_envelope};
 use nmr_core::{
     AcquisitionParams, AxisMeta, Domain, HyperComplex2D, HyperComplex4Quad, NmrFormat,
     QuadratureMode, Signal2D,
@@ -10,7 +10,7 @@ use nmr_core::{
 use num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 /// Configuration for phase-sensitive 2D NMR Fourier processing (`F2` and `F1`).
@@ -195,32 +195,7 @@ pub fn remove_digital_filter_2d(sig: &Signal2D) -> Result<Signal2D, String> {
 }
 
 fn apod_envelope(n: usize, dt: f64, cfg: &ApodizationConfig) -> Vec<f64> {
-    let aq = ((n.saturating_sub(1)) as f64 * dt).max(1e-9);
-    let denom = (n.saturating_sub(1)).max(1) as f64;
-    (0..n)
-        .map(|i| {
-            let t = i as f64 * dt;
-            let frac = if n > 1 { i as f64 / denom } else { 0.0 };
-            match cfg.window {
-                WindowType::Exponential => (-PI * cfg.lb_hz * t).exp(),
-                WindowType::LorentzToGauss => {
-                    let t_max = cfg.gb_frac.clamp(0.01, 1.0) * aq;
-                    let a = PI * cfg.lb_hz.abs();
-                    let b = a / (2.0 * t_max);
-                    (a * t - b * t * t).exp()
-                }
-                WindowType::SineBell => {
-                    let s = cfg.sine_shift.clamp(0.0, 0.99);
-                    (PI * (s + (1.0 - s) * frac))
-                        .sin()
-                        .max(0.0)
-                        .powf(cfg.sine_power.max(0.5))
-                }
-                WindowType::Hanning => 0.5 * (1.0 + (PI * frac).cos()),
-                WindowType::Hamming => 0.54 + 0.46 * (PI * frac).cos(),
-            }
-        })
-        .collect()
+    compute_apodization_envelope(n, dt, cfg)
 }
 
 struct Fft1DWorkspace {

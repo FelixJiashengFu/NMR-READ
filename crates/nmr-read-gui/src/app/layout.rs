@@ -200,6 +200,17 @@ impl NmrReadApp {
             self.preset(WorkflowPreset::Cosy2D);
             ui.close();
         }
+        if ui
+            .button("Phase-Sensitive 2D States-TPPI & Contours")
+            .clicked()
+        {
+            self.preset(WorkflowPreset::StatesTppi2D);
+            ui.close();
+        }
+        if ui.button("Pseudo-2D T1 / DOSY Dynamics").clicked() {
+            self.preset(WorkflowPreset::DynamicsPseudo2D);
+            ui.close();
+        }
     }
 
     pub(super) fn show_analysis_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {

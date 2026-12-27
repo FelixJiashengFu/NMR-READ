@@ -677,6 +677,7 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
                 ceil_pct,
                 scale,
                 opacity,
+                ..
             } => Some((
                 id.0,
                 label.as_str(),

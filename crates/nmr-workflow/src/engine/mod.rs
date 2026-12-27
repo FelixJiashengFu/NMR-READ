@@ -509,6 +509,8 @@ mod tests {
             WorkflowPreset::EthanolDenoiseCompare,
             WorkflowPreset::PhaseAndBaseline,
             WorkflowPreset::Cosy2D,
+            WorkflowPreset::StatesTppi2D,
+            WorkflowPreset::DynamicsPseudo2D,
         ] {
             let graph = build_preset_graph(preset);
             let res = eval(&graph);
@@ -784,6 +786,7 @@ mod tests {
                 cols: 32,
                 noise_sigma: 0.0,
                 seed: 1,
+                quadrature_mode: None,
             },
         );
         let fft = graph.insert_node(
@@ -884,7 +887,13 @@ mod tests {
         let mut prev = src;
         let mut last = src;
         for _ in 0..5000 {
-            last = graph.insert_node(NodePos::new(0.0, 0.0), NmrNode::ZeroFill { multiplier: 1 });
+            last = graph.insert_node(
+                NodePos::new(0.0, 0.0),
+                NmrNode::ZeroFill {
+                    multiplier: 1,
+                    target_len: None,
+                },
+            );
             graph.connect(
                 OutPinId {
                     node: prev,
@@ -1475,5 +1484,432 @@ mod tests {
         results.clear_cache();
         evaluate_graph_incremental(&graph, &d1, &d2, &mut results);
         assert_ne!(results.output_versions[&loaded], prev_loaded_ver);
+    }
+
+    #[test]
+    fn wave3_new_1d_and_2d_nodes_execute_and_memoize_cleanly() {
+        use crate::nodes::SyntheticPseudo2DKind;
+        use nmr_core::{
+            AcquisitionParams, AxisMeta, Domain, DynamicsModel, JournalFormat, JournalStyle,
+            LineshapeKind,
+        };
+        use nmr_dsp::compare::NormMode;
+        use nmr_dsp::{
+            ApodizationConfig, BaselineMethod, LpDirection, LpMethod, NusAlgorithm, RootFixMode,
+            SolventSuppressMethod, SyntheticPreset, WindowType,
+        };
+
+        // 1D chain: Synthetic1D -> Apodization(Traficante) -> LP(Burg) -> SolventSuppress
+        // -> ZeroFill(target_len) -> FFT -> Hilbert -> Baseline(AirPls) -> Baseline(Bernstein)
+        // -> Deconvolve1D + MultipletAnalyze + CompareSpectra
+        let mut g = WorkflowGraph::new();
+        let src = g.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::Synthetic1D {
+                preset: SyntheticPreset::Ethanol,
+                points: 512,
+                sf_mhz: 500.0,
+                sw_ppm: 10.0,
+                carrier_ppm: 4.5,
+                noise_sigma: 0.0,
+                seed: 1,
+            },
+        );
+        let traf = g.insert_node(
+            NodePos::new(100.0, 0.0),
+            NmrNode::Apodization {
+                config: ApodizationConfig {
+                    window: WindowType::TraficanteSnr,
+                    lb_hz: 1.0,
+                    ..Default::default()
+                },
+            },
+        );
+        let lp = g.insert_node(
+            NodePos::new(200.0, 0.0),
+            NmrNode::LinearPrediction {
+                method: LpMethod::Burg,
+                direction: LpDirection::Forward,
+                order: 12,
+                predict_points: 32,
+                root_fix: RootFixMode::Reflect,
+                replace_initial: true,
+            },
+        );
+        let sol_sup = g.insert_node(
+            NodePos::new(300.0, 0.0),
+            NmrNode::SolventSuppress {
+                method: SolventSuppressMethod::default(),
+            },
+        );
+        let zf = g.insert_node(
+            NodePos::new(400.0, 0.0),
+            NmrNode::ZeroFill {
+                multiplier: 1,
+                target_len: Some(1024),
+            },
+        );
+        let fft = g.insert_node(NodePos::new(500.0, 0.0), NmrNode::default_fft_1d());
+        let hilb = g.insert_node(
+            NodePos::new(600.0, 0.0),
+            NmrNode::HilbertTransform { exact: false },
+        );
+        let airpls = g.insert_node(
+            NodePos::new(700.0, 0.0),
+            NmrNode::BaselineCorrect {
+                method: BaselineMethod::AirPls,
+                lambda_exp: 5.0,
+                poly_degree: 3,
+            },
+        );
+        let bern = g.insert_node(
+            NodePos::new(800.0, 0.0),
+            NmrNode::BaselineCorrect {
+                method: BaselineMethod::Bernstein,
+                lambda_exp: 5.0,
+                poly_degree: 4,
+            },
+        );
+        let deconv = g.insert_node(
+            NodePos::new(900.0, 0.0),
+            NmrNode::Deconvolve1D {
+                lineshape: LineshapeKind::PseudoVoigt,
+                snr_threshold: 5.0,
+                detect_shoulders: true,
+                max_peaks: 32,
+            },
+        );
+        let mult = g.insert_node(
+            NodePos::new(900.0, 120.0),
+            NmrNode::MultipletAnalyze {
+                max_j_hz: 18.0,
+                style: JournalStyle::Acs,
+                format: JournalFormat::PlainText,
+                solvent: Some("CDCl3".into()),
+            },
+        );
+        let cmp = g.insert_node(
+            NodePos::new(900.0, 240.0),
+            NmrNode::CompareSpectra {
+                norm_mode: NormMode::MaxAbs,
+                difference: true,
+            },
+        );
+
+        let chain = [src, traf, lp, sol_sup, zf, fft, hilb, airpls, bern];
+        for w in chain.windows(2) {
+            g.connect(
+                OutPinId {
+                    node: w[0],
+                    output: 0,
+                },
+                InPinId {
+                    node: w[1],
+                    input: 0,
+                },
+            );
+        }
+        g.connect(
+            OutPinId {
+                node: bern,
+                output: 0,
+            },
+            InPinId {
+                node: deconv,
+                input: 0,
+            },
+        );
+        g.connect(
+            OutPinId {
+                node: bern,
+                output: 0,
+            },
+            InPinId {
+                node: mult,
+                input: 0,
+            },
+        );
+        g.connect(
+            OutPinId {
+                node: bern,
+                output: 0,
+            },
+            InPinId {
+                node: cmp,
+                input: 0,
+            },
+        );
+        g.connect(
+            OutPinId {
+                node: hilb,
+                output: 0,
+            },
+            InPinId {
+                node: cmp,
+                input: 1,
+            },
+        );
+
+        let mut results = EvalResults::default();
+        let d1 = BTreeMap::new();
+        let d2 = BTreeMap::new();
+        evaluate_graph_incremental(&g, &d1, &d2, &mut results);
+        assert!(results.errors.is_empty(), "errors: {:?}", results.errors);
+        assert!(matches!(results.outputs[&zf], NodeOutput::D1(ref s) if s.len() == 1024));
+        assert!(matches!(
+            results.outputs[&deconv],
+            NodeOutput::Deconvolution(ref d) if !d.peaks.is_empty()
+        ));
+        assert!(matches!(
+            results.outputs[&mult],
+            NodeOutput::Multiplets(ref m) if !m.text.is_empty()
+        ));
+        assert!(matches!(results.outputs[&cmp], NodeOutput::D1(_)));
+
+        // Editing MultipletAnalyze style must not re-evaluate upstream bern or deconv.
+        let prev_bern_ver = results.output_versions[&bern];
+        let prev_deconv_arc = match &results.outputs[&deconv] {
+            NodeOutput::Deconvolution(d) => Arc::clone(d),
+            _ => panic!(),
+        };
+        if let Some(NmrNode::MultipletAnalyze { style, .. }) =
+            g.nodes.get_mut(&mult).map(|n| &mut n.value)
+        {
+            *style = JournalStyle::Rsc;
+        }
+        evaluate_graph_incremental(&g, &d1, &d2, &mut results);
+        assert!(results.errors.is_empty());
+        assert_eq!(results.output_versions[&bern], prev_bern_ver);
+        assert_eq!(results.changed_nodes, HashSet::from([mult]));
+        let NodeOutput::Deconvolution(cur_deconv_arc) = &results.outputs[&deconv] else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(&prev_deconv_arc, cur_deconv_arc));
+
+        // AutoReference1D on a spectrum with a CDCl3 peak near 7.35 ppm.
+        let mut ref_g = WorkflowGraph::new();
+        let mut meta = AcquisitionParams {
+            axis: AxisMeta {
+                nucleus: "1H".into(),
+                spectrometer_freq_mhz: 500.0,
+                spectral_width_hz: 5000.0,
+                offset_ppm: Some(10.0),
+                carrier_ppm: 5.0,
+            },
+            ..Default::default()
+        };
+        meta.solvent = Some("CDCl3".into());
+        let n = 512;
+        let mut cdcl3_sig = Signal1D::new(vec![Default::default(); n], Domain::Frequency, meta);
+        for i in 0..n {
+            let ppm = cdcl3_sig.meta.axis.index_to_ppm(i, n);
+            let d = (ppm - 7.35) / 0.02;
+            cdcl3_sig.data[i].re = 100.0 / (1.0 + d * d);
+        }
+        let mut ref_d1 = BTreeMap::new();
+        ref_d1.insert("cdcl3.spec".into(), Arc::new(cdcl3_sig));
+        let ds_node = ref_g.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::LoadedDataset1D {
+                dataset_key: "cdcl3.spec".into(),
+            },
+        );
+        let autoref = ref_g.insert_node(
+            NodePos::new(200.0, 0.0),
+            NmrNode::default_auto_reference_1d(),
+        );
+        ref_g.connect(
+            OutPinId {
+                node: ds_node,
+                output: 0,
+            },
+            InPinId {
+                node: autoref,
+                input: 0,
+            },
+        );
+        let ref_res = evaluate_graph(&ref_g, &ref_d1, &BTreeMap::new());
+        assert!(ref_res.errors.is_empty(), "{:?}", ref_res.errors);
+        assert!(matches!(ref_res.outputs[&autoref], NodeOutput::D1(_)));
+
+        // NUS reconstruction on a small 2D matrix with schedule metadata.
+        let nus_meta = AcquisitionParams {
+            nus_schedule: Some(vec![0, 1, 3, 5, 7, 9, 12, 15]),
+            nus_full_points: Some(16),
+            ..Default::default()
+        };
+        let mut nus_d2 = BTreeMap::new();
+        let mut nus_sig = Signal2D::new(
+            8,
+            16,
+            vec![Default::default(); 8 * 16],
+            Domain::Time,
+            Domain::Time,
+            nus_meta,
+        );
+        for slot in &mut nus_sig.data {
+            slot.re = 1.0;
+        }
+        nus_d2.insert("nus.ser".into(), Arc::new(nus_sig));
+        let mut nus_g = WorkflowGraph::new();
+        let nus_src = nus_g.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::LoadedDataset2D {
+                dataset_key: "nus.ser".into(),
+            },
+        );
+        let nus_node = nus_g.insert_node(
+            NodePos::new(200.0, 0.0),
+            NmrNode::NusReconstruct {
+                algorithm: NusAlgorithm::IstS,
+                full_points: 16,
+                max_iter: 20,
+                threshold_factor: 0.95,
+                zero_fill_factor: 2,
+                half_first_point: true,
+            },
+        );
+        nus_g.connect(
+            OutPinId {
+                node: nus_src,
+                output: 0,
+            },
+            InPinId {
+                node: nus_node,
+                input: 0,
+            },
+        );
+        let nus_res = evaluate_graph(&nus_g, &BTreeMap::new(), &nus_d2);
+        assert!(nus_res.errors.is_empty(), "{:?}", nus_res.errors);
+        assert!(matches!(
+            nus_res.outputs[&nus_node],
+            NodeOutput::D2(ref m) if m.rows == 16 && m.cols == 16
+        ));
+
+        // SyntheticPseudo2D (DOSY) -> DynamicsFit
+        let mut dyn_g = WorkflowGraph::new();
+        let dyn_src = dyn_g.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::SyntheticPseudo2D {
+                model: SyntheticPseudo2DKind::Dosy,
+            },
+        );
+        let dyn_fit = dyn_g.insert_node(
+            NodePos::new(200.0, 0.0),
+            NmrNode::DynamicsFit {
+                model: DynamicsModel::DosyMonopolar,
+                peak_ppms: Vec::new(),
+                half_window_bins: 2,
+            },
+        );
+        dyn_g.connect(
+            OutPinId {
+                node: dyn_src,
+                output: 0,
+            },
+            InPinId {
+                node: dyn_fit,
+                input: 0,
+            },
+        );
+        let dyn_res = eval(&dyn_g);
+        assert!(dyn_res.errors.is_empty(), "{:?}", dyn_res.errors);
+        assert!(matches!(
+            dyn_res.outputs[&dyn_fit],
+            NodeOutput::Dynamics(ref f) if !f.curves.is_empty()
+        ));
+    }
+
+    #[test]
+    fn wave3_node_validation_rejects_invalid_parameters() {
+        let bad_nodes = [
+            NmrNode::LinearPrediction {
+                method: nmr_dsp::LpMethod::Burg,
+                direction: nmr_dsp::LpDirection::Forward,
+                order: 0,
+                predict_points: 16,
+                root_fix: nmr_dsp::RootFixMode::Reflect,
+                replace_initial: true,
+            },
+            NmrNode::NusReconstruct {
+                algorithm: nmr_dsp::NusAlgorithm::IstS,
+                full_points: 0,
+                max_iter: 100,
+                threshold_factor: 1.5,
+                zero_fill_factor: 2,
+                half_first_point: true,
+            },
+            NmrNode::AutoReference1D {
+                solvent: "UnknownSolventXYZ".into(),
+                search_window_ppm: 0.5,
+            },
+            NmrNode::Deconvolve1D {
+                lineshape: nmr_core::LineshapeKind::Lorentzian,
+                snr_threshold: -1.0,
+                detect_shoulders: true,
+                max_peaks: 10,
+            },
+            NmrNode::MultipletAnalyze {
+                max_j_hz: 0.0,
+                style: nmr_core::JournalStyle::Acs,
+                format: nmr_core::JournalFormat::PlainText,
+                solvent: None,
+            },
+            NmrNode::BaselineCorrect {
+                method: nmr_dsp::BaselineMethod::Bernstein,
+                lambda_exp: 5.0,
+                poly_degree: 0,
+            },
+        ];
+        for node in bad_nodes {
+            assert!(
+                node.validate_params().is_some(),
+                "expected parameter validation error for {}",
+                node.title()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_v02_workflow_json_deserializes_with_v03_defaults() {
+        let legacy_json = r#"{
+            "nodes": {
+                "0": { "value": { "ZeroFill": { "multiplier": 2 } }, "pos": [0.0, 0.0] },
+                "1": { "value": { "Fft2D": { "transform_f1": true } }, "pos": [100.0, 0.0] },
+                "2": { "value": { "Synthetic2DCosy": { "rows": 32, "cols": 32, "noise_sigma": 0.0, "seed": 1 } }, "pos": [0.0, 100.0] },
+                "3": { "value": { "HeatmapPlot2D": { "label": "Old", "visible": true, "use_magnitude": true, "floor_pct": 5.0 } }, "pos": [200.0, 100.0] }
+            },
+            "wires": [
+                { "out_pin": { "node": 2, "output": 0 }, "in_pin": { "node": 1, "input": 0 } },
+                { "out_pin": { "node": 1, "output": 0 }, "in_pin": { "node": 3, "input": 0 } }
+            ],
+            "analysis": {
+                "page": "Explorer",
+                "spectrum": null,
+                "plane": 3,
+                "areas": {},
+                "maps": {
+                    "3": { "floor": 5.0, "markers": true }
+                }
+            }
+        }"#;
+        let doc = WorkflowDocument::from_json_bytes(legacy_json.as_bytes())
+            .expect("legacy v0.2 .nmrflow.json must deserialize cleanly");
+        assert_eq!(doc.analysis.page, crate::analysis::AnalysisPage::Explorer);
+        let map_cfg = &doc.analysis.maps[&3];
+        assert_eq!(map_cfg.view_mode, crate::nodes::Plot2DMode::Heatmap);
+        assert_eq!(map_cfg.contour_levels, 12);
+        assert!(map_cfg.show_projections);
+
+        let res = evaluate_document(&doc, &BTreeMap::new(), &BTreeMap::new());
+        assert!(matches!(
+            res.outputs.get(&NodeId(3)),
+            Some(NodeOutput::Plot2D {
+                view_mode: crate::nodes::Plot2DMode::Heatmap,
+                contour_levels: 12,
+                show_projections: true,
+                ..
+            })
+        ));
     }
 }

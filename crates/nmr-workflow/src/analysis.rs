@@ -1,6 +1,6 @@
 use crate::engine::EvalResults;
 use crate::graph::{NodeId, WorkflowGraph};
-use crate::nodes::{IntensityScale, NmrNode, NodeOutput};
+use crate::nodes::{IntensityScale, NmrNode, NodeOutput, Plot2DMode};
 use nmr_core::Domain;
 use nmr_dsp::measure::{MeasureOptions, Measurement, Region, quantify};
 use nmr_dsp::plane::{self, Axis, PlaneConfig, PlaneReport, Projection};
@@ -14,6 +14,7 @@ pub enum AnalysisPage {
     Workflow,
     Integrals,
     Explorer,
+    Dynamics,
 }
 
 /// Serializable 1D integral region and quantification settings saved per node.
@@ -89,6 +90,11 @@ pub struct ExplorerSettings {
     pub scale: IntensityScale,
     pub markers: bool,
     pub overlays: Vec<OverlayLayer>,
+    pub view_mode: Plot2DMode,
+    pub contour_levels: usize,
+    pub contour_factor: f64,
+    pub contour_floor_pct: f64,
+    pub show_projections: bool,
 }
 
 impl Default for ExplorerSettings {
@@ -103,6 +109,11 @@ impl Default for ExplorerSettings {
             scale: IntensityScale::Linear,
             markers: true,
             overlays: Vec::new(),
+            view_mode: Plot2DMode::Heatmap,
+            contour_levels: 12,
+            contour_factor: 1.4,
+            contour_floor_pct: 5.0,
+            show_projections: true,
         }
     }
 }

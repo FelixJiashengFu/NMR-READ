@@ -10,7 +10,7 @@ use egui_plot::{HLine, HoverPosition, Plot, PlotImage, PlotPoint, PlotPoints, Po
 use egui_snarl::NodeId;
 use nmr_core::{Signal1D, Signal2D};
 use nmr_dsp::plane::{self, Axis, PlaneConfig, PlaneReport, Polarity, Projection};
-use nmr_workflow::{ExplorerSettings, OverlayLayer};
+use nmr_workflow::{ExplorerSettings, OverlayLayer, Plot2DMode};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -32,6 +32,11 @@ pub(super) struct Explorer {
     scale: IntensityScale,
     markers: bool,
     overlays: Vec<OverlayLayer>,
+    view_mode: Plot2DMode,
+    contour_levels: usize,
+    contour_factor: f64,
+    contour_floor_pct: f64,
+    show_projections: bool,
     #[serde(skip)]
     map: Option<(TextureCacheKey, TextureHandle)>,
     #[serde(skip)]
@@ -56,6 +61,11 @@ impl Default for Explorer {
             scale: IntensityScale::Linear,
             markers: true,
             overlays: Vec::new(),
+            view_mode: Plot2DMode::Heatmap,
+            contour_levels: 12,
+            contour_factor: 1.4,
+            contour_floor_pct: 5.0,
+            show_projections: true,
             map: None,
             overlay_maps: HashMap::new(),
             report: None,
@@ -104,6 +114,11 @@ impl Explorer {
             scale: settings.scale,
             markers: settings.markers,
             overlays: settings.overlays,
+            view_mode: settings.view_mode,
+            contour_levels: settings.contour_levels,
+            contour_factor: settings.contour_factor,
+            contour_floor_pct: settings.contour_floor_pct,
+            show_projections: settings.show_projections,
             ..Default::default()
         }
     }
@@ -119,6 +134,11 @@ impl Explorer {
             scale: self.scale,
             markers: self.markers,
             overlays: self.overlays.clone(),
+            view_mode: self.view_mode,
+            contour_levels: self.contour_levels,
+            contour_factor: self.contour_factor,
+            contour_floor_pct: self.contour_floor_pct,
+            show_projections: self.show_projections,
         }
     }
 

@@ -1,14 +1,17 @@
 use crate::a11y;
 use crate::engine::EvalResults;
-use crate::nodes::{NmrNode, NodeOutput, pin_info};
+use crate::nodes::{NmrNode, NodeOutput, Plot2DMode, SyntheticPseudo2DKind, pin_info};
 use egui::{Color32, Ui};
 use egui_snarl::{
     InPin, InPinId, NodeId, OutPin, OutPinId, Snarl,
     ui::{SnarlPin, SnarlViewer},
 };
+use nmr_core::{DynamicsModel, JournalStyle, LineshapeKind, QuadratureMode};
+use nmr_dsp::compare::NormMode;
 use nmr_dsp::{
-    ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode, WaveletConfig,
-    WaveletFamily, WindowType,
+    ApodizationConfig, BaselineMethod, CadzowConfig, LpDirection, LpMethod, NusAlgorithm,
+    SolventSuppressMethod, SyntheticPreset, ThresholdMode, WaveletConfig, WaveletFamily,
+    WindowType,
 };
 
 pub(super) struct NmrSnarlViewer<'a> {
@@ -180,6 +183,8 @@ fn show_apodization_body(ui: &mut Ui, node_id: NodeId, config: &mut ApodizationC
                 WindowType::SineBell,
                 WindowType::Hanning,
                 WindowType::Hamming,
+                WindowType::Traficante,
+                WindowType::TraficanteSnr,
             ] {
                 if ui
                     .selectable_value(&mut config.window, w, format!("{w:?}"))
@@ -363,7 +368,12 @@ fn show_baseline_correct_body(
         format!("{method:?}"),
         None,
         |ui| {
-            for m in [BaselineMethod::ArPls, BaselineMethod::Polynomial] {
+            for m in [
+                BaselineMethod::ArPls,
+                BaselineMethod::AirPls,
+                BaselineMethod::Polynomial,
+                BaselineMethod::Bernstein,
+            ] {
                 if ui.selectable_value(method, m, format!("{m:?}")).changed() {
                     changed = true;
                 }
@@ -371,14 +381,14 @@ fn show_baseline_correct_body(
         },
     );
     match method {
-        BaselineMethod::ArPls => {
+        BaselineMethod::ArPls | BaselineMethod::AirPls => {
             changed |= ui
                 .add(egui::Slider::new(lambda_exp, 2.0..=8.0).text("log10(λ)"))
                 .changed();
         }
-        BaselineMethod::Polynomial => {
+        BaselineMethod::Polynomial | BaselineMethod::Bernstein => {
             changed |= ui
-                .add(egui::Slider::new(poly_degree, 1..=7).text("Degree"))
+                .add(egui::Slider::new(poly_degree, 1..=10).text("Degree"))
                 .changed();
         }
     }
@@ -452,6 +462,9 @@ fn show_heatmap_plot_2d_body(
     ceil_pct: &mut f64,
     scale: &mut crate::plot::IntensityScale,
     opacity: &mut f64,
+    view_mode: &mut Plot2DMode,
+    contour_levels: &mut usize,
+    show_projections: &mut bool,
 ) -> bool {
     let mut changed =
         a11y::labeled_text_edit_singleline(ui, label, "2D heatmap plot label").changed();
@@ -459,6 +472,19 @@ fn show_heatmap_plot_2d_body(
         changed |= ui.checkbox(visible, "Visible").changed();
         changed |= ui.checkbox(use_magnitude, "Magnitude").changed();
     });
+    ui.horizontal(|ui| {
+        for mode in Plot2DMode::ALL {
+            if ui.selectable_value(view_mode, mode, mode.label()).changed() {
+                changed = true;
+            }
+        }
+    });
+    if *view_mode != Plot2DMode::Heatmap {
+        changed |= ui
+            .add(egui::Slider::new(contour_levels, 4..=24).text("Levels"))
+            .changed();
+        changed |= ui.checkbox(show_projections, "Projections").changed();
+    }
     ui.horizontal(|ui| {
         ui.label("Scale");
         for s in crate::plot::IntensityScale::ALL {
@@ -476,6 +502,361 @@ fn show_heatmap_plot_2d_body(
     changed |= ui
         .add(egui::Slider::new(opacity, 0.05..=1.0).text("Opacity"))
         .changed();
+    changed
+}
+
+fn show_zero_fill_body(
+    ui: &mut Ui,
+    multiplier: &mut usize,
+    target_len: &mut Option<usize>,
+) -> bool {
+    let mut changed = false;
+    let mut explicit = target_len.is_some();
+    if ui.checkbox(&mut explicit, "Explicit size (SI)").changed() {
+        *target_len = explicit.then_some(16384);
+        changed = true;
+    }
+    if let Some(len) = target_len {
+        changed |= ui
+            .add(
+                egui::DragValue::new(len)
+                    .range(64..=1_048_576)
+                    .speed(256.0)
+                    .prefix("SI "),
+            )
+            .changed();
+    } else {
+        changed |= ui
+            .add(egui::Slider::new(multiplier, 1..=8).text("x Fill"))
+            .changed();
+    }
+    changed
+}
+
+fn show_lp_body(
+    ui: &mut Ui,
+    node_id: NodeId,
+    method: &mut LpMethod,
+    direction: &mut LpDirection,
+    order: &mut usize,
+    predict_points: &mut usize,
+) -> bool {
+    let mut changed = false;
+    let cur = match method {
+        LpMethod::Burg => "Burg",
+        LpMethod::Svd { .. } => "SVD",
+        LpMethod::Tls => "TLS",
+    };
+    a11y::labeled_combo_box(ui, ("lp_method", node_id), "LP method", cur, None, |ui| {
+        if ui
+            .selectable_label(matches!(method, LpMethod::Burg), "Burg")
+            .clicked()
+        {
+            *method = LpMethod::Burg;
+            changed = true;
+        }
+        if ui
+            .selectable_label(matches!(method, LpMethod::Svd { .. }), "SVD")
+            .clicked()
+        {
+            *method = LpMethod::Svd {
+                rank: None,
+                tol: 0.01,
+            };
+            changed = true;
+        }
+        if ui
+            .selectable_label(matches!(method, LpMethod::Tls), "TLS")
+            .clicked()
+        {
+            *method = LpMethod::Tls;
+            changed = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        for (dir, name) in [
+            (LpDirection::Forward, "Fwd"),
+            (LpDirection::Backward, "Back"),
+            (LpDirection::MirrorForward, "Mirror"),
+        ] {
+            if ui.selectable_value(direction, dir, name).changed() {
+                changed = true;
+            }
+        }
+    });
+    changed |= ui
+        .add(egui::Slider::new(order, 2..=48).text("Order"))
+        .changed();
+    changed |= ui
+        .add(egui::Slider::new(predict_points, 1..=256).text("Pts"))
+        .changed();
+    changed
+}
+
+fn show_nus_body(
+    ui: &mut Ui,
+    algorithm: &mut NusAlgorithm,
+    max_iter: &mut usize,
+    threshold_factor: &mut f64,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (alg, name) in [
+            (NusAlgorithm::IstS, "IST-S"),
+            (NusAlgorithm::IstD, "IST-D"),
+            (NusAlgorithm::VirtualEchoIst, "VE-IST"),
+        ] {
+            if ui.selectable_value(algorithm, alg, name).changed() {
+                changed = true;
+            }
+        }
+    });
+    changed |= ui
+        .add(egui::Slider::new(max_iter, 20..=600).text("Iters"))
+        .changed();
+    changed |= ui
+        .add(egui::Slider::new(threshold_factor, 0.85..=0.995).text("Decay"))
+        .changed();
+    changed
+}
+
+fn show_solvent_suppress_body(
+    ui: &mut Ui,
+    node_id: NodeId,
+    method: &mut SolventSuppressMethod,
+) -> bool {
+    let mut changed = false;
+    let cur = match method {
+        SolventSuppressMethod::TimeDomain { .. } => "Time-Domain Conv",
+        SolventSuppressMethod::WhittakerGap { .. } => "Whittaker Gap",
+        SolventSuppressMethod::Hlsvd { .. } => "HLSVD",
+    };
+    a11y::labeled_combo_box(
+        ui,
+        ("sol_sup", node_id),
+        "Solvent suppression method",
+        cur,
+        None,
+        |ui| {
+            if ui
+                .selectable_label(
+                    matches!(method, SolventSuppressMethod::TimeDomain { .. }),
+                    "Time-Domain Conv",
+                )
+                .clicked()
+            {
+                *method = SolventSuppressMethod::default();
+                changed = true;
+            }
+            if ui
+                .selectable_label(
+                    matches!(method, SolventSuppressMethod::WhittakerGap { .. }),
+                    "Whittaker Gap",
+                )
+                .clicked()
+            {
+                *method = SolventSuppressMethod::WhittakerGap {
+                    center_ppm: 4.79,
+                    half_width_ppm: 0.15,
+                    lambda: 1e5,
+                };
+                changed = true;
+            }
+            if ui
+                .selectable_label(
+                    matches!(method, SolventSuppressMethod::Hlsvd { .. }),
+                    "HLSVD",
+                )
+                .clicked()
+            {
+                *method = SolventSuppressMethod::Hlsvd {
+                    rank: 15,
+                    freq_low_hz: -50.0,
+                    freq_high_hz: 50.0,
+                    hankel_len: 128,
+                };
+                changed = true;
+            }
+        },
+    );
+    match method {
+        SolventSuppressMethod::TimeDomain { half_width, .. } => {
+            changed |= ui
+                .add(egui::Slider::new(half_width, 4..=64).text("HalfWin"))
+                .changed();
+        }
+        SolventSuppressMethod::WhittakerGap {
+            center_ppm,
+            half_width_ppm,
+            ..
+        } => {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(center_ppm)
+                        .speed(0.01)
+                        .prefix("Center ")
+                        .suffix(" ppm"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(half_width_ppm)
+                        .speed(0.005)
+                        .range(0.01..=2.0)
+                        .prefix("±")
+                        .suffix(" ppm"),
+                )
+                .changed();
+        }
+        SolventSuppressMethod::Hlsvd { rank, .. } => {
+            changed |= ui
+                .add(egui::Slider::new(rank, 4..=30).text("Rank"))
+                .changed();
+        }
+    }
+    changed
+}
+
+fn show_fft_2d_body(
+    ui: &mut Ui,
+    node_id: NodeId,
+    transform_f1: &mut bool,
+    quadrature_mode: &mut Option<QuadratureMode>,
+    f2_p0_deg: &mut f64,
+    f1_p0_deg: &mut f64,
+) -> bool {
+    let mut changed = ui.checkbox(transform_f1, "Transform F1").changed();
+    let label = match quadrature_mode {
+        None | Some(QuadratureMode::Undefined) => "Auto / Complex",
+        Some(QuadratureMode::States) => "States",
+        Some(QuadratureMode::StatesTppi) => "States-TPPI",
+        Some(QuadratureMode::EchoAntiecho) => "Echo-Antiecho",
+        Some(QuadratureMode::Tppi) => "TPPI",
+        Some(QuadratureMode::Qseq) => "QSEQ",
+        Some(QuadratureMode::Qf) => "QF",
+        Some(QuadratureMode::Custom(_)) => "Custom",
+    };
+    a11y::labeled_combo_box(
+        ui,
+        ("fft2d_quad", node_id),
+        "2D quadrature mode",
+        label,
+        None,
+        |ui| {
+            for (val, name) in [
+                (None, "Auto / Complex"),
+                (Some(QuadratureMode::States), "States"),
+                (Some(QuadratureMode::StatesTppi), "States-TPPI"),
+                (Some(QuadratureMode::EchoAntiecho), "Echo-Antiecho"),
+            ] {
+                if ui.selectable_value(quadrature_mode, val, name).changed() {
+                    changed = true;
+                }
+            }
+        },
+    );
+    if quadrature_mode.is_some() {
+        changed |= ui
+            .add(egui::Slider::new(f2_p0_deg, -180.0..=180.0).text("F2 PH0"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(f1_p0_deg, -180.0..=180.0).text("F1 PH0"))
+            .changed();
+    }
+    changed
+}
+
+fn show_deconvolve_body(
+    ui: &mut Ui,
+    lineshape: &mut LineshapeKind,
+    snr_threshold: &mut f64,
+    detect_shoulders: &mut bool,
+    output: Option<&NodeOutput>,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (kind, name) in [
+            (LineshapeKind::Lorentzian, "Lor"),
+            (LineshapeKind::Gaussian, "Gau"),
+            (LineshapeKind::PseudoVoigt, "Voigt"),
+        ] {
+            if ui.selectable_value(lineshape, kind, name).changed() {
+                changed = true;
+            }
+        }
+    });
+    changed |= ui
+        .add(egui::Slider::new(snr_threshold, 2.0..=30.0).text("SNR"))
+        .changed();
+    changed |= ui.checkbox(detect_shoulders, "Shoulders").changed();
+    if let Some(NodeOutput::Deconvolution(d)) = output {
+        ui.small(format!("{} peaks | R²={:.4}", d.peaks.len(), d.r_squared));
+    }
+    changed
+}
+
+fn show_multiplet_body(
+    ui: &mut Ui,
+    max_j_hz: &mut f64,
+    style: &mut JournalStyle,
+    output: Option<&NodeOutput>,
+) -> bool {
+    let mut changed = ui
+        .add(egui::Slider::new(max_j_hz, 4.0..=30.0).text("Max J (Hz)"))
+        .changed();
+    ui.horizontal(|ui| {
+        for (st, name) in [
+            (JournalStyle::Acs, "ACS"),
+            (JournalStyle::Rsc, "RSC"),
+            (JournalStyle::Angewandte, "Angew"),
+            (JournalStyle::Nature, "Nature"),
+        ] {
+            if ui.selectable_value(style, st, name).changed() {
+                changed = true;
+            }
+        }
+    });
+    if let Some(NodeOutput::Multiplets(rep)) = output {
+        ui.small(format!("{} multiplets", rep.multiplets.len()));
+    }
+    changed
+}
+
+fn show_dynamics_fit_body(
+    ui: &mut Ui,
+    node_id: NodeId,
+    model: &mut DynamicsModel,
+    output: Option<&NodeOutput>,
+) -> bool {
+    let mut changed = false;
+    a11y::labeled_combo_box(
+        ui,
+        ("dyn_model", node_id),
+        "Dynamics fit model",
+        format!("{model:?}"),
+        None,
+        |ui| {
+            for m in [
+                DynamicsModel::T1InversionRecovery,
+                DynamicsModel::T1SaturationRecovery,
+                DynamicsModel::T2Cpmg,
+                DynamicsModel::DosyMonopolar,
+                DynamicsModel::DosyBipolarLed,
+                DynamicsModel::DosyDstebpgp3s,
+            ] {
+                if ui.selectable_value(model, m, format!("{m:?}")).changed() {
+                    changed = true;
+                }
+            }
+        },
+    );
+    if let Some(NodeOutput::Dynamics(fit)) = output {
+        ui.small(format!(
+            "{} curves ({})",
+            fit.curves.len(),
+            fit.primary_unit
+        ));
+    }
     changed
 }
 
@@ -595,6 +976,13 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     noise_sigma,
                     ..
                 } => show_synthetic_2d_cosy_body(ui, rows, cols, noise_sigma),
+                NmrNode::SyntheticPseudo2D { model } => {
+                    let mut c = false;
+                    for kind in SyntheticPseudo2DKind::ALL {
+                        c |= ui.selectable_value(model, kind, kind.label()).changed();
+                    }
+                    c
+                }
                 NmrNode::LoadedDataset1D { dataset_key } => show_dataset_selector(
                     ui,
                     ("ds1d", node_id),
@@ -617,9 +1005,20 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     .add(egui::Slider::new(tail_fraction, 0.02..=0.5).text("Tail"))
                     .changed(),
                 NmrNode::Apodization { config } => show_apodization_body(ui, node_id, config),
-                NmrNode::ZeroFill { multiplier } => ui
-                    .add(egui::Slider::new(multiplier, 1..=8).text("x Fill"))
-                    .changed(),
+                NmrNode::ZeroFill {
+                    multiplier,
+                    target_len,
+                } => show_zero_fill_body(ui, multiplier, target_len),
+                NmrNode::LinearPrediction {
+                    method,
+                    direction,
+                    order,
+                    predict_points,
+                    ..
+                } => show_lp_body(ui, node_id, method, direction, order, predict_points),
+                NmrNode::SolventSuppress { method } => {
+                    show_solvent_suppress_body(ui, node_id, method)
+                }
                 NmrNode::WaveletDenoise { config } => {
                     show_wavelet_denoise_body(ui, node_id, config)
                 }
@@ -628,15 +1027,42 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     half_window,
                     poly_order,
                 } => show_savitzky_golay_body(ui, half_window, poly_order),
+                NmrNode::NusReconstruct {
+                    algorithm,
+                    max_iter,
+                    threshold_factor,
+                    ..
+                } => show_nus_body(ui, algorithm, max_iter, threshold_factor),
                 NmrNode::Fft1D { half_first_point } => {
                     ui.checkbox(half_first_point, "Half 1st point").changed()
                 }
                 NmrNode::Ifft1D => false,
+                NmrNode::HilbertTransform { exact } => {
+                    ui.checkbox(exact, "Exact circular (1x)").changed()
+                }
                 NmrNode::Reference1D {
                     observed,
                     target,
                     sf_mhz,
                 } => show_reference_1d_body(ui, observed, target, sf_mhz),
+                NmrNode::AutoReference1D {
+                    solvent,
+                    search_window_ppm,
+                } => {
+                    let mut c =
+                        a11y::labeled_text_edit_singleline(ui, solvent, "Reference solvent")
+                            .changed();
+                    c |= ui
+                        .add(
+                            egui::DragValue::new(search_window_ppm)
+                                .speed(0.01)
+                                .range(0.02..=3.0)
+                                .prefix("±")
+                                .suffix(" ppm"),
+                        )
+                        .changed();
+                    c
+                }
                 NmrNode::Trace2D {
                     axis,
                     fixed_ppm,
@@ -656,16 +1082,62 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     lambda_exp,
                     poly_degree,
                 } => show_baseline_correct_body(ui, node_id, method, lambda_exp, poly_degree),
-                NmrNode::Fft2D { transform_f1 } => {
-                    ui.checkbox(transform_f1, "Transform F1").changed()
-                }
+                NmrNode::Fft2D {
+                    transform_f1,
+                    quadrature_mode,
+                    f2_p0_deg,
+                    f1_p0_deg,
+                    ..
+                } => show_fft_2d_body(
+                    ui,
+                    node_id,
+                    transform_f1,
+                    quadrature_mode,
+                    f2_p0_deg,
+                    f1_p0_deg,
+                ),
                 NmrNode::PeakPick {
                     snr_threshold,
                     min_separation_pts,
                     use_magnitude,
                 } => show_peak_pick_body(ui, snr_threshold, min_separation_pts, use_magnitude),
+                NmrNode::Deconvolve1D {
+                    lineshape,
+                    snr_threshold,
+                    detect_shoulders,
+                    ..
+                } => show_deconvolve_body(
+                    ui,
+                    lineshape,
+                    snr_threshold,
+                    detect_shoulders,
+                    self.eval.outputs.get(&node_id),
+                ),
+                NmrNode::MultipletAnalyze {
+                    max_j_hz, style, ..
+                } => show_multiplet_body(ui, max_j_hz, style, self.eval.outputs.get(&node_id)),
+                NmrNode::CompareSpectra {
+                    norm_mode,
+                    difference,
+                } => {
+                    let mut c = ui.checkbox(difference, "Difference (A - B)").changed();
+                    ui.horizontal(|ui| {
+                        for (m, name) in [
+                            (NormMode::Raw, "Raw"),
+                            (NormMode::MaxAbs, "Max"),
+                            (NormMode::TotalArea, "Area"),
+                            (NormMode::NoiseSigma, "SNR"),
+                        ] {
+                            c |= ui.selectable_value(norm_mode, m, name).changed();
+                        }
+                    });
+                    c
+                }
                 NmrNode::CompareMetrics { label } => {
                     show_compare_metrics_body(ui, label, self.eval.outputs.get(&node_id))
+                }
+                NmrNode::DynamicsFit { model, .. } => {
+                    show_dynamics_fit_body(ui, node_id, model, self.eval.outputs.get(&node_id))
                 }
                 NmrNode::SpectrumPlot1D {
                     label,
@@ -691,6 +1163,10 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     ceil_pct,
                     scale,
                     opacity,
+                    view_mode,
+                    contour_levels,
+                    show_projections,
+                    ..
                 } => show_heatmap_plot_2d_body(
                     ui,
                     label,
@@ -700,6 +1176,9 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     ceil_pct,
                     scale,
                     opacity,
+                    view_mode,
+                    contour_levels,
+                    show_projections,
                 ),
             };
 

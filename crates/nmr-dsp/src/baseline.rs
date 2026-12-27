@@ -8,6 +8,10 @@ pub enum BaselineMethod {
     ArPls,
     /// Weighted low-degree polynomial fit rejecting upward peak outliers.
     Polynomial,
+    /// Adaptive Iteratively Reweighted Penalized Least Squares (Zhang et al., Analyst 2010).
+    AirPls,
+    /// Iterative sigma-clipped Bernstein polynomial baseline (Brown, JMR 1995).
+    Bernstein,
 }
 
 /// Estimate smooth NMR baseline via **arPLS** in $O(N)$ per iteration using an exact
@@ -237,6 +241,15 @@ pub fn subtract_baseline(sig: &Signal1D, method: BaselineMethod, param: f64) -> 
         BaselineMethod::Polynomial => {
             polynomial_baseline(&y, param.round().clamp(1.0, 8.0) as usize, 10)
         }
+        BaselineMethod::AirPls => crate::advanced_filters::airpls_baseline(&y, param.max(10.0), 25)
+            .unwrap_or_else(|_| vec![0.0; y.len()]),
+        BaselineMethod::Bernstein => crate::advanced_filters::bernstein_baseline(
+            &y,
+            param.round().clamp(1.0, 12.0) as usize,
+            15,
+            2.5,
+        )
+        .unwrap_or_else(|_| vec![0.0; y.len()]),
     };
     if !bl.iter().all(|v| v.is_finite()) {
         return sig.clone();

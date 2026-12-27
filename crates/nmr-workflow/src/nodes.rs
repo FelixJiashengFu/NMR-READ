@@ -1,6 +1,12 @@
-use nmr_core::{PeakList, QualityMetrics, Signal1D, Signal2D};
+use nmr_core::{
+    DeconvResult, DynamicsFitResult, DynamicsModel, JournalFormat, JournalStyle, LineshapeKind,
+    MultipletReport, PeakList, QuadratureMode, QualityMetrics, Signal1D, Signal2D,
+    parse_solvent_id,
+};
+use nmr_dsp::compare::NormMode;
 use nmr_dsp::{
-    ApodizationConfig, BaselineMethod, CadzowConfig, SyntheticPreset, ThresholdMode, WaveletConfig,
+    ApodizationConfig, BaselineMethod, CadzowConfig, LpDirection, LpMethod, NusAlgorithm,
+    RootFixMode, SolventSuppressMethod, SyntheticPreset, ThresholdMode, WaveletConfig,
     WaveletFamily, WindowType,
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +44,48 @@ impl IntensityScale {
     }
 }
 
+/// 2D plot visualization mode (raster heatmap, vector iso-contours, or hybrid overlay).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum Plot2DMode {
+    #[default]
+    Heatmap,
+    Contour,
+    Hybrid,
+}
+
+impl Plot2DMode {
+    pub const ALL: [Self; 3] = [Self::Heatmap, Self::Contour, Self::Hybrid];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Heatmap => "Heatmap",
+            Self::Contour => "Contour",
+            Self::Hybrid => "Hybrid",
+        }
+    }
+}
+
+/// Built-in synthetic pseudo-2D relaxation / diffusion array generator model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum SyntheticPseudo2DKind {
+    #[default]
+    T1InversionRecovery,
+    T2Cpmg,
+    Dosy,
+}
+
+impl SyntheticPseudo2DKind {
+    pub const ALL: [Self; 3] = [Self::T1InversionRecovery, Self::T2Cpmg, Self::Dosy];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::T1InversionRecovery => "T1 Inversion Recovery",
+            Self::T2Cpmg => "T2 CPMG",
+            Self::Dosy => "DOSY (Stejskal-Tanner)",
+        }
+    }
+}
+
 fn default_ceil_pct() -> f64 {
     100.0
 }
@@ -46,12 +94,39 @@ fn default_opacity() -> f64 {
     1.0
 }
 
+fn default_contour_levels() -> usize {
+    12
+}
+
+fn default_contour_factor() -> f64 {
+    1.4
+}
+
+fn default_contour_floor_pct() -> f64 {
+    5.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_zf2() -> usize {
+    2
+}
+
+fn default_half_window_bins() -> usize {
+    2
+}
+
 /// Semantic data type carried across node graph wires.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PinKind {
     Signal1D,
     Signal2D,
     PeakList,
+    Deconvolution,
+    Multiplets,
+    Dynamics,
 }
 
 impl PinKind {
@@ -60,6 +135,9 @@ impl PinKind {
             PinKind::Signal1D => "1D signal",
             PinKind::Signal2D => "2D signal",
             PinKind::PeakList => "peak list",
+            PinKind::Deconvolution => "deconvolution",
+            PinKind::Multiplets => "multiplets",
+            PinKind::Dynamics => "dynamics fit",
         }
     }
 
@@ -68,6 +146,9 @@ impl PinKind {
             PinKind::Signal1D => "1D",
             PinKind::Signal2D => "2D",
             PinKind::PeakList => "PK",
+            PinKind::Deconvolution => "DC",
+            PinKind::Multiplets => "MP",
+            PinKind::Dynamics => "DY",
         }
     }
 
@@ -76,6 +157,9 @@ impl PinKind {
             PinKind::Signal1D => "circle",
             PinKind::Signal2D => "square",
             PinKind::PeakList => "triangle",
+            PinKind::Deconvolution => "star",
+            PinKind::Multiplets => "diamond",
+            PinKind::Dynamics => "hexagon",
         }
     }
 }
@@ -160,6 +244,11 @@ pub const PALETTE_NODES: &[NodeDescriptor] = &[
         title: "Synthetic 2D COSY",
         default_node: NmrNode::default_synthetic_2d_cosy,
     },
+    NodeDescriptor {
+        category: NodeCategory::Sources,
+        title: "Synthetic Pseudo-2D",
+        default_node: NmrNode::default_synthetic_pseudo_2d,
+    },
     // --- Conditioning ---
     NodeDescriptor {
         category: NodeCategory::Conditioning,
@@ -181,7 +270,17 @@ pub const PALETTE_NODES: &[NodeDescriptor] = &[
         title: "Zero Fill",
         default_node: NmrNode::default_zero_fill,
     },
-    // --- Denoising ---
+    NodeDescriptor {
+        category: NodeCategory::Conditioning,
+        title: "Linear Prediction (LP)",
+        default_node: NmrNode::default_linear_prediction,
+    },
+    NodeDescriptor {
+        category: NodeCategory::Conditioning,
+        title: "Solvent Suppression",
+        default_node: NmrNode::default_solvent_suppress,
+    },
+    // --- Denoising & Reconstruction ---
     NodeDescriptor {
         category: NodeCategory::Denoising,
         title: "Wavelet Denoise (SWT)",
@@ -197,6 +296,11 @@ pub const PALETTE_NODES: &[NodeDescriptor] = &[
         title: "Savitzky-Golay Smooth",
         default_node: NmrNode::default_savitzky_golay,
     },
+    NodeDescriptor {
+        category: NodeCategory::Denoising,
+        title: "NUS Reconstruction (IST)",
+        default_node: NmrNode::default_nus_reconstruct,
+    },
     // --- Transform & Spectral ---
     NodeDescriptor {
         category: NodeCategory::TransformAndSpectral,
@@ -210,6 +314,11 @@ pub const PALETTE_NODES: &[NodeDescriptor] = &[
     },
     NodeDescriptor {
         category: NodeCategory::TransformAndSpectral,
+        title: "Hilbert Transform",
+        default_node: NmrNode::default_hilbert_transform,
+    },
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
         title: "Phase Correction",
         default_node: NmrNode::default_phase_correct,
     },
@@ -217,6 +326,11 @@ pub const PALETTE_NODES: &[NodeDescriptor] = &[
         category: NodeCategory::TransformAndSpectral,
         title: "Baseline Correction",
         default_node: NmrNode::default_baseline_correct,
+    },
+    NodeDescriptor {
+        category: NodeCategory::TransformAndSpectral,
+        title: "Auto Reference (Solvent)",
+        default_node: NmrNode::default_auto_reference_1d,
     },
     NodeDescriptor {
         category: NodeCategory::TransformAndSpectral,
@@ -241,8 +355,28 @@ pub const PALETTE_NODES: &[NodeDescriptor] = &[
     },
     NodeDescriptor {
         category: NodeCategory::AnalysisAndOutput,
+        title: "Deconvolve 1D (GSD)",
+        default_node: NmrNode::default_deconvolve_1d,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "Multiplet Analysis",
+        default_node: NmrNode::default_multiplet_analyze,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "Compare Spectra",
+        default_node: NmrNode::default_compare_spectra,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
         title: "Compare SNR / SSIM",
         default_node: NmrNode::default_compare_metrics,
+    },
+    NodeDescriptor {
+        category: NodeCategory::AnalysisAndOutput,
+        title: "Dynamics Fit (T1/T2/DOSY)",
+        default_node: NmrNode::default_dynamics_fit,
     },
     NodeDescriptor {
         category: NodeCategory::AnalysisAndOutput,
@@ -274,6 +408,11 @@ pub enum NmrNode {
         cols: usize,
         noise_sigma: f64,
         seed: u64,
+        #[serde(default)]
+        quadrature_mode: Option<QuadratureMode>,
+    },
+    SyntheticPseudo2D {
+        model: SyntheticPseudo2DKind,
     },
     LoadedDataset1D {
         dataset_key: String,
@@ -295,9 +434,24 @@ pub enum NmrNode {
     },
     ZeroFill {
         multiplier: usize,
+        #[serde(default)]
+        target_len: Option<usize>,
+    },
+    LinearPrediction {
+        method: LpMethod,
+        direction: LpDirection,
+        order: usize,
+        predict_points: usize,
+        #[serde(default)]
+        root_fix: RootFixMode,
+        #[serde(default = "default_true")]
+        replace_initial: bool,
+    },
+    SolventSuppress {
+        method: SolventSuppressMethod,
     },
 
-    // --- Denoising ---
+    // --- Denoising & Reconstruction ---
     WaveletDenoise {
         config: WaveletConfig,
     },
@@ -308,12 +462,26 @@ pub enum NmrNode {
         half_window: usize,
         poly_order: usize,
     },
+    NusReconstruct {
+        algorithm: NusAlgorithm,
+        full_points: usize,
+        max_iter: usize,
+        threshold_factor: f64,
+        #[serde(default = "default_zf2")]
+        zero_fill_factor: usize,
+        #[serde(default = "default_true")]
+        half_first_point: bool,
+    },
 
     // --- Transform & Frequency Domain ---
     Fft1D {
         half_first_point: bool,
     },
     Ifft1D,
+    HilbertTransform {
+        #[serde(default)]
+        exact: bool,
+    },
     PhaseCorrect {
         phi0_deg: f64,
         phi1_deg: f64,
@@ -323,11 +491,31 @@ pub enum NmrNode {
     },
     BaselineCorrect {
         method: BaselineMethod,
-        lambda_exp: f64, // 10^lambda_exp for arPLS, or degree for Poly
+        lambda_exp: f64, // 10^lambda_exp for arPLS/airPLS
         poly_degree: usize,
+    },
+    AutoReference1D {
+        solvent: String,
+        search_window_ppm: f64,
     },
     Fft2D {
         transform_f1: bool,
+        #[serde(default)]
+        quadrature_mode: Option<QuadratureMode>,
+        #[serde(default)]
+        f2_p0_deg: f64,
+        #[serde(default)]
+        f2_p1_deg: f64,
+        #[serde(default)]
+        f1_p0_deg: f64,
+        #[serde(default)]
+        f1_p1_deg: f64,
+        #[serde(default)]
+        f2_zero_fill: usize,
+        #[serde(default)]
+        f1_zero_fill: usize,
+        #[serde(default)]
+        remove_df_f2: bool,
     },
 
     Reference1D {
@@ -347,8 +535,33 @@ pub enum NmrNode {
         min_separation_pts: usize,
         use_magnitude: bool,
     },
+    Deconvolve1D {
+        lineshape: LineshapeKind,
+        snr_threshold: f64,
+        detect_shoulders: bool,
+        max_peaks: usize,
+    },
+    MultipletAnalyze {
+        max_j_hz: f64,
+        style: JournalStyle,
+        #[serde(default)]
+        format: JournalFormat,
+        #[serde(default)]
+        solvent: Option<String>,
+    },
+    CompareSpectra {
+        norm_mode: NormMode,
+        difference: bool,
+    },
     CompareMetrics {
         label: String,
+    },
+    DynamicsFit {
+        model: DynamicsModel,
+        #[serde(default)]
+        peak_ppms: Vec<f64>,
+        #[serde(default = "default_half_window_bins")]
+        half_window_bins: usize,
     },
     SpectrumPlot1D {
         label: String,
@@ -369,6 +582,16 @@ pub enum NmrNode {
         scale: IntensityScale,
         #[serde(default = "default_opacity")]
         opacity: f64,
+        #[serde(default)]
+        view_mode: Plot2DMode,
+        #[serde(default = "default_contour_levels")]
+        contour_levels: usize,
+        #[serde(default = "default_contour_factor")]
+        contour_factor: f64,
+        #[serde(default = "default_contour_floor_pct")]
+        contour_floor_pct: f64,
+        #[serde(default = "default_true")]
+        show_projections: bool,
     },
 }
 
@@ -377,24 +600,34 @@ impl NmrNode {
         match self {
             NmrNode::Synthetic1D { .. } => "Synthetic 1D FID",
             NmrNode::Synthetic2DCosy { .. } => "Synthetic 2D COSY",
+            NmrNode::SyntheticPseudo2D { .. } => "Synthetic Pseudo-2D",
             NmrNode::LoadedDataset1D { .. } => "Loaded 1D Dataset",
             NmrNode::LoadedDataset2D { .. } => "Loaded 2D Dataset",
             NmrNode::RemoveDigitalFilter { .. } => "Digital Filter Removal",
             NmrNode::DcOffset { .. } => "DC Offset Removal",
             NmrNode::Apodization { .. } => "Apodization Window",
             NmrNode::ZeroFill { .. } => "Zero Fill",
+            NmrNode::LinearPrediction { .. } => "Linear Prediction (LP)",
+            NmrNode::SolventSuppress { .. } => "Solvent Suppression",
             NmrNode::WaveletDenoise { .. } => "Wavelet Denoise (SWT)",
             NmrNode::CadzowDenoise { .. } => "Cadzow Hankel SVD",
             NmrNode::SavitzkyGolay { .. } => "Savitzky-Golay Smooth",
+            NmrNode::NusReconstruct { .. } => "NUS Reconstruction (IST)",
             NmrNode::Fft1D { .. } => "1D FFT",
             NmrNode::Ifft1D => "1D Inverse FFT",
+            NmrNode::HilbertTransform { .. } => "Hilbert Transform",
             NmrNode::PhaseCorrect { .. } => "Phase Correction",
             NmrNode::BaselineCorrect { .. } => "Baseline Correction",
+            NmrNode::AutoReference1D { .. } => "Auto Reference (Solvent)",
             NmrNode::Fft2D { .. } => "2D FFT",
             NmrNode::Reference1D { .. } => "Reference 1D Spectrum",
             NmrNode::Trace2D { .. } => "2D Slice / Projection",
             NmrNode::PeakPick { .. } => "Peak Picking",
+            NmrNode::Deconvolve1D { .. } => "Deconvolve 1D (GSD)",
+            NmrNode::MultipletAnalyze { .. } => "Multiplet Analysis",
+            NmrNode::CompareSpectra { .. } => "Compare Spectra",
             NmrNode::CompareMetrics { .. } => "Compare SNR / SSIM",
+            NmrNode::DynamicsFit { .. } => "Dynamics Fit (T1/T2/DOSY)",
             NmrNode::SpectrumPlot1D { .. } => "1D Spectrum Plot",
             NmrNode::HeatmapPlot2D { .. } => "2D Heatmap Plot",
         }
@@ -404,6 +637,10 @@ impl NmrNode {
         const NONE: &[PinSpec] = &[];
         const SIGNAL_1D: &[PinSpec] = &[PinSpec::required("Signal", PinKind::Signal1D)];
         const MATRIX_2D: &[PinSpec] = &[PinSpec::required("2D Matrix", PinKind::Signal2D)];
+        const TWO_SIGNALS_1D: &[PinSpec] = &[
+            PinSpec::required("Spectrum A", PinKind::Signal1D),
+            PinSpec::required("Spectrum B", PinKind::Signal1D),
+        ];
         const COMPARE_METRICS: &[PinSpec] = &[
             PinSpec::required("Test", PinKind::Signal1D),
             PinSpec::optional("Reference", PinKind::Signal1D),
@@ -416,24 +653,34 @@ impl NmrNode {
         match self {
             NmrNode::Synthetic1D { .. }
             | NmrNode::Synthetic2DCosy { .. }
+            | NmrNode::SyntheticPseudo2D { .. }
             | NmrNode::LoadedDataset1D { .. }
             | NmrNode::LoadedDataset2D { .. } => NONE,
             NmrNode::RemoveDigitalFilter { .. }
             | NmrNode::DcOffset { .. }
             | NmrNode::Apodization { .. }
             | NmrNode::ZeroFill { .. }
+            | NmrNode::LinearPrediction { .. }
+            | NmrNode::SolventSuppress { .. }
             | NmrNode::WaveletDenoise { .. }
             | NmrNode::CadzowDenoise { .. }
             | NmrNode::SavitzkyGolay { .. }
             | NmrNode::Fft1D { .. }
             | NmrNode::Ifft1D
+            | NmrNode::HilbertTransform { .. }
             | NmrNode::Reference1D { .. }
+            | NmrNode::AutoReference1D { .. }
             | NmrNode::PhaseCorrect { .. }
             | NmrNode::BaselineCorrect { .. }
-            | NmrNode::PeakPick { .. } => SIGNAL_1D,
-            NmrNode::Trace2D { .. } | NmrNode::Fft2D { .. } | NmrNode::HeatmapPlot2D { .. } => {
-                MATRIX_2D
-            }
+            | NmrNode::PeakPick { .. }
+            | NmrNode::Deconvolve1D { .. }
+            | NmrNode::MultipletAnalyze { .. } => SIGNAL_1D,
+            NmrNode::NusReconstruct { .. }
+            | NmrNode::Trace2D { .. }
+            | NmrNode::Fft2D { .. }
+            | NmrNode::DynamicsFit { .. }
+            | NmrNode::HeatmapPlot2D { .. } => MATRIX_2D,
+            NmrNode::CompareSpectra { .. } => TWO_SIGNALS_1D,
             NmrNode::CompareMetrics { .. } => COMPARE_METRICS,
             NmrNode::SpectrumPlot1D { .. } => SPECTRUM_PLOT_1D,
         }
@@ -448,18 +695,28 @@ impl NmrNode {
             | NmrNode::DcOffset { .. }
             | NmrNode::Apodization { .. }
             | NmrNode::ZeroFill { .. }
+            | NmrNode::LinearPrediction { .. }
+            | NmrNode::SolventSuppress { .. }
             | NmrNode::WaveletDenoise { .. }
             | NmrNode::CadzowDenoise { .. }
             | NmrNode::SavitzkyGolay { .. }
             | NmrNode::Fft1D { .. }
             | NmrNode::Ifft1D
+            | NmrNode::HilbertTransform { .. }
             | NmrNode::Reference1D { .. }
+            | NmrNode::AutoReference1D { .. }
             | NmrNode::PhaseCorrect { .. }
-            | NmrNode::BaselineCorrect { .. } => &[("Signal", PinKind::Signal1D)],
+            | NmrNode::BaselineCorrect { .. }
+            | NmrNode::CompareSpectra { .. } => &[("Signal", PinKind::Signal1D)],
             NmrNode::Synthetic2DCosy { .. }
+            | NmrNode::SyntheticPseudo2D { .. }
             | NmrNode::LoadedDataset2D { .. }
+            | NmrNode::NusReconstruct { .. }
             | NmrNode::Fft2D { .. } => &[("2D Matrix", PinKind::Signal2D)],
             NmrNode::PeakPick { .. } => &[("Peaks", PinKind::PeakList)],
+            NmrNode::Deconvolve1D { .. } => &[("Deconvolution", PinKind::Deconvolution)],
+            NmrNode::MultipletAnalyze { .. } => &[("Multiplets", PinKind::Multiplets)],
+            NmrNode::DynamicsFit { .. } => &[("Dynamics", PinKind::Dynamics)],
             NmrNode::CompareMetrics { .. }
             | NmrNode::SpectrumPlot1D { .. }
             | NmrNode::HeatmapPlot2D { .. } => &[],
@@ -477,49 +734,97 @@ impl NmrNode {
                 carrier_ppm,
                 noise_sigma,
                 ..
-            } => {
-                if *points == 0 {
-                    Some("Invalid parameters: point count is 0".into())
-                } else if !sf_mhz.is_finite() || *sf_mhz <= 0.0 {
-                    Some(format!(
-                        "Invalid parameters: spectrometer frequency {sf_mhz} MHz must be finite and > 0"
-                    ))
-                } else if !sw_ppm.is_finite() || *sw_ppm <= 0.0 {
-                    Some(format!(
-                        "Invalid parameters: sweep width {sw_ppm} ppm must be finite and > 0"
-                    ))
-                } else if !(sw_ppm * sf_mhz).is_finite() || (sw_ppm * sf_mhz) <= 0.0 {
-                    Some(format!(
-                        "Invalid parameters: sweep width {sw_ppm} ppm at {sf_mhz} MHz must yield a finite positive Hz width"
-                    ))
-                } else if !carrier_ppm.is_finite() {
-                    Some(format!(
-                        "Invalid parameters: carrier {carrier_ppm} ppm must be finite"
-                    ))
-                } else if !noise_sigma.is_finite() || *noise_sigma < 0.0 {
-                    Some(format!(
-                        "Invalid parameters: noise sigma {noise_sigma} must be finite and >= 0"
-                    ))
-                } else {
-                    None
-                }
-            }
+            } => validate_synthetic_1d(*points, *sf_mhz, *sw_ppm, *carrier_ppm, *noise_sigma),
             NmrNode::Synthetic2DCosy { rows, cols, .. } if *rows == 0 || *cols == 0 => Some(
                 format!("Invalid parameters: 2D size is {rows}x{cols} (rows and cols must be > 0)"),
             ),
             NmrNode::BaselineCorrect {
-                method: BaselineMethod::ArPls,
+                method: BaselineMethod::ArPls | BaselineMethod::AirPls,
                 lambda_exp,
                 ..
             } if !lambda_exp.is_finite() || !(0.0..=15.0).contains(lambda_exp) => Some(format!(
                 "Invalid parameters: log10(lambda) is {lambda_exp} (must be finite and within 0..=15)"
             )),
             NmrNode::BaselineCorrect {
-                method: BaselineMethod::Polynomial,
+                method: BaselineMethod::Polynomial | BaselineMethod::Bernstein,
                 poly_degree,
                 ..
             } if *poly_degree == 0 => {
                 Some("Invalid parameters: polynomial degree is 0 (must be >= 1)".into())
+            }
+            NmrNode::Fft2D {
+                f2_p0_deg,
+                f2_p1_deg,
+                f1_p0_deg,
+                f1_p1_deg,
+                ..
+            } if ![f2_p0_deg, f2_p1_deg, f1_p0_deg, f1_p1_deg]
+                .into_iter()
+                .all(|v| v.is_finite()) =>
+            {
+                Some("Invalid parameters: 2D phase angles must be finite".into())
+            }
+            NmrNode::LinearPrediction {
+                method,
+                order,
+                predict_points,
+                ..
+            } => validate_lp_params(*method, *order, *predict_points),
+            NmrNode::NusReconstruct {
+                max_iter,
+                threshold_factor,
+                ..
+            } => validate_nus_params(*max_iter, *threshold_factor),
+            NmrNode::SolventSuppress { method } => validate_solvent_suppress(method),
+            NmrNode::AutoReference1D {
+                solvent,
+                search_window_ppm,
+            } => validate_auto_ref(solvent, *search_window_ppm),
+            NmrNode::Deconvolve1D {
+                snr_threshold,
+                max_peaks,
+                ..
+            } if !snr_threshold.is_finite() || *snr_threshold < 0.0 || *max_peaks == 0 => Some(
+                "Invalid parameters: deconvolution requires finite SNR >= 0 and max_peaks >= 1"
+                    .into(),
+            ),
+            NmrNode::MultipletAnalyze { max_j_hz, .. }
+                if !max_j_hz.is_finite() || *max_j_hz <= 0.0 =>
+            {
+                Some(format!(
+                    "Invalid parameters: max J coupling {max_j_hz} Hz must be finite and > 0"
+                ))
+            }
+            NmrNode::CompareSpectra {
+                norm_mode: NormMode::RefWindow { ppm_high, ppm_low },
+                ..
+            } if !ppm_high.is_finite()
+                || !ppm_low.is_finite()
+                || (ppm_high - ppm_low).abs() <= 0.0 =>
+            {
+                Some(
+                    "Invalid parameters: reference window ppm bounds must be finite and distinct"
+                        .into(),
+                )
+            }
+            NmrNode::DynamicsFit { peak_ppms, .. } if peak_ppms.iter().any(|v| !v.is_finite()) => {
+                Some("Invalid parameters: dynamics peak_ppms must all be finite".into())
+            }
+            NmrNode::HeatmapPlot2D {
+                contour_levels,
+                contour_factor,
+                contour_floor_pct,
+                ..
+            } if *contour_levels == 0
+                || !contour_factor.is_finite()
+                || *contour_factor <= 1.0
+                || !contour_floor_pct.is_finite()
+                || !(0.0..100.0).contains(contour_floor_pct) =>
+            {
+                Some(
+                    "Invalid parameters: contour levels >= 1, factor > 1.0, floor in [0, 100)"
+                        .into(),
+                )
             }
             _ => None,
         }
@@ -543,6 +848,13 @@ impl NmrNode {
             cols: 128,
             noise_sigma: 0.05,
             seed: 12,
+            quadrature_mode: None,
+        }
+    }
+
+    pub fn default_synthetic_pseudo_2d() -> Self {
+        Self::SyntheticPseudo2D {
+            model: SyntheticPseudo2DKind::T1InversionRecovery,
         }
     }
 
@@ -570,7 +882,27 @@ impl NmrNode {
     }
 
     pub fn default_zero_fill() -> Self {
-        Self::ZeroFill { multiplier: 2 }
+        Self::ZeroFill {
+            multiplier: 2,
+            target_len: None,
+        }
+    }
+
+    pub fn default_linear_prediction() -> Self {
+        Self::LinearPrediction {
+            method: LpMethod::Burg,
+            direction: LpDirection::Forward,
+            order: 16,
+            predict_points: 64,
+            root_fix: RootFixMode::Reflect,
+            replace_initial: true,
+        }
+    }
+
+    pub fn default_solvent_suppress() -> Self {
+        Self::SolventSuppress {
+            method: SolventSuppressMethod::default(),
+        }
     }
 
     pub fn default_wavelet() -> Self {
@@ -601,6 +933,17 @@ impl NmrNode {
         }
     }
 
+    pub fn default_nus_reconstruct() -> Self {
+        Self::NusReconstruct {
+            algorithm: NusAlgorithm::IstS,
+            full_points: 0,
+            max_iter: 200,
+            threshold_factor: 0.98,
+            zero_fill_factor: 2,
+            half_first_point: true,
+        }
+    }
+
     pub fn default_fft_1d() -> Self {
         Self::Fft1D {
             half_first_point: true,
@@ -609,6 +952,10 @@ impl NmrNode {
 
     pub fn default_ifft_1d() -> Self {
         Self::Ifft1D
+    }
+
+    pub fn default_hilbert_transform() -> Self {
+        Self::HilbertTransform { exact: false }
     }
 
     pub fn default_phase_correct() -> Self {
@@ -629,8 +976,25 @@ impl NmrNode {
         }
     }
 
+    pub fn default_auto_reference_1d() -> Self {
+        Self::AutoReference1D {
+            solvent: "CDCl3".into(),
+            search_window_ppm: 0.5,
+        }
+    }
+
     pub fn default_fft_2d() -> Self {
-        Self::Fft2D { transform_f1: true }
+        Self::Fft2D {
+            transform_f1: true,
+            quadrature_mode: None,
+            f2_p0_deg: 0.0,
+            f2_p1_deg: 0.0,
+            f1_p0_deg: 0.0,
+            f1_p1_deg: 0.0,
+            f2_zero_fill: 0,
+            f1_zero_fill: 0,
+            remove_df_f2: false,
+        }
     }
 
     pub fn default_reference_1d() -> Self {
@@ -657,9 +1021,42 @@ impl NmrNode {
         }
     }
 
+    pub fn default_deconvolve_1d() -> Self {
+        Self::Deconvolve1D {
+            lineshape: LineshapeKind::PseudoVoigt,
+            snr_threshold: 5.0,
+            detect_shoulders: true,
+            max_peaks: 128,
+        }
+    }
+
+    pub fn default_multiplet_analyze() -> Self {
+        Self::MultipletAnalyze {
+            max_j_hz: 18.0,
+            style: JournalStyle::Acs,
+            format: JournalFormat::PlainText,
+            solvent: None,
+        }
+    }
+
+    pub fn default_compare_spectra() -> Self {
+        Self::CompareSpectra {
+            norm_mode: NormMode::MaxAbs,
+            difference: true,
+        }
+    }
+
     pub fn default_compare_metrics() -> Self {
         Self::CompareMetrics {
             label: "Comparison".into(),
+        }
+    }
+
+    pub fn default_dynamics_fit() -> Self {
+        Self::DynamicsFit {
+            model: DynamicsModel::T1InversionRecovery,
+            peak_ppms: Vec::new(),
+            half_window_bins: 2,
         }
     }
 
@@ -683,8 +1080,124 @@ impl NmrNode {
             ceil_pct: 100.0,
             scale: IntensityScale::Linear,
             opacity: 1.0,
+            view_mode: Plot2DMode::Heatmap,
+            contour_levels: 12,
+            contour_factor: 1.4,
+            contour_floor_pct: 5.0,
+            show_projections: true,
         }
     }
+}
+
+fn validate_synthetic_1d(
+    points: usize,
+    sf_mhz: f64,
+    sw_ppm: f64,
+    carrier_ppm: f64,
+    noise_sigma: f64,
+) -> Option<String> {
+    if points == 0 {
+        Some("Invalid parameters: point count is 0".into())
+    } else if !sf_mhz.is_finite() || sf_mhz <= 0.0 {
+        Some(format!(
+            "Invalid parameters: spectrometer frequency {sf_mhz} MHz must be finite and > 0"
+        ))
+    } else if !sw_ppm.is_finite() || sw_ppm <= 0.0 {
+        Some(format!(
+            "Invalid parameters: sweep width {sw_ppm} ppm must be finite and > 0"
+        ))
+    } else if !(sw_ppm * sf_mhz).is_finite() || (sw_ppm * sf_mhz) <= 0.0 {
+        Some(format!(
+            "Invalid parameters: sweep width {sw_ppm} ppm at {sf_mhz} MHz must yield a finite positive Hz width"
+        ))
+    } else if !carrier_ppm.is_finite() {
+        Some(format!(
+            "Invalid parameters: carrier {carrier_ppm} ppm must be finite"
+        ))
+    } else if !noise_sigma.is_finite() || noise_sigma < 0.0 {
+        Some(format!(
+            "Invalid parameters: noise sigma {noise_sigma} must be finite and >= 0"
+        ))
+    } else {
+        None
+    }
+}
+
+fn validate_lp_params(method: LpMethod, order: usize, predict_points: usize) -> Option<String> {
+    if order == 0 {
+        return Some("Invalid parameters: LP order must be >= 1".into());
+    }
+    if predict_points == 0 {
+        return Some("Invalid parameters: LP predict_points must be >= 1".into());
+    }
+    if let LpMethod::Svd { tol, .. } = method
+        && (!tol.is_finite() || tol < 0.0)
+    {
+        return Some(format!(
+            "Invalid parameters: SVD LP tolerance {tol} must be finite and >= 0"
+        ));
+    }
+    None
+}
+
+fn validate_nus_params(max_iter: usize, threshold_factor: f64) -> Option<String> {
+    if max_iter == 0 {
+        return Some("Invalid parameters: NUS max_iter must be >= 1".into());
+    }
+    if !threshold_factor.is_finite() || threshold_factor <= 0.5 || threshold_factor >= 1.0 {
+        return Some(format!(
+            "Invalid parameters: NUS threshold_factor {threshold_factor} must be in (0.5, 1.0)"
+        ));
+    }
+    None
+}
+
+fn validate_solvent_suppress(method: &SolventSuppressMethod) -> Option<String> {
+    match method {
+        SolventSuppressMethod::TimeDomain { offset_hz, .. } if !offset_hz.is_finite() => {
+            Some("Invalid parameters: solvent offset_hz must be finite".into())
+        }
+        SolventSuppressMethod::WhittakerGap {
+            center_ppm,
+            half_width_ppm,
+            lambda,
+        } if !center_ppm.is_finite()
+            || !half_width_ppm.is_finite()
+            || *half_width_ppm <= 0.0
+            || !lambda.is_finite()
+            || *lambda <= 0.0 =>
+        {
+            Some("Invalid parameters: Whittaker gap requires finite center_ppm, half_width_ppm > 0, and lambda > 0".into())
+        }
+        SolventSuppressMethod::Hlsvd {
+            rank,
+            freq_low_hz,
+            freq_high_hz,
+            hankel_len,
+        } if *rank == 0
+            || *hankel_len < 4
+            || !freq_low_hz.is_finite()
+            || !freq_high_hz.is_finite()
+            || freq_low_hz >= freq_high_hz =>
+        {
+            Some("Invalid parameters: HLSVD requires rank >= 1, hankel_len >= 4, and finite freq_low_hz < freq_high_hz".into())
+        }
+        _ => None,
+    }
+}
+
+fn validate_auto_ref(solvent: &str, search_window_ppm: f64) -> Option<String> {
+    if !search_window_ppm.is_finite() || search_window_ppm <= 0.0 {
+        return Some(format!(
+            "Invalid parameters: search window {search_window_ppm} ppm must be finite and > 0"
+        ));
+    }
+    if parse_solvent_id(solvent).is_none() {
+        return Some(format!(
+            "Invalid parameters: unrecognized solvent '{solvent}' (try CDCl3, DMSO-d6, D2O, CD3OD, Acetone-d6, C6D6, CD3CN, CD2Cl2, THF-d8, Toluene-d8, TMS, DSS)"
+        ));
+    }
+    None
 }
 
 /// Runtime evaluated output value stored per graph node (zero-copy `Arc` sharing).
@@ -693,6 +1206,9 @@ pub enum NodeOutput {
     D1(Arc<Signal1D>),
     D2(Arc<Signal2D>),
     Peaks(Arc<PeakList>),
+    Deconvolution(Arc<DeconvResult>),
+    Multiplets(Arc<MultipletReport>),
+    Dynamics(Arc<DynamicsFitResult>),
     Metrics(QualityMetrics),
     Plot1D {
         label: String,
@@ -713,15 +1229,22 @@ pub enum NodeOutput {
         ceil_pct: f64,
         scale: IntensityScale,
         opacity: f64,
+        view_mode: Plot2DMode,
+        contour_levels: usize,
+        contour_factor: f64,
+        contour_floor_pct: f64,
+        show_projections: bool,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowPreset {
-    EthanolDenoiseCompare,
     EthanolIntegration,
+    EthanolDenoiseCompare,
     PhaseAndBaseline,
     Cosy2D,
+    StatesTppi2D,
+    DynamicsPseudo2D,
 }
 
 #[cfg(test)]
@@ -732,32 +1255,42 @@ mod tests {
         match node {
             NmrNode::Synthetic1D { .. } => 0,
             NmrNode::Synthetic2DCosy { .. } => 1,
-            NmrNode::LoadedDataset1D { .. } => 2,
-            NmrNode::LoadedDataset2D { .. } => 3,
-            NmrNode::RemoveDigitalFilter { .. } => 4,
-            NmrNode::DcOffset { .. } => 5,
-            NmrNode::Apodization { .. } => 6,
-            NmrNode::ZeroFill { .. } => 7,
-            NmrNode::WaveletDenoise { .. } => 8,
-            NmrNode::CadzowDenoise { .. } => 9,
-            NmrNode::SavitzkyGolay { .. } => 10,
-            NmrNode::Fft1D { .. } => 11,
-            NmrNode::Ifft1D => 12,
-            NmrNode::PhaseCorrect { .. } => 13,
-            NmrNode::BaselineCorrect { .. } => 14,
-            NmrNode::Fft2D { .. } => 15,
-            NmrNode::Reference1D { .. } => 16,
-            NmrNode::Trace2D { .. } => 17,
-            NmrNode::PeakPick { .. } => 18,
-            NmrNode::CompareMetrics { .. } => 19,
-            NmrNode::SpectrumPlot1D { .. } => 20,
-            NmrNode::HeatmapPlot2D { .. } => 21,
+            NmrNode::SyntheticPseudo2D { .. } => 2,
+            NmrNode::LoadedDataset1D { .. } => 3,
+            NmrNode::LoadedDataset2D { .. } => 4,
+            NmrNode::RemoveDigitalFilter { .. } => 5,
+            NmrNode::DcOffset { .. } => 6,
+            NmrNode::Apodization { .. } => 7,
+            NmrNode::ZeroFill { .. } => 8,
+            NmrNode::LinearPrediction { .. } => 9,
+            NmrNode::SolventSuppress { .. } => 10,
+            NmrNode::WaveletDenoise { .. } => 11,
+            NmrNode::CadzowDenoise { .. } => 12,
+            NmrNode::SavitzkyGolay { .. } => 13,
+            NmrNode::NusReconstruct { .. } => 14,
+            NmrNode::Fft1D { .. } => 15,
+            NmrNode::Ifft1D => 16,
+            NmrNode::HilbertTransform { .. } => 17,
+            NmrNode::PhaseCorrect { .. } => 18,
+            NmrNode::BaselineCorrect { .. } => 19,
+            NmrNode::AutoReference1D { .. } => 20,
+            NmrNode::Fft2D { .. } => 21,
+            NmrNode::Reference1D { .. } => 22,
+            NmrNode::Trace2D { .. } => 23,
+            NmrNode::PeakPick { .. } => 24,
+            NmrNode::Deconvolve1D { .. } => 25,
+            NmrNode::MultipletAnalyze { .. } => 26,
+            NmrNode::CompareSpectra { .. } => 27,
+            NmrNode::CompareMetrics { .. } => 28,
+            NmrNode::DynamicsFit { .. } => 29,
+            NmrNode::SpectrumPlot1D { .. } => 30,
+            NmrNode::HeatmapPlot2D { .. } => 31,
         }
     }
 
     #[test]
     fn palette_descriptors_create_valid_nodes_with_matching_titles() {
-        assert_eq!(PALETTE_NODES.len(), 20);
+        assert_eq!(PALETTE_NODES.len(), 30);
         for entry in PALETTE_NODES {
             let node = (entry.default_node)();
             assert_eq!(
@@ -793,7 +1326,7 @@ mod tests {
             dataset_key: "cosy.ser".into(),
         });
 
-        let mut seen = [false; 22];
+        let mut seen = [false; 32];
         for node in &all_nodes {
             seen[variant_index(node)] = true;
             let json1 = serde_json::to_value(node).expect("serialize NmrNode");

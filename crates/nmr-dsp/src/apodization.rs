@@ -10,6 +10,10 @@ pub enum WindowType {
     SineBell,
     Hanning,
     Hamming,
+    /// Traficante resolution-enhancement matched window (`TRAF`).
+    Traficante,
+    /// Traficante SNR-enhanced matched window (`TRAFS`).
+    TraficanteSnr,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +40,61 @@ impl Default for ApodizationConfig {
     }
 }
 
+/// Compute the time-domain apodization envelope of length `n` with dwell time `dt`.
+pub fn compute_apodization_envelope(n: usize, dt: f64, cfg: &ApodizationConfig) -> Vec<f64> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let aq = ((n.saturating_sub(1)) as f64 * dt).max(1e-9);
+    let denom = (n.saturating_sub(1)).max(1) as f64;
+    let traf_a = if cfg.lb_hz.is_finite() && cfg.lb_hz.abs() > 0.0 {
+        (PI * cfg.lb_hz.abs()).min(60.0 / aq)
+    } else {
+        0.0
+    };
+    let traf_w0 = 1.0 / (1.0 + (-2.0 * traf_a * aq).exp());
+
+    (0..n)
+        .map(|i| {
+            let t = i as f64 * dt;
+            let frac = if n > 1 { i as f64 / denom } else { 0.0 };
+            match cfg.window {
+                WindowType::Exponential => (-PI * cfg.lb_hz * t).exp(),
+                WindowType::LorentzToGauss => {
+                    let t_max = cfg.gb_frac.clamp(0.01, 1.0) * aq;
+                    let a = PI * cfg.lb_hz.abs();
+                    let b = a / (2.0 * t_max);
+                    (a * t - b * t * t).exp()
+                }
+                WindowType::SineBell => {
+                    let s = cfg.sine_shift.clamp(0.0, 0.99);
+                    let arg = PI * (s + (1.0 - s) * frac);
+                    arg.sin().max(0.0).powf(cfg.sine_power.max(0.5))
+                }
+                WindowType::Hanning => 0.5 * (1.0 + (PI * frac).cos()),
+                WindowType::Hamming => 0.54 + 0.46 * (PI * frac).cos(),
+                WindowType::Traficante => {
+                    if n < 2 || traf_a == 0.0 {
+                        1.0
+                    } else {
+                        let e = (-traf_a * t).exp();
+                        let f = (-traf_a * (aq - t)).exp();
+                        (e / (e * e + f * f).max(1e-300)) / traf_w0
+                    }
+                }
+                WindowType::TraficanteSnr => {
+                    if n < 2 || traf_a == 0.0 {
+                        1.0
+                    } else {
+                        let arg = (2.0 * traf_a * (2.0 * t - aq)).clamp(-60.0, 60.0);
+                        1.0 / (1.0 + arg.exp())
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
 /// Apply a time-domain apodization window to a FID, returning the modified signal
 /// and the window envelope values (`Option<Vec<f64>>` stored for overlay plotting).
 pub fn apply_apodization(sig: &Signal1D, cfg: &ApodizationConfig) -> (Signal1D, Vec<f64>) {
@@ -49,37 +108,11 @@ pub fn apply_apodization(sig: &Signal1D, cfg: &ApodizationConfig) -> (Signal1D, 
         return (sig.clone(), vec![1.0; n]);
     }
     let dt = sig.meta.axis.dwell_time_s();
-    let aq = ((n - 1) as f64 * dt).max(1e-9);
-    let mut envelope = Vec::with_capacity(n);
+    let envelope = compute_apodization_envelope(n, dt, cfg);
     let mut out = sig.clone();
-
-    for (i, c) in out.data.iter_mut().enumerate() {
-        let t = i as f64 * dt;
-        let frac = if n > 1 {
-            i as f64 / (n - 1) as f64
-        } else {
-            0.0
-        };
-        let w = match cfg.window {
-            WindowType::Exponential => (-PI * cfg.lb_hz * t).exp(),
-            WindowType::LorentzToGauss => {
-                let t_max = cfg.gb_frac.clamp(0.01, 1.0) * aq;
-                let a = PI * cfg.lb_hz.abs();
-                let b = a / (2.0 * t_max);
-                (a * t - b * t * t).exp()
-            }
-            WindowType::SineBell => {
-                let s = cfg.sine_shift.clamp(0.0, 0.99);
-                let arg = PI * (s + (1.0 - s) * frac);
-                arg.sin().max(0.0).powf(cfg.sine_power.max(0.5))
-            }
-            WindowType::Hanning => 0.5 * (1.0 + (PI * frac).cos()),
-            WindowType::Hamming => 0.54 + 0.46 * (PI * frac).cos(),
-        };
-        envelope.push(w);
+    for (c, &w) in out.data.iter_mut().zip(envelope.iter()) {
         *c *= w;
     }
-
     (out, envelope)
 }
 
