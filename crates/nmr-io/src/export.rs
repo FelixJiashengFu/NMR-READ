@@ -1,5 +1,8 @@
 use crate::error::{NmrIoError, Result};
-use nmr_core::{AcquisitionParams, AxisMeta, Domain, NmrFormat, PeakList, Signal1D};
+use nmr_core::{
+    AcquisitionParams, AxisMeta, DeconvResult, Domain, LineshapeKind, Multiplet, NmrFormat,
+    PeakList, QnmrResult, Signal1D,
+};
 use num_complex::Complex64;
 use std::fmt::Write;
 
@@ -63,6 +66,76 @@ pub fn export_peaks_csv(peaks: &PeakList) -> String {
         );
     }
     out
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// Export deconvoluted lineshape components to CSV.
+pub fn export_deconv_csv(deconv: &DeconvResult) -> String {
+    let mut out = String::from(
+        "index,ppm,hz,height,fwhm_ppm,fwhm_hz,lorentzian_fraction,area,lineshape,is_shoulder,is_broad,label\n",
+    );
+    for (idx, p) in deconv.peaks.iter().enumerate() {
+        let shape = match p.kind {
+            LineshapeKind::Lorentzian => "Lorentzian",
+            LineshapeKind::Gaussian => "Gaussian",
+            LineshapeKind::PseudoVoigt => "PseudoVoigt",
+        };
+        let label = p.label.as_deref().map(csv_escape).unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "{idx},{:.6},{:.4},{:.6},{:.6},{:.4},{:.4},{:.6},{shape},{},{},{label}",
+            p.ppm,
+            p.hz,
+            p.height,
+            p.fwhm_ppm,
+            p.fwhm_hz,
+            p.lorentzian_fraction,
+            p.area,
+            p.is_shoulder,
+            p.is_broad
+        );
+    }
+    out
+}
+
+/// Export analyzed NMR multiplets (with scalar `J`-couplings) to CSV.
+pub fn export_multiplets_csv(multiplets: &[Multiplet]) -> String {
+    let mut out = String::from(
+        "index,center_ppm,ppm_high,ppm_low,multiplicity,j_hz,raw_integral,normalized_integral,peak_count,label\n",
+    );
+    for (idx, m) in multiplets.iter().enumerate() {
+        let js: Vec<String> = m
+            .couplings
+            .iter()
+            .map(|c| format!("{:.2}", c.j_hz))
+            .collect();
+        let j_str = js.join(";");
+        let mult = csv_escape(&m.multiplicity);
+        let label = m.label.as_deref().map(csv_escape).unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "{idx},{:.4},{:.4},{:.4},{mult},{j_str},{:.6},{:.4},{},{label}",
+            m.center_ppm,
+            m.ppm_high,
+            m.ppm_low,
+            m.raw_integral,
+            m.normalized_integral,
+            m.peak_ppms.len()
+        );
+    }
+    out
+}
+
+/// Export quantitative NMR (qNMR) purity and concentration results as pretty-printed JSON.
+pub fn export_qnmr_json(qnmr: &QnmrResult) -> Result<String> {
+    serde_json::to_string_pretty(qnmr).map_err(NmrIoError::Json)
 }
 
 /// Load a CSV/TSV spectrum or FID file (`x, real [, imag]`).
@@ -292,5 +365,71 @@ mod tests {
         for csv in ["ppm,real\n1,3\n2,\n3,4", "time_s,real\n0,0\n0.1,1\n0.25,2"] {
             assert!(load_csv_str("bad.csv", csv).is_err());
         }
+    }
+
+    #[test]
+    fn exports_deconv_multiplets_csv_and_qnmr_json() {
+        use nmr_core::{FittedPeak, JCoupling, QnmrWarning};
+        let deconv = DeconvResult {
+            peaks: vec![FittedPeak {
+                ppm: 3.72,
+                hz: 1860.0,
+                height: 10.0,
+                fwhm_ppm: 0.01,
+                fwhm_hz: 5.0,
+                lorentzian_fraction: 0.8,
+                area: 0.147,
+                kind: LineshapeKind::PseudoVoigt,
+                is_shoulder: false,
+                is_broad: false,
+                label: Some("CH2, \"alpha\"".into()),
+            }],
+            ..Default::default()
+        };
+        let d_csv = export_deconv_csv(&deconv);
+        assert!(d_csv.starts_with("index,ppm,hz,height,"));
+        assert!(d_csv.contains("PseudoVoigt,false,false,\"CH2, \"\"alpha\"\"\""));
+
+        let mults = vec![Multiplet {
+            center_ppm: 3.72,
+            ppm_high: 3.78,
+            ppm_low: 3.66,
+            multiplicity: "dd".into(),
+            couplings: vec![
+                JCoupling {
+                    j_hz: 14.2,
+                    multiplicity: "d".into(),
+                    count: 1,
+                },
+                JCoupling {
+                    j_hz: 7.1,
+                    multiplicity: "d".into(),
+                    count: 1,
+                },
+            ],
+            raw_integral: 200.0,
+            normalized_integral: 2.0,
+            peak_ppms: vec![3.74, 3.73, 3.71, 3.70],
+            label: Some("H-1".into()),
+        }];
+        let m_csv = export_multiplets_csv(&mults);
+        assert!(m_csv.starts_with("index,center_ppm,ppm_high,ppm_low,"));
+        assert!(m_csv.contains("dd,14.20;7.10,200.000000,2.0000,4,H-1"));
+
+        let qnmr = QnmrResult {
+            purity_percent: Some(99.12),
+            purity_uncertainty_percent: Some(0.25),
+            concentration_mm: Some(15.0),
+            concentration_uncertainty_mm: Some(0.08),
+            molar_ratio: 1.01,
+            per_region_purity_percent: vec![99.1, 99.14],
+            warnings: vec![QnmrWarning {
+                code: "OK".into(),
+                message: "Validated".into(),
+            }],
+        };
+        let json = export_qnmr_json(&qnmr).unwrap();
+        let back: QnmrResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, qnmr);
     }
 }

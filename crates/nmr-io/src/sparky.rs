@@ -69,6 +69,11 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
         let sf = r.read_f32()? as f64;
         let sw = r.read_f32()? as f64;
         let xmtr = r.read_f32()? as f64;
+        if !sf.is_finite() || !sw.is_finite() || !xmtr.is_finite() {
+            return Err(malformed(
+                "Non-finite axis calibration value in Sparky UCSF header".to_string(),
+            ));
+        }
         let _p0 = r.read_f32()?;
         let _p1 = r.read_f32()?;
         let _first_pt_scale = r.read_f32()?;
@@ -126,6 +131,11 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
                     let gr = tr * brow + r_in_tile;
                     let gc = tc * bcol + c_in_tile;
                     if gr < rows && gc < cols {
+                        if !val.is_finite() {
+                            return Err(malformed(
+                                "Non-finite intensity value in Sparky UCSF matrix".to_string(),
+                            ));
+                        }
                         matrix[gr * cols + gc] = Complex64::new(val, 0.0);
                     }
                 }
@@ -168,6 +178,137 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
         Domain::Frequency,
         meta,
     ))
+}
+
+/// Serialize a 2D [`Signal2D`] (real part) into a standard big-endian Sparky UCSF (`.ucsf`) file.
+///
+/// Writes the 180-byte global header, two 128-byte axis headers (F1 indirect then F2 direct),
+/// and the tiled big-endian `f32` matrix. Round-trips cleanly with [`load_ucsf_bytes`].
+pub fn write_sparky_2d(sig: &Signal2D) -> Result<Vec<u8>> {
+    let brow = sig.rows.clamp(1, 64);
+    let bcol = sig.cols.clamp(1, 64);
+    write_sparky_2d_with_tiles(sig, brow, bcol)
+}
+
+fn write_sparky_2d_with_tiles(sig: &Signal2D, brow: usize, bcol: usize) -> Result<Vec<u8>> {
+    let malformed = |detail: String| NmrIoError::Malformed {
+        format: "Sparky UCSF",
+        detail,
+    };
+    if sig.rows == 0 || sig.cols == 0 || brow == 0 || bcol == 0 {
+        return Err(malformed(
+            "Cannot serialize empty 2D matrix or zero tile size".into(),
+        ));
+    }
+    let expected = sig
+        .rows
+        .checked_mul(sig.cols)
+        .ok_or_else(|| malformed("2D matrix dimensions overflow".into()))?;
+    if sig.data.len() != expected {
+        return Err(malformed(format!(
+            "2D matrix length {} does not match {}x{}",
+            sig.data.len(),
+            sig.rows,
+            sig.cols
+        )));
+    }
+    if sig.rows > u32::MAX as usize || sig.cols > u32::MAX as usize {
+        return Err(malformed(
+            "2D matrix dimensions exceed UCSF u32 limit".into(),
+        ));
+    }
+
+    let f2 = &sig.meta.axis;
+    let f1 = sig.meta.indirect_axis.as_ref().unwrap_or(&sig.meta.axis);
+    let trows = sig.rows.div_ceil(brow);
+    let tcols = sig.cols.div_ceil(bcol);
+    let tile_words = trows
+        .checked_mul(brow)
+        .and_then(|v| v.checked_mul(tcols))
+        .and_then(|v| v.checked_mul(bcol))
+        .ok_or_else(|| malformed("UCSF tiled output size overflows".into()))?;
+    let total_bytes = 180usize
+        .checked_add(2 * 128)
+        .and_then(|v| v.checked_add(tile_words.checked_mul(4)?))
+        .ok_or_else(|| malformed("UCSF output buffer size overflows".into()))?;
+
+    let mut out = vec![0u8; 180 + 2 * 128];
+    out.reserve(total_bytes - out.len());
+
+    // 180-byte big-endian global header
+    out[0..8].copy_from_slice(b"UCSF NMR");
+    out[10] = 2; // naxis
+    out[11] = 1; // ncomponents (real)
+    out[12] = 0; // encoding (IEEE float32)
+    out[13] = 2; // version
+    out[14..22].copy_from_slice(b"NMR-READ");
+    write_fixed_ascii(&mut out[49..129], &sig.meta.title);
+
+    // Axis 0 (F1 indirect) at 180..308, Axis 1 (F2 direct) at 308..436
+    write_ucsf_axis_header(&mut out[180..308], f1, sig.rows, brow)?;
+    write_ucsf_axis_header(&mut out[308..436], f2, sig.cols, bcol)?;
+
+    // Tiled big-endian f32 matrix
+    for tr in 0..trows {
+        for tc in 0..tcols {
+            for r_in_tile in 0..brow {
+                for c_in_tile in 0..bcol {
+                    let gr = tr * brow + r_in_tile;
+                    let gc = tc * bcol + c_in_tile;
+                    let val = if gr < sig.rows && gc < sig.cols {
+                        let re = sig.data[gr * sig.cols + gc].re;
+                        let f = re as f32;
+                        if !re.is_finite() || !f.is_finite() {
+                            return Err(malformed(
+                                "Cannot serialize non-finite intensity to Sparky UCSF".into(),
+                            ));
+                        }
+                        f
+                    } else {
+                        0.0
+                    };
+                    out.extend_from_slice(&val.to_be_bytes());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn write_fixed_ascii(dst: &mut [u8], text: &str) {
+    let raw = text.as_bytes();
+    let n = raw.len().min(dst.len());
+    dst[..n].copy_from_slice(&raw[..n]);
+}
+
+fn write_ucsf_axis_header(
+    dst: &mut [u8],
+    axis: &AxisMeta,
+    npoints: usize,
+    bsize: usize,
+) -> Result<()> {
+    let xmtr = match axis.offset_ppm {
+        Some(o) => o - (npoints / 2) as f64 * axis.bin_width_ppm(npoints),
+        None => axis.carrier_ppm,
+    };
+    let sf = axis.spectrometer_freq_mhz as f32;
+    let sw = axis.spectral_width_hz as f32;
+    let xmtr_f32 = xmtr as f32;
+    if !sf.is_finite() || !sw.is_finite() || !xmtr_f32.is_finite() {
+        return Err(NmrIoError::Malformed {
+            format: "Sparky UCSF",
+            detail: "Non-finite axis calibration cannot be serialized".into(),
+        });
+    }
+    write_fixed_ascii(&mut dst[0..6], &axis.nucleus);
+    dst[8..12].copy_from_slice(&(npoints as u32).to_be_bytes());
+    dst[12..16].copy_from_slice(&(npoints as u32).to_be_bytes());
+    dst[16..20].copy_from_slice(&(bsize as u32).to_be_bytes());
+    dst[20..24].copy_from_slice(&sf.to_be_bytes());
+    dst[24..28].copy_from_slice(&sw.to_be_bytes());
+    dst[28..32].copy_from_slice(&xmtr_f32.to_be_bytes());
+    dst[40..44].copy_from_slice(&1.0f32.to_be_bytes()); // first_pt_scale
+    Ok(())
 }
 
 #[cfg(test)]
@@ -247,5 +388,76 @@ mod tests {
         // Dropping the final padding word truncates the stored tiles.
         let buf = make_ucsf(3, 3, 2, 2, &vals[..15]);
         assert!(load_ucsf_bytes("cosy.ucsf", &buf).is_err());
+    }
+
+    #[test]
+    fn sparky_rejects_non_finite_samples() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let buf = make_ucsf(2, 2, 2, 2, &[1.0, bad, 3.0, 4.0]);
+            assert!(load_ucsf_bytes("bad.ucsf", &buf).is_err());
+        }
+    }
+
+    #[test]
+    fn write_sparky_2d_roundtrips_including_partial_edge_tiles() {
+        let meta = AcquisitionParams {
+            title: "HSQC RoundTrip".into(),
+            format: NmrFormat::SparkyUcsf,
+            axis: AxisMeta {
+                nucleus: "1H".into(),
+                spectrometer_freq_mhz: 500.0,
+                spectral_width_hz: 5000.0,
+                offset_ppm: None,
+                carrier_ppm: 4.75,
+            },
+            indirect_axis: Some(AxisMeta {
+                nucleus: "13C".into(),
+                spectrometer_freq_mhz: 125.0,
+                spectral_width_hz: 20000.0,
+                offset_ppm: None,
+                carrier_ppm: 80.0,
+            }),
+            ..Default::default()
+        };
+        let vals: Vec<Complex64> = (0..15)
+            .map(|i| Complex64::new((i as f64) * 1.25 - 4.5, 0.0))
+            .collect();
+        let sig = Signal2D::new(
+            3,
+            5,
+            vals.clone(),
+            Domain::Frequency,
+            Domain::Frequency,
+            meta,
+        );
+
+        for bytes in [
+            write_sparky_2d(&sig).unwrap(),
+            write_sparky_2d_with_tiles(&sig, 2, 3).unwrap(),
+        ] {
+            let loaded = load_ucsf_bytes("rt.ucsf", &bytes).unwrap();
+            assert_eq!((loaded.rows, loaded.cols), (3, 5));
+            assert_eq!(loaded.meta.title, "HSQC RoundTrip");
+            assert_eq!(loaded.meta.axis.nucleus, "1H");
+            assert!((loaded.meta.axis.carrier_ppm - 4.75).abs() < 1e-5);
+            let f1 = loaded.meta.indirect_axis.as_ref().unwrap();
+            assert_eq!(f1.nucleus, "13C");
+            assert!((f1.spectrometer_freq_mhz - 125.0).abs() < 1e-4);
+            assert!((f1.carrier_ppm - 80.0).abs() < 1e-5);
+            for (got, exp) in loaded.data.iter().zip(&vals) {
+                assert!((got.re - exp.re).abs() < 1e-5);
+            }
+        }
+
+        // Non-finite input must be rejected by writer
+        let bad_sig = Signal2D::new(
+            1,
+            1,
+            vec![Complex64::new(f64::NAN, 0.0)],
+            Domain::Frequency,
+            Domain::Frequency,
+            AcquisitionParams::default(),
+        );
+        assert!(write_sparky_2d(&bad_sig).is_err());
     }
 }
