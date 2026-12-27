@@ -1,3 +1,5 @@
+mod command;
+pub(crate) mod export_helpers;
 mod inspector;
 mod io;
 mod layout;
@@ -10,7 +12,9 @@ use crate::engine::{
     EvalResults, evaluate_graph, evaluate_graph_incremental, register_loaded_dataset,
     snarl_to_workflow_graph, workflow_graph_to_snarl,
 };
-use crate::nodes::{NmrNode, NodeOutput, WorkflowPreset, build_preset_snarl};
+use crate::nodes::{
+    NmrNode, NodeOutput, SyntheticPseudo2DKind, WorkflowPreset, build_preset_snarl,
+};
 use crate::plot::PlotViewState;
 use egui_snarl::{NodeId, Snarl};
 use nmr_core::{Domain, Signal1D, Signal2D};
@@ -61,6 +65,7 @@ pub struct NmrReadApp {
     analysis: Analysis,
     pub(super) inspector: metadata::MetadataInspector,
     graph_inspector: inspector::GraphInspectorState,
+    pub(super) command_palette: command::CommandPalette,
     fit_canvas: bool,
     pending_pan: egui::Vec2,
     pending_zoom: f32,
@@ -87,6 +92,7 @@ impl Default for NmrReadApp {
             analysis,
             inspector: metadata::MetadataInspector::default(),
             graph_inspector: inspector::GraphInspectorState::default(),
+            command_palette: command::CommandPalette::default(),
             fit_canvas: true,
             pending_pan: egui::Vec2::ZERO,
             pending_zoom: 1.0,
@@ -506,6 +512,28 @@ impl NmrReadApp {
         })
     }
 
+    pub(super) fn first_visible_2d(&self) -> Option<Arc<Signal2D>> {
+        if self.analysis.page == Page::Explorer
+            && let Some(id) = self.analysis.plane
+        {
+            return match self.eval.outputs.get(&NodeId(id)) {
+                Some(NodeOutput::D2(s) | NodeOutput::Plot2D { matrix: s, .. })
+                    if s.f1_domain == Domain::Frequency && s.f2_domain == Domain::Frequency =>
+                {
+                    Some(Arc::clone(s))
+                }
+                _ => None,
+            };
+        }
+        first_by_node_id(&self.eval.outputs, |v| {
+            matches!(v, NodeOutput::Plot2D { visible: true, .. })
+        })
+        .and_then(|v| match v {
+            NodeOutput::Plot2D { matrix, .. } => Some(Arc::clone(matrix)),
+            _ => None,
+        })
+    }
+
     pub(super) fn first_peaks(&self) -> Option<&nmr_core::PeakList> {
         first_by_node_id(&self.eval.outputs, |v| matches!(v, NodeOutput::Peaks(_))).and_then(|v| {
             match v {
@@ -567,6 +595,133 @@ impl NmrReadApp {
         self.dirty = true;
     }
 
+    pub(super) fn apply_phase_to_branch(
+        &mut self,
+        node_id: usize,
+        phi0_deg: f64,
+        phi1_deg: f64,
+        pivot_frac: f64,
+    ) {
+        let anchor = NodeId(node_id);
+        let chain = command::upstream_chain(self, anchor);
+        if let Some(&phase_id) = chain
+            .iter()
+            .find(|&&id| matches!(self.snarl.get_node(id), Some(NmrNode::PhaseCorrect { .. })))
+            && let Some(NmrNode::PhaseCorrect {
+                phi0_deg: p0,
+                phi1_deg: p1,
+                pivot_frac: piv,
+                auto_entropy,
+                ..
+            }) = self.snarl.get_node_mut(phase_id)
+        {
+            if *auto_entropy {
+                *p0 = phi0_deg;
+                *p1 = phi1_deg;
+            } else {
+                *p0 += phi0_deg;
+                *p1 += phi1_deg;
+            }
+            *piv = pivot_frac;
+            *auto_entropy = false;
+            self.dirty = true;
+            self.status_msg = format!(
+                "Updated PhaseCorrect #{} (PH0={:.2}°, PH1={:.2}°, pivot={:.2})",
+                phase_id.0, *p0, *p1, *piv
+            );
+            return;
+        }
+        command::insert_or_splice_1d(
+            self,
+            anchor,
+            NmrNode::PhaseCorrect {
+                phi0_deg,
+                phi1_deg,
+                pivot_frac,
+                auto_entropy: false,
+                allow_first_order: true,
+            },
+        );
+        self.status_msg = format!(
+            "Applied PhaseCorrect (PH0={phi0_deg:.2}°, PH1={phi1_deg:.2}°, pivot={pivot_frac:.2})"
+        );
+    }
+
+    pub(super) fn apply_hilbert_to_branch(&mut self, node_id: usize) {
+        let anchor = NodeId(node_id);
+        command::insert_or_splice_1d(self, anchor, NmrNode::HilbertTransform { exact: false });
+        self.status_msg = "Inserted Hilbert Transform (ht) on active 1D branch".into();
+    }
+
+    pub(super) fn apply_auto_ref_to_branch(
+        &mut self,
+        node_id: usize,
+        solvent: String,
+        search_window_ppm: f64,
+    ) {
+        let anchor = NodeId(node_id);
+        let chain = command::upstream_chain(self, anchor);
+        if let Some(&ref_id) = chain.iter().find(|&&id| {
+            matches!(
+                self.snarl.get_node(id),
+                Some(NmrNode::AutoReference1D { .. })
+            )
+        }) && let Some(NmrNode::AutoReference1D {
+            solvent: s,
+            search_window_ppm: w,
+        }) = self.snarl.get_node_mut(ref_id)
+        {
+            *s = solvent.clone();
+            *w = search_window_ppm;
+            self.dirty = true;
+            self.status_msg = format!("Updated AutoReference1D #{} ({solvent})", ref_id.0);
+            return;
+        }
+        command::insert_or_splice_1d(
+            self,
+            anchor,
+            NmrNode::AutoReference1D {
+                solvent: solvent.clone(),
+                search_window_ppm,
+            },
+        );
+        self.status_msg = format!("Applied Solvent Auto-Reference ({solvent})");
+    }
+
+    pub(super) fn load_dynamics_demo(&mut self, kind: SyntheticPseudo2DKind) {
+        if let Some((existing_id, _)) = self
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n, NmrNode::SyntheticPseudo2D { model } if *model == kind))
+        {
+            self.analysis.select_dynamics_demo(kind, existing_id.0);
+            self.status_msg = format!("Selected {} demo (#{})", kind.label(), existing_id.0);
+            return;
+        }
+        let y = self
+            .snarl
+            .nodes_pos()
+            .map(|(p, _)| p.y + 240.0)
+            .fold(60.0, f32::max);
+        let id = self.snarl.insert_node(
+            egui::pos2(60.0, y),
+            NmrNode::SyntheticPseudo2D { model: kind },
+        );
+        self.analysis.select_dynamics_demo(kind, id.0);
+        self.dirty = true;
+        self.fit_canvas = true;
+        self.status_msg = format!("Loaded {} synthetic pseudo-2D demo", kind.label());
+    }
+
+    pub(super) fn run_command_line(&mut self, raw: &str, ctx: Option<&egui::Context>) {
+        match command::parse_command(raw)
+            .and_then(|parsed| command::execute_parsed_command(self, parsed, ctx))
+        {
+            Ok(msg) => self.status_msg = msg,
+            Err(err) => self.status_msg = format!("Error: {err}"),
+        }
+    }
+
     pub(super) fn refresh_graph(&mut self, ctx: &egui::Context) {
         evaluate_graph_incremental(
             &self.snarl,
@@ -578,6 +733,11 @@ impl NmrReadApp {
             .invalidate_changed(&self.snarl, &self.eval.changed_nodes);
         self.plot_state.textures_2d.retain(|id, _| {
             let node_id = NodeId(*id);
+            self.snarl.get_node(node_id).is_some()
+                && !self.eval.invalidated_textures_2d.contains(&node_id)
+        });
+        self.plot_state.contours_2d.retain(|id| {
+            let node_id = NodeId(id);
             self.snarl.get_node(node_id).is_some()
                 && !self.eval.invalidated_textures_2d.contains(&node_id)
         });

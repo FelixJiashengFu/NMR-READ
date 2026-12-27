@@ -351,3 +351,23 @@ fn vendor_bundle_rejects_ambiguous_multi_vendor_drop() {
     );
     assert_eq!(files.len(), 3, "files must remain untouched on ambiguity");
 }
+
+#[test]
+fn vendor_bundle_captures_bruker_pseudo2d_and_nus_sidecar_lists() {
+    let mut files = vec![
+        ("acqus".to_string(), b"##$TD= 8\n".to_vec()),
+        ("ser".to_string(), vec![0u8; 32]),
+        ("vdlist".to_string(), b"0.01\n0.1\n1.0\n".to_vec()),
+        ("vclist".to_string(), b"1\n2\n4\n".to_vec()),
+        ("difflist".to_string(), b"2.0\n10.0\n40.0\n".to_vec()),
+        ("nuslist".to_string(), b"0\n2\n5\n".to_vec()),
+        ("unrelated.csv".to_string(), b"ppm,real\n1,2\n".to_vec()),
+    ];
+    let tree = take_vendor_bundle(Path::new("bruker_dosy"), &mut files)
+        .expect("should group Bruker ser with pseudo-2D/NUS sidecars");
+    for name in ["acqus", "ser", "vdlist", "vclist", "difflist", "nuslist"] {
+        assert!(tree.contains(name), "missing sidecar '{name}'");
+    }
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "unrelated.csv");
+}

@@ -1,6 +1,7 @@
 pub mod a11y;
 mod analysis;
 pub mod app;
+pub mod contours;
 pub mod engine;
 pub mod nodes;
 pub mod plot;

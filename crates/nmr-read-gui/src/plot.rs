@@ -1,6 +1,7 @@
 use crate::a11y;
+use crate::contours::{ContourCache, draw_cached_contours};
 use crate::engine::EvalResults;
-use crate::nodes::NodeOutput;
+use crate::nodes::{NodeOutput, Plot2DMode};
 use crate::trace_cache::{TraceCache, TraceChannel, viewport_from_plot_memory};
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions, Ui};
 use egui_plot::{
@@ -8,6 +9,7 @@ use egui_plot::{
     PlotPoints, Points, Text,
 };
 use nmr_core::{AxisMeta, Domain, Peak, Signal1D, Signal2D};
+use nmr_dsp::contour::ContourOptions;
 use nmr_dsp::plane::{Polarity, estimate_noise_sigma};
 pub use nmr_workflow::IntensityScale;
 use std::collections::HashMap;
@@ -149,6 +151,7 @@ fn color_for_layer(palette_idx: usize, norm: f64, negative: bool) -> (u8, u8, u8
 #[derive(Default)]
 pub struct PlotViewState {
     pub(crate) textures_2d: HashMap<usize, (TextureCacheKey, TextureHandle)>,
+    pub(crate) contours_2d: ContourCache,
     pub(crate) noise_2d: HashMap<(usize, bool), f64>,
     pub(crate) traces_1d: TraceCache,
     pub active_tab: PlotTab,
@@ -324,6 +327,7 @@ fn resolve_peak_source(
 impl PlotViewState {
     pub fn clear_caches(&mut self) {
         self.textures_2d.clear();
+        self.contours_2d.clear();
         self.noise_2d.clear();
         self.traces_1d.clear();
     }
@@ -360,11 +364,15 @@ pub fn show_plot_dock(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState
             PlotTab::Spectrum1D,
             "📈 1D Spectrum / FID",
         );
-        ui.selectable_value(&mut state.active_tab, PlotTab::Matrix2D, "🟦 2D Heatmap");
+        ui.selectable_value(
+            &mut state.active_tab,
+            PlotTab::Matrix2D,
+            "🟦 2D Map / Contours",
+        );
         ui.selectable_value(
             &mut state.active_tab,
             PlotTab::PeaksAndMetrics,
-            "📊 Peaks & SNR Metrics",
+            "📊 Peaks & Analytics",
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.weak(format!("Eval: {:.2} ms", eval.total_ms));
@@ -677,6 +685,10 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
                 ceil_pct,
                 scale,
                 opacity,
+                view_mode,
+                contour_levels,
+                contour_factor,
+                contour_floor_pct,
                 ..
             } => Some((
                 id.0,
@@ -687,6 +699,10 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
                 *ceil_pct,
                 *scale,
                 *opacity,
+                *view_mode,
+                *contour_levels,
+                *contour_factor,
+                *contour_floor_pct,
             )),
             _ => None,
         })
@@ -725,11 +741,14 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     }
 
     ui.horizontal_wrapped(|ui| {
-        for (layer_idx, (id, label, _, _, _, _, scale, opacity)) in non_empty.iter().enumerate() {
+        for (layer_idx, (id, label, _, _, _, _, scale, opacity, view_mode, ..)) in
+            non_empty.iter().enumerate()
+        {
             let swatch = layer_swatch_color(layer_idx);
             ui.colored_label(swatch, "■");
             ui.small(format!(
-                "#{id} {label} ({}, {:.0}%)",
+                "#{id} {label} ({}, {}, {:.0}%)",
+                view_mode.label(),
                 scale.label(),
                 opacity.clamp(0.0, 1.0) * 100.0
             ));
@@ -740,32 +759,72 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     });
 
     let mut rendered_layers = Vec::with_capacity(non_empty.len());
+    let mut contour_ids = Vec::new();
     let mut hover_layers = Vec::with_capacity(non_empty.len());
 
-    for (layer_idx, &(id, label, matrix, use_mag, floor_pct, ceil_pct, scale, opacity)) in
-        non_empty.iter().enumerate()
-    {
-        let style = HeatmapStyle {
-            use_magnitude: use_mag,
+    for (
+        layer_idx,
+        &(
+            id,
+            label,
+            matrix,
+            use_mag,
             floor_pct,
             ceil_pct,
             scale,
             opacity,
-            palette_idx: layer_idx,
-        };
-        let cache_key = style.cache_key();
-        let tex_id = match state.textures_2d.get(&id) {
-            Some((k, handle)) if *k == cache_key => handle.id(),
-            _ => {
-                let img = build_2d_color_image(matrix, style);
-                let handle =
-                    ui.ctx()
-                        .load_texture(format!("nmr_matrix_{id}"), img, TextureOptions::LINEAR);
-                let tid = handle.id();
-                state.textures_2d.insert(id, (cache_key, handle));
-                tid
+            view_mode,
+            contour_levels,
+            contour_factor,
+            contour_floor_pct,
+        ),
+    ) in non_empty.iter().enumerate()
+    {
+        let show_heatmap = view_mode != Plot2DMode::Contour;
+        let show_contours = view_mode != Plot2DMode::Heatmap
+            && matrix.f1_domain == Domain::Frequency
+            && matrix.f2_domain == Domain::Frequency;
+        let tex_id = show_heatmap.then(|| {
+            let style = HeatmapStyle {
+                use_magnitude: use_mag,
+                floor_pct,
+                ceil_pct,
+                scale,
+                opacity: if view_mode == Plot2DMode::Hybrid {
+                    (opacity * 0.55).clamp(0.05, 1.0)
+                } else {
+                    opacity
+                },
+                palette_idx: layer_idx,
+            };
+            let cache_key = style.cache_key();
+            match state.textures_2d.get(&id) {
+                Some((k, handle)) if *k == cache_key => handle.id(),
+                _ => {
+                    let img = build_2d_color_image(matrix, style);
+                    let handle = ui.ctx().load_texture(
+                        format!("nmr_matrix_{id}"),
+                        img,
+                        TextureOptions::LINEAR,
+                    );
+                    let tid = handle.id();
+                    state.textures_2d.insert(id, (cache_key, handle));
+                    tid
+                }
             }
-        };
+        });
+        if show_contours {
+            let c_opts = ContourOptions {
+                base_fraction: (contour_floor_pct / 100.0).clamp(0.001, 0.8),
+                level_factor: contour_factor.clamp(1.05, 3.0),
+                num_levels: contour_levels.clamp(2, 32),
+                positive: true,
+                negative: !use_mag,
+                use_magnitude: use_mag,
+            };
+            let _ = state.contours_2d.get_or_build(id, matrix, c_opts);
+            contour_ids.push((id, label, matrix, c_opts));
+        }
 
         let noise_sigma = *state.noise_2d.entry((id, use_mag)).or_insert_with(|| {
             let mode = if use_mag {
@@ -799,6 +858,11 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
         });
     }
 
+    let contour_layers: Vec<(&str, &crate::contours::CachedContours)> = contour_ids
+        .iter()
+        .filter_map(|&(id, label, _, _)| state.contours_2d.get(id).map(|c| (label, c)))
+        .collect();
+
     let (_, _, _, _, f1_freq, f2_freq) = rendered_layers[0];
 
     let plot_resp = Plot::new("nmr_2d_heatmap")
@@ -831,7 +895,12 @@ fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
         })
         .show(ui, |plot_ui| {
             for &(label, tex_id, center, size, _, _) in &rendered_layers {
-                plot_ui.image(PlotImage::new(label, tex_id, center, size));
+                if let Some(tid) = tex_id {
+                    plot_ui.image(PlotImage::new(label, tid, center, size));
+                }
+            }
+            for &(label, cached) in &contour_layers {
+                draw_cached_contours(plot_ui, cached, label);
             }
         });
     a11y::draw_focus_ring(ui, plot_resp.response.rect, plot_resp.response.has_focus());
@@ -1154,9 +1223,117 @@ fn show_peaks_and_metrics(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewS
                 ui.add_space(8.0);
             }
         }
+
+        show_dock_deconv_multiplets_dynamics(ui, &sorted);
     });
     if let Some((node_id, idx, peak)) = clicked_focus {
         state.focus_peak(node_id, idx, &peak, true);
+    }
+}
+
+fn show_dock_deconv_multiplets_dynamics(
+    ui: &mut Ui,
+    sorted: &[(&egui_snarl::NodeId, &NodeOutput)],
+) {
+    for (id, out) in sorted {
+        match out {
+            NodeOutput::Deconvolution(d) => {
+                ui.add_space(8.0);
+                ui.heading(format!("Node #{} — GSD Deconvolution", id.0));
+                ui.colored_label(
+                    Color32::from_rgb(105, 221, 186),
+                    format!(
+                        "{} fitted peaks · R² = {:.5} · RMSE = {:.4e} · χ²ν = {:.2} · {} iters",
+                        d.peaks.len(),
+                        d.r_squared,
+                        d.rmse,
+                        d.reduced_chi2,
+                        d.iterations
+                    ),
+                );
+                egui::Grid::new(format!("deconv_dock_{}", id.0))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in ["#", "ppm", "Height", "FWHM (Hz)", "Lor %", "Area"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for (idx, pk) in d.peaks.iter().take(64).enumerate() {
+                            ui.label((idx + 1).to_string());
+                            ui.monospace(format!("{:.4}", pk.ppm));
+                            ui.monospace(format!("{:.4}", pk.height));
+                            ui.monospace(format!("{:.2}", pk.fwhm_hz));
+                            ui.monospace(format!("{:.0}%", pk.lorentzian_fraction * 100.0));
+                            ui.monospace(format!("{:.4e}", pk.area));
+                            ui.end_row();
+                        }
+                    });
+            }
+            NodeOutput::Multiplets(rep) => {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.heading(format!(
+                        "Node #{} — Multiplets ({:?}, {})",
+                        id.0,
+                        rep.style,
+                        rep.multiplets.len()
+                    ));
+                    if a11y::action_button(ui, "Copy Journal Text").clicked() {
+                        ui.ctx().copy_text(rep.text.clone());
+                    }
+                });
+                ui.monospace(&rep.text);
+                egui::Grid::new(format!("mult_dock_{}", id.0))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in ["δ (ppm)", "Range", "Mult", "J (Hz)", "Rel H"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for m in &rep.multiplets {
+                            ui.monospace(format!("{:.3}", m.center_ppm));
+                            ui.monospace(format!("{:.3}–{:.3}", m.ppm_high, m.ppm_low));
+                            ui.strong(&m.multiplicity);
+                            let j = m
+                                .couplings
+                                .iter()
+                                .map(|c| format!("{:.2}", c.j_hz))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            ui.monospace(if j.is_empty() { "—".into() } else { j });
+                            ui.monospace(format!("{:.2}", m.normalized_integral));
+                            ui.end_row();
+                        }
+                    });
+            }
+            NodeOutput::Dynamics(fit) => {
+                ui.add_space(8.0);
+                ui.heading(format!("Node #{} — Dynamics Fit ({:?})", id.0, fit.model));
+                egui::Grid::new(format!("dyn_dock_{}", id.0))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in [
+                            "Peak (ppm)",
+                            &format!("Value ({})", fit.primary_unit),
+                            "± 1σ",
+                            "R²",
+                            "RMSE",
+                        ] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for c in &fit.curves {
+                            ui.monospace(format!("{:.4}", c.ppm));
+                            ui.monospace(format!("{:.4e}", c.primary_value));
+                            ui.monospace(format!("{:.2e}", c.primary_error));
+                            ui.monospace(format!("{:.5}", c.r_squared));
+                            ui.monospace(format!("{:.3e}", c.rmse));
+                            ui.end_row();
+                        }
+                    });
+            }
+            _ => {}
+        }
     }
 }
 
