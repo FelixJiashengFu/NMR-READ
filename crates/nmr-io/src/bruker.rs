@@ -449,6 +449,7 @@ pub fn load_bruker_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
             group_delay,
             num_scans,
             vendor_params: vendor_params.clone(),
+            ..Default::default()
         }
     };
 

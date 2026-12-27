@@ -161,6 +161,7 @@ pub fn load_nmrml_str(filename: &str, xml: &str) -> Result<Signal1D> {
         group_delay,
         num_scans,
         vendor_params,
+        ..Default::default()
     };
 
     Ok(Signal1D::new(

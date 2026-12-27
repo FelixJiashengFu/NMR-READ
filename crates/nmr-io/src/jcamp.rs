@@ -315,6 +315,7 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         group_delay: None,
         num_scans: 1,
         vendor_params: headers,
+        ..Default::default()
     };
 
     Ok(Signal1D::new(data, domain, meta))

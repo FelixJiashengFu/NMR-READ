@@ -232,6 +232,7 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         group_delay: None,
         num_scans: 1,
         vendor_params,
+        ..Default::default()
     };
 
     if transposed && let Some(indirect) = &mut meta.indirect_axis {

@@ -1248,6 +1248,7 @@ mod tests {
             f2_domain: Domain::Frequency,
             f1_domain: Domain::Frequency,
             meta: AcquisitionParams::default(),
+            digital_filter_removed: true,
         };
         let img = build_2d_color_image(&malformed, style(true, 5.0));
         assert_eq!(img.size, [2, 2]);

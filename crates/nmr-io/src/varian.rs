@@ -214,6 +214,7 @@ pub fn load_varian_tree(tree: &VirtualTree) -> Result<LoadedDataset> {
         group_delay: None,
         num_scans,
         vendor_params: procpar,
+        ..Default::default()
     };
 
     if total_traces > 1 {

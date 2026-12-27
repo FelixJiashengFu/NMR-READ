@@ -206,6 +206,7 @@ pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(1),
         vendor_params,
+        ..Default::default()
     };
 
     if ndim >= 2 && (data_format_code == 2 || data_format_code == 12) {

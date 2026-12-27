@@ -157,6 +157,7 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
         group_delay: None,
         num_scans: 1,
         vendor_params: BTreeMap::new(),
+        ..Default::default()
     };
 
     Ok(Signal2D::new(

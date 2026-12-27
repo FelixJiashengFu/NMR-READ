@@ -51,6 +51,21 @@ pub struct Peak2D {
     pub snr: Option<f64>,
 }
 
+impl From<Peak2D> for nmr_core::Peak2D {
+    fn from(p: Peak2D) -> Self {
+        Self {
+            f1_index: p.row as f64,
+            f2_index: p.col as f64,
+            f1_ppm: p.f1_ppm,
+            f2_ppm: p.f2_ppm,
+            intensity: p.intensity,
+            snr: p.snr.unwrap_or(0.0),
+            volume: None,
+            label: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaneReport {
     pub noise_sigma: f64,

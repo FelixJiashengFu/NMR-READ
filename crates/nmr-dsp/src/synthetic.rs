@@ -173,6 +173,7 @@ pub fn generate_synthetic_fid(
         group_delay: None,
         num_scans: 1,
         vendor_params: Default::default(),
+        ..Default::default()
     };
 
     let sig = Signal1D::new(data, Domain::Time, meta);
@@ -254,6 +255,7 @@ pub fn generate_synthetic_2d_cosy(
         group_delay: None,
         num_scans: 1,
         vendor_params: Default::default(),
+        ..Default::default()
     };
 
     Signal2D::new(r_n, c_n, data, Domain::Time, Domain::Time, meta)
