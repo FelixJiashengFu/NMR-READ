@@ -7,7 +7,6 @@ import hashlib
 import re
 from pathlib import Path
 
-
 # Keep Trunk's page, including the status indicator that WebRunner removes
 # on startup. Give wasm-bindgen bytes directly, bypassing URL resolution/fetch.
 POLICY = """<meta http-equiv="Content-Security-Policy"

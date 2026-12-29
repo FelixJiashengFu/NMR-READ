@@ -2,7 +2,7 @@
 
 [English](MATH_AND_PHYSICS.md) · **简体中文** · [系统架构](ARCHITECTURE.md) · [← 返回 README](../README.zh-CN.md)
 
-> 本文推导 `nmr-core`、`nmr-io` 和 `nmr-dsp` 所采用的物理与数值模型。[24 项 Python 数值检验](../scripts/verify_math.py) 覆盖其中的关键不变量，`cargo test --workspace` 则运行 Rust 实现的测试。可用 `--cli` 指定编译后的可执行文件，对比乙醇基准结果。CI 也按此方式运行。
+> 本文推导 `nmr-core`、`nmr-io` 和 `nmr-dsp` 所采用的物理与数值模型。[30 项 Python 数值检验](../scripts/verify_math.py) 覆盖其中的关键不变量，`cargo test --workspace` 则运行 Rust 实现的测试。可用 `--cli` 指定编译后的可执行文件，对比乙醇基准结果。CI 也按此方式运行。
 
 <p align="center">
   <img src="assets/nmr-physics-panels.zh.svg" width="96%" alt="NMR-READ 核心核磁共振物理与数值原理图解：Kramers-Kronig 半采样首点规则、乙醇 Hankel 奇异值断崖与 arPLS 四阶巴特沃斯传递函数">
@@ -21,7 +21,15 @@
 7. [正交 QMF 小波滤波器组、孔洞 SWT 与一阶差分 MAD 阈值收缩](#7-正交-qmf-小波滤波器组孔洞-swt-与一阶差分-mad-阈值收缩)
 8. [Cadzow Hankel 低秩奇异值去噪：Kronecker 秩定理与无矩阵 O(N log N) 算法](#8-cadzow-hankel-低秩奇异值去噪kronecker-秩定理与无矩阵-on-log-n-算法)
 9. [相干多扫描 √M 信噪比增益、亚离散点抛物线寻峰与 1D SSIM](#9-相干多扫描-m-信噪比增益亚离散点抛物线寻峰与-1d-ssim)
-10. [理论 ↔ 源码 ↔ 自动化核验对照矩阵](#10-理论--源码--自动化核验对照矩阵)
+10. [二维正交检测与四象限超复数调相](#10-二维正交检测与四象限超复数调相)
+11. [纯实谱离散 Hilbert 变换重构](#11-纯实谱离散-hilbert-变换重构)
+12. [线性预测（Burg、SVD/TLS、镜像 LP）与单位圆极点反射](#12-线性预测burgsvdtls镜像-lp与单位圆极点反射)
+13. [非均匀采样（NUS）迭代软阈值重构](#13-非均匀采样nus迭代软阈值重构)
+14. [溶剂抑制、Traficante 切趾与 airPLS/Bernstein 基线](#14-溶剂抑制traficante-切趾与-airplsbernstein-基线)
+15. [全局谱峰反卷积（GSD）与伪 Voigt 拟合法](#15-全局谱峰反卷积gsd与伪-voigt-拟合法)
+16. [Hoye 多重峰裂分树与 qNMR 不确定度传递](#16-hoye-多重峰裂分树与-qnmr-不确定度传递)
+17. [伪二维弛豫（T₁、T₂）与 DOSY Stejskal–Tanner 扩散方程](#17-伪二维弛豫t₁t₂与-dosy-stejskaltanner-扩散方程)
+18. [理论 ↔ 源码 ↔ 自动化核验对照矩阵](#18-理论--源码--自动化核验对照矩阵)
 
 ---
 
@@ -468,7 +476,213 @@ c_k = \min\big(k+1,\; \min(L, K),\; N-k\big).
 
 ---
 
-## 10. 理论 ↔ 源码 ↔ 自动化核验对照矩阵
+## 10. 二维正交检测与四象限超复数调相
+
+相敏二维 NMR 通过在每个间接维演化点 $`k = 0, \dots, M_1 - 1`$ 采集配对的余弦/正弦或回波/反回波行 $`(S_{2k}, S_{2k+1})`$，在消除镜像假峰的同时分辨间接维频率正负号 $`\pm\Omega_1`$。[`combine_hypercomplex_2d`](../crates/nmr-dsp/src/quadrature2d.rs) 用统一 8 系数线性组合器实现 `States`、`States-TPPI`、`Echo-Antiecho` 与自定义 `f1coef`：
+
+```math
+\begin{aligned}
+S_{\cos}[k, n] &= \alpha\,(-1)^{s k}\Big[(c_0 - i c_1)\,S_{2k}[n] + (c_2 - i c_3)\,S_{2k+1}[n]\Big], \\
+S_{\sin}[k, n] &= \alpha\,(-1)^{s k}\Big[(c_4 - i c_5)\,S_{2k}[n] + (c_6 - i c_7)\,S_{2k+1}[n]\Big],
+\end{aligned}
+```
+
+其中 $`s = 1`$ 表示施加 TPPI 符号交替 $`(-1)^k`$：
+- **States**（$`s=0,\; \alpha=1`$）：$`\mathbf{c} = [1, 0, 0, 0,\; 0, 0, 1, 0]`$；
+- **States-TPPI**（$`s=1,\; \alpha=1`$）：同上并乘以 $`(-1)^k`$，将轴峰推至间接维谱边缘；
+- **Echo–Antiecho**（$`s=0,\; \alpha=\frac{1}{2}`$）：$`\mathbf{c} = [1, 0, 1, 0,\; 0, 1, 0, -1]`$，将 $`P/N`$ 相干回波对转化为纯超复数通道 $`\cos(\Omega_1 t_1)e^{i\Omega_2 t_2}`$ 与 $`\sin(\Omega_1 t_1)e^{i\Omega_2 t_2}`$；
+- **TPPI / QSEQ**：沿 $`2 M_1`$ 个半采样间隔执行实数 F1 FFT 并按低场在左顺序截取正半谱（`QSEQ` 对成对行乘以 $`(-1)^{\lfloor r/2\rfloor}`$）。
+
+先对两通道行做酉 F2 FFT，再分别对 $`\operatorname{Re}(S_{\cos}) + i\operatorname{Re}(S_{\sin})`$ 和 $`\operatorname{Im}(S_{\cos}) + i\operatorname{Im}(S_{\sin})`$ 做列向 F1 FFT，得到完整四象限实平面 $`(RR, RI, IR, II)`$（`HyperComplex4Quad`）。[`phase_correct_4quad`](../crates/nmr-dsp/src/quadrature2d.rs) 直接对四象限做二维实时相位旋转，无需重算 FFT：
+
+```math
+\begin{aligned}
+R_{1} &= RR\cos\theta_2 + RI\sin\theta_2, \qquad
+I_{1} = IR\cos\theta_2 + II\sin\theta_2, \\
+\operatorname{Re}\big(S_{\mathrm{out}}[r, c]\big) &= R_{1}\cos\theta_1 + I_{1}\sin\theta_1.
+\end{aligned}
+```
+
+---
+
+## 11. 纯实谱离散 Hilbert 变换重构
+
+Bruker `1r`、`2rr`、JCAMP-DX 或实数 CSV 仅保存吸收实部，丢弃了调相所需的色散虚部。依据因果律（$`t < 0`$ 时 $`s(t)=0`$），[`hilbert_reconstruct`](../crates/nmr-dsp/src/hilbert.rs) 将实谱 $`R[0..N]`$ 补零至 $`M = 2N`$ 避免循环卷绕，经与 `fft_1d` 符号约定一致的正向 DFT 得到 $`F[k]`$，乘以因果解析掩码 $`H[0]=1,\; H[1..N-1]=2,\; H[N]=1,\; H[N+1..2N-1]=0`$ 后逆变换：
+
+```math
+\widehat{S}[i] = R[i] + i\,\operatorname{Im}\!\left(\frac{1}{M}\sum_{k=0}^{M-1} H[k]\,F[k]\,e^{+i 2\pi k i / M}\right),
+\qquad 0 \le i < N.
+```
+
+输出严格保持原始实部不变且色散符号与 `fft_1d` 完全一致，从而可直接交由 `phase_correct` 调相。二维版本 [`hilbert_reconstruct_2d`](../crates/nmr-dsp/src/hilbert.rs) 先沿 F2（`RR -> RI`）再沿 F1（`(RR, RI) -> (IR, II)`）可分离重构四象限谱。
+
+---
+
+## 12. 线性预测（Burg、SVD/TLS、镜像 LP）与单位圆极点反射
+
+由 $`r`$ 个复指数极点组成的 FID 满足阶数 $`p \ge r`$ 的复自回归（AR）递推。[`crates/nmr-dsp/src/lp.rs`](../crates/nmr-dsp/src/lp.rs) 支持前向延伸间接维采样点与后向恢复前端死时间畸变点：
+
+```math
+\hat{x}[n] = \sum_{j=1}^{p} c_j\,x[n - j],
+\qquad
+\hat{x}_{\mathrm{bwd}}[n] = \sum_{j=1}^{p} \overline{c_j}\,x[n + j].
+```
+
+- **复数 Burg 递推**（Andersen, 1974）：以 $`k_m = -2 \sum e_f[n]\overline{e_b[n-1]} / \sum (\lvert e_f[n]\rvert^2 + \lvert e_b[n-1]\rvert^2)`$ 递推反射系数，严格保证 $`\lvert k_m\rvert < 1`$ 极点稳定且复杂度仅 $`\mathcal{O}(Np)`$；
+- **SVD 与总体最小二乘（TLS）LP**：构造 $`(N-p)\times p`$ 预测矩阵 $`\mathbf{D}`$ 与目标向量 $`\mathbf{d}`$；SVD 截断噪声奇异值后求最小范数解，TLS 取增广矩阵 $`[\mathbf{D}\;\mathbf{d}]`$ 的最小右奇异向量；
+- **镜像 LP**（Zhu & Bax, 1990）：针对零相位恒时实验，利用共轭对称 $`x[-k] = \overline{x[k]}`$ 将有效数据长度翻倍；
+- **极点反射稳定（`fix_roots`）**：用 `faer` 求 $`p\times p`$ 伴随矩阵特征值 $`z_k`$，将单位圆外发散极点（$`\lvert z_k\rvert > 1`$）保持进动频率不变地反射入圆内：
+
+```math
+z_k' = \frac{1}{\overline{z_k}} = \frac{z_k}{\lvert z_k\rvert^2}
+\qquad (\lvert z_k\rvert > 1),
+```
+
+再由 $`P(z) = \prod_{k=1}^p (z - z_k')`$ 重建稳定预测系数。
+
+---
+
+## 13. 非均匀采样（NUS）迭代软阈值重构
+
+非均匀采样仅采集间接维全网格 $`\{0,\dots,N-1\}`$ 的稀疏子集 $`\Omega`$，直接补零 FFT 会引入严重的采样点扩散函数（PSF）伪影。[`crates/nmr-dsp/src/nus.rs`](../crates/nmr-dsp/src/nus.rs) 在内部补零网格 $`M \ge 2N`$ 上以复数软阈值算子执行稀疏 $`\ell_1`$ **迭代软阈值（IST）** 重构：
+
+```math
+\mathcal{S}_\tau(z) = z \cdot \max\!\left(0,\; 1 - \frac{\tau}{\lvert z\rvert}\right),
+\qquad \tau_k = \alpha\,\max_i \lvert R^{(k)}[i]\rvert.
+```
+
+1. **残差累加 `IST-S`**（`hmsIST` / Stern–Kazimierczuk–Orekhov）：维护累加谱 $`Y^{(k)}`$ 与仅定义在采样点 $`\Omega`$ 上的时域残差 $`r^{(k)}`$：
+
+```math
+\begin{aligned}
+R^{(k)} &= \mathcal{F}\!\big[r^{(k)}\big], \qquad
+\Delta Y^{(k)} = \mathcal{S}_{\tau_k}\!\big(R^{(k)}\big), \\
+Y^{(k+1)} &= Y^{(k)} + \Delta Y^{(k)}, \qquad
+r^{(k+1)} = r^{(k)} - \gamma\,P_\Omega\,\mathcal{F}^{-1}\!\big[\Delta Y^{(k)}\big],
+\end{aligned}
+```
+
+步长取 Parseval 安全上限 $`\gamma = \min\!\big(M/\lvert\Omega\rvert,\; 0.8/(1-\alpha)\big)`$，在 25% 稀疏采样下实现 $`R^2 > 0.99`$ 精确重建；
+2. **几何降温 `IST-D`**（Drori, 2007）：每轮按 $`\tau_k = \tau_0\alpha^k`$ 软阈值后强加采样一致性 $`P_\Omega \hat{x}^{(k+1)} = x_\Omega`$；
+3. **虚拟回波 IST**（Mayzel 等, 2014）：在 $`M \ge 4N`$ 网格上构造共轭镜像 $`s[M - n] = \overline{s[n]}`$，使零相位信号在频域化为纯实数以提升阈值信噪比。
+
+---
+
+## 14. 溶剂抑制、Traficante 切趾与 airPLS/Bernstein 基线
+
+### 14.1 Marion–Ikura–Bax 时域卷积差分与 HLSVD 极点扣除
+
+[`suppress_solvent`](../crates/nmr-dsp/src/solvent_suppression.rs) 提供三类互补溶剂抑制算法：
+- **时域卷积差分**（Marion, Ikura & Bax, 1989）：将溶剂频偏 $`\Delta\nu`$ 解调至零频，用对称镜像边界和归一化低通核 $`g_m`$（`Boxcar`/`Sine`/`Sine2`/`Gaussian`，半宽 $`w`$）估计慢变溶剂包络后调制回原频并扣除，实现 `> 25 dB` 无相位畸变水峰抑制：
+
+```math
+s_{\mathrm{sup}}[n] = s[n] - e^{i 2\pi \Delta\nu\,n\Delta t}
+  \sum_{m=-w}^{w} g_m\,\Big(s[n+m]\,e^{-i 2\pi \Delta\nu (n+m)\Delta t}\Big).
+```
+
+- **HLSVD 状态空间极点扣除**（Pijnappel 等, 1992）：对前 $`L_H`$ 个采样点构建 Hankel 矩阵并以 `faer` 瘦 SVD 提取秩-$`r`$ 左奇异子空间 $`\mathbf{U}_r`$，求解移位不变方程 $`\mathbf{U}_r^{\uparrow}\mathbf{Z} \approx \mathbf{U}_r^{\downarrow}`$ 的特征值 $`z_k = e^{(-\lambda_k + i 2\pi f_k)\Delta t}`$，对落入溶剂频带 $`[f_{\mathrm{low}}, f_{\mathrm{high}}]`$ 的极点经 QR 最小二乘拟合复振幅并从 FID 中精确扣除（实测抑制 `> 40 dB`）；
+- **频域 Whittaker 缺口插值**：将溶剂频带内权重置零，由 $`O(N)`$ 五对角二阶差分求解器平滑桥接。
+
+### 14.2 Traficante 窗、airPLS 与 Bernstein 基线
+
+[`crates/nmr-dsp/src/advanced_filters.rs`](../crates/nmr-dsp/src/advanced_filters.rs) 补充了商业工作台常用窗函数与基线算法：
+- **TopSpin 移位正弦铃（`SSB`）**：$`w[n] = \sin^p\!\big(\pi[\mathrm{off} + (1-\mathrm{off}) n/(N-1)]\big)`$，其中 $`\mathrm{off} = 1/\mathrm{SSB}`$（$`\mathrm{SSB}=2`$ 为余弦铃）；
+- **Traficante `TRAF` / `TRAFS`**（Traficante & Nemeth, 1987）：记 $`E(t) = e^{-\pi\,\mathrm{LB}\,t}`$、$`E_c(t) = e^{-\pi\,\mathrm{LB}\,(T_{\max} - t)}`$，在分辨增强同时抑制尾部噪声放大：
+
+```math
+w_{\mathrm{TRAF}}(t) = \frac{E(t)}{E(t)^2 + E_c(t)^2},
+\qquad
+w_{\mathrm{TRAFS}}(t) = \frac{E(t)^2}{E(t)^3 + E_c(t)^3}.
+```
+
+- **airPLS 基线**（Zhang 等, 2010）：复用 $`O(N)`$ 五对角 Whittaker 求解器，迭代第 $`t`$ 轮对正残差（$`d_i \ge 0`$）赋权 `0`，对负残差赋指数权 $`w_i^{(t)} = \exp\!\big(t\lvert d_i\rvert / \sum_{d_j < 0}\lvert d_j\rvert\big)`$；
+- **Bernstein 多项式基线**：在凸包保形基函数 $`B_{k,d}(u) = \binom{d}{k} u^k (1-u)^{d-k}`$ 上执行迭代 MAD 截尾最小二乘拟合。
+
+---
+
+## 15. 全局谱峰反卷积（GSD）与伪 Voigt 拟合法
+
+[`crates/nmr-dsp/src/deconv.rs`](../crates/nmr-dsp/src/deconv.rs) 结合导数初筛与非线性最小二乘线型拟合解析重叠谱峰：
+
+1. **GSD 导数寻峰**：利用 [`savitzky_golay_derivative`](../crates/nmr-dsp/src/advanced_filters.rs) 计算平滑一、二阶导数 $`(y', y'')`$；分离主峰对应 $`y''`$ 负极小且 $`y'`$ 向下过零点，隐蔽肩峰则由无过零的 $`y''`$ 负局部极小识别；
+2. **伪 Voigt 线型与解析积分面积**：每条谱峰由共享半高半宽 $`\gamma_k`$ 的洛伦兹与高斯分量线性混合（$`\eta_k \in [0, 1]`$），拥有闭式积分面积：
+
+```math
+\begin{aligned}
+V_k(x) &= A_k \left[
+  \eta_k\,\frac{\gamma_k^2}{(x - x_{0,k})^2 + \gamma_k^2}
+  + (1 - \eta_k)\,\exp\!\left(-\ln 2\,\frac{(x - x_{0,k})^2}{\gamma_k^2}\right)
+\right], \\
+\mathcal{A}_k &= \int_{-\infty}^{\infty} V_k(x)\,dx
+= A_k\,\gamma_k\left(\eta_k\,\pi + (1 - \eta_k)\sqrt{\frac{\pi}{\ln 2}}\right).
+\end{aligned}
+```
+
+3. **纯 Rust Levenberg–Marquardt（`faer`）**：将邻近峰划为连通簇，利用解析雅可比矩阵 $`\mathbf{J}`$ 迭代求解阻尼正规方程
+
+```math
+\Big(\mathbf{J}^\top\mathbf{J} + \mu\,\operatorname{diag}(\mathbf{J}^\top\mathbf{J})\Big)\,\Delta\boldsymbol{\theta}
+= \mathbf{J}^\top\mathbf{r},
+```
+
+输出各单峰解析面积、拟合叠加谱、残差曲线、RMSE 与决定系数 $`R^2`$。
+
+---
+
+## 16. Hoye 多重峰裂分树与 qNMR 不确定度传递
+
+### 16.1 逆向递归 $`J`$-裂分树（Hoye 等, 1994）
+
+[`analyze_multiplets`](../crates/nmr-dsp/src/multiplet.rs) 将反卷积谱线按 Hz 频率聚类，自外向内递归剥离对称双峰对：
+- 每步测试外侧间距 $`J = \nu_{\max} - \nu_{\mathrm{next}}`$，若簇内所有谱线均能在容差 `j_merge_tol_hz` 与合理强弱比下两两配对，则以各对中点替换原谱线，逐层收敛至中心位移 $`\delta_0`$；
+- 相等耦合常数合并为重数（两个相等 $`J`$ 归为三重峰 `t`，三个归为四重峰 `q`；不等耦合依次记为 `dd`、`dt`、`td`、`ddd`；宽峰记为 `br s`；高阶非一级裂分记为 `m`），一键格式化为 `ACS / JOC`、`RSC`、`Angewandte` 或 `Nature` 期刊文本。
+
+### 16.2 内标定量核磁（qNMR）纯度与 RSS 误差合成
+
+内标定量按下式计算单一区间的质量分数及相对标准不确定度。各项假定相互独立。
+
+```math
+\begin{aligned}
+P_x &= \frac{I_x}{I_{\mathrm{std}}}\,\frac{N_{\mathrm{std}}}{N_x}\,\frac{M_x}{M_{\mathrm{std}}}\,\frac{m_{\mathrm{std}}}{m_x}\,P_{\mathrm{std}}, \\
+\frac{u(P_x)}{P_x} &= \sqrt{
+  \left(\frac{u(I_x)}{I_x}\right)^2
+  + \left(\frac{u(I_{\mathrm{std}})}{I_{\mathrm{std}}}\right)^2
+  + \left(\frac{u(m_x)}{m_x}\right)^2
+  + \left(\frac{u(m_{\mathrm{std}})}{m_{\mathrm{std}}}\right)^2
+  + \left(\frac{u(P_{\mathrm{std}})}{P_{\mathrm{std}}}\right)^2
+},
+\end{aligned}
+```
+
+其中 $`I`$ 为积分面积，$`N`$ 为质子数，$`M`$ 为摩尔质量，$`m`$ 为称样质量，$`P_{\mathrm{std}}`$ 为标准品认证纯度。
+
+多区间计算采用各段摩尔比的算术平均。设第 i 段摩尔比为 rᵢ，面积相对标准不确定度为 uᵢ，待测信号的合成相对项为 √Σ(rᵢuᵢ)² / Σrᵢ。程序取此值与区间相对均值标准误差中的较大者。内标面积、内标质量和认证纯度只各计一次。浓度计算使用体积项替代样品称量项。默认 SNR 阈值 150 仅用于提醒。[定量模型、局限与实验依据](VALIDATION.md)
+
+---
+
+## 17. 伪二维弛豫（T₁、T₂）与 DOSY Stejskal–Tanner 扩散方程
+
+[`crates/nmr-dsp/src/relaxation.rs`](../crates/nmr-dsp/src/relaxation.rs) 沿伪二维数组（`vdlist`/`vclist`/`difflist`）提取选定化学位移处的峰强，经纯 Rust `faer` Levenberg–Marquardt 拟合衰减模型并由协方差矩阵 $`\hat{\sigma}_r^2(\mathbf{J}^\top\mathbf{J})^{-1}`$ 导出参数 $`1\sigma`$ 标准误差：
+
+```math
+\begin{aligned}
+\text{T1 反转恢复：} &\quad M(t) = M_0\left(1 - 2\alpha\,e^{-t/T_1}\right), \\
+\text{T1 饱和恢复：} &\quad M(t) = M_0\left(1 - e^{-t/T_1}\right), \\
+\text{T2 CPMG 衰减：} &\quad M(t) = M_0\,e^{-t/T_2} + c, \\
+\text{DOSY Stejskal–Tanner：} &\quad I(g) = I_0\,\exp\!\left(-D\,(\gamma\,g\,\delta\,s_{\mathrm{shape}})^2\,\Delta_{\mathrm{eff}}\right),
+\end{aligned}
+```
+
+其中 $`g`$ 为梯度场强（$`\mathrm{T\,m^{-1}}`$），$`s_{\mathrm{shape}}`$ 为梯度波形因子（Bruker `SMSQ10.100` 取 `0.9`、`SINE` 取 $`2/\pi`$、矩形取 `1.0`），有效扩散时间 $`\Delta_{\mathrm{eff}}`$ 对应不同脉冲序列：
+- **单极梯度（`Monopolar`）**：$`\Delta_{\mathrm{eff}} = \Delta - \delta/3`$；
+- **双极 LED（`BipolarLed`, `ledbpgp2s`）**：$`\Delta_{\mathrm{eff}} = \Delta - \delta/3 - \tau/2`$；
+- **对流补偿双回波（`DoubleSte`, `dstebpgp3s`）**：$`\Delta_{\mathrm{eff}} = \Delta - 5\delta/3 - \tau`$。
+
+构建 **二维 HR-DOSY 伪谱**（[`build_dosy_2d_pseudo_spectrum`](../crates/nmr-dsp/src/relaxation.rs)）时，将每组拟合得到的 $`(D_k, \sigma_{D_k})`$ 以首行一维谱强加权投影为对数扩散轴 $`y = \log_{10} D`$ 上的归一化高斯峰，展宽为 $`\sigma_{\log D} = \sigma_{D_k} / (D_k \ln 10)`$。
+
+---
+
+## 18. 理论 ↔ 源码 ↔ 自动化核验对照矩阵
 
 | 编号 | 数学 / 物理定理 | 对应 Rust 源码 | 自动化核验与实测精度 |
 | :---: | :--- | :--- | :--- |
@@ -481,3 +695,6 @@ c_k = \min\big(k+1,\; \min(L, K),\; N-k\big).
 | 16–18 | QMF Smith–Barnwell ($`\lvert H_0\rvert^2+\lvert H_1\rvert^2\equiv 2`$)、à trous SWT、MAD | `nmr-dsp/wavelet.rs`, `nmr-core/metrics.rs` | `verify_math.py` #16–18 (`4.55e-12`, `5.21e-12`, `0.24%`)；Rust #8 |
 | 19–21 | Vandermonde 秩 9 定理、`FftHankelOperator`、Lanczos + 单 IFFT 投影 | `nmr-dsp/cadzow.rs` | `verify_math.py` #19–21 (`6.46e-12`, `1.83e-14`, `2.84e-14`)；Rust #9 |
 | 22–24 | 多扫描 $`\sqrt{M}`$ 规律、SplitMix64 Box–Muller、抛物线寻峰与 Rust CLI 一致性 | `nmr-dsp/multiscan.rs`, `peaks.rs`, `metrics.rs` | `verify_math.py` #22–24 (`R²=0.99968`, `102.90 dB` 完全一致)；Rust #10 |
+| 25–26 | 二维超复数正交（`States`/`States-TPPI`/`Echo-Antiecho`）、四象限调相与 Hilbert `ht` | `nmr-dsp/quadrature2d.rs`, `nmr-dsp/hilbert.rs` | Rust 单元测试（镜像峰抑制、四象限调相 `< 1e-10`、`hilbert_exact` 机器精度） |
+| 27–29 | Burg/SVD/TLS/镜像 LP + 极点反射、NUS `IST-S`/`IST-D`/`VirtualEcho`、MIB/HLSVD 抑制 | `nmr-dsp/lp.rs`, `nus.rs`, `solvent_suppression.rs`, `advanced_filters.rs` | Rust 单元测试（SVD/TLS `< 1e-4`、25% NUS `R² > 0.99`、MIB `> 25 dB`、HLSVD `> 40 dB`） |
+| 30–32 | GSD + 伪 Voigt LM 反卷积、Hoye $`J`$-树多重峰、qNMR RSS、Marching Squares、T1/T2/DOSY LM | `nmr-dsp/deconv.rs`, `multiplet.rs`, `qnmr.rs`, `contour.rs`, `relaxation.rs` | Rust 单元与工作流集成测试（乙醇 `t`/`q`、qNMR 误差合成、T1/T2/DOSY 参数还原） |

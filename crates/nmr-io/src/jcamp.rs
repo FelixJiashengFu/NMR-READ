@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 /// Parse a JCAMP-DX (`.dx` / `.jdx`) text buffer, supporting AFFN numbers,
 /// ASDF compressed encoding (SQZ, DIF, DUP), and multi-page `NTUPLES` (e.g. Real + Imaginary).
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy JCAMP-DX parser; remove once page and metadata decoding are split"
+)]
 pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
     let mut headers = BTreeMap::<String, String>::new();
     let mut pages: Vec<(String, Vec<f64>)> = Vec::new();
@@ -315,6 +319,7 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         group_delay: None,
         num_scans: 1,
         vendor_params: headers,
+        ..Default::default()
     };
 
     Ok(Signal1D::new(data, domain, meta))

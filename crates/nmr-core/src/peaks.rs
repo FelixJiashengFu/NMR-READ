@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Detected NMR resonance peak with sub-bin interpolated position and width.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Peak {
     /// Sample index of the peak apex.
     pub index: usize,
@@ -18,7 +18,7 @@ pub struct Peak {
 }
 
 /// Integrated chemical shift region [ppm_start, ppm_end].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegralRegion {
     pub ppm_high: f64,
     pub ppm_low: f64,
@@ -29,7 +29,7 @@ pub struct IntegralRegion {
 }
 
 /// Collection of picked peaks and optional integral regions.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PeakList {
     pub peaks: Vec<Peak>,
     pub integrals: Vec<IntegralRegion>,

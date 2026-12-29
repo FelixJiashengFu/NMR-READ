@@ -17,9 +17,12 @@ fn eval_empty(snarl: &Snarl<NmrNode>) -> nmr_read_gui::engine::EvalResults {
 fn all_workflow_presets_construct_evaluate_and_roundtrip_json() {
     let presets = [
         (WorkflowPreset::EthanolIntegration, 6, 4),
+        (WorkflowPreset::QnmrMixture, 3, 2),
         (WorkflowPreset::EthanolDenoiseCompare, 12, 12),
         (WorkflowPreset::PhaseAndBaseline, 8, 8),
         (WorkflowPreset::Cosy2D, 3, 2),
+        (WorkflowPreset::StatesTppi2D, 3, 2),
+        (WorkflowPreset::DynamicsPseudo2D, 2, 1),
     ];
 
     for (preset, expected_nodes, expected_wires) in presets {
@@ -96,7 +99,13 @@ fn cycle_detection_blocks_cycle_and_downstream_without_affecting_independent_bra
             half_first_point: true,
         },
     );
-    let self_loop = snarl.insert_node(pos2(0.0, 100.0), NmrNode::ZeroFill { multiplier: 2 });
+    let self_loop = snarl.insert_node(
+        pos2(0.0, 100.0),
+        NmrNode::ZeroFill {
+            multiplier: 2,
+            target_len: None,
+        },
+    );
 
     let src = snarl.insert_node(pos2(0.0, 200.0), NmrNode::default_synthetic_ethanol());
     let ok_fft = snarl.insert_node(
@@ -168,7 +177,7 @@ fn missing_inputs_and_invalid_wires_surface_per_node_errors() {
             half_first_point: true,
         },
     );
-    let missing_2d = snarl.insert_node(pos2(0.0, 50.0), NmrNode::Fft2D { transform_f1: true });
+    let missing_2d = snarl.insert_node(pos2(0.0, 50.0), NmrNode::default_fft_2d());
     let missing_ds = snarl.insert_node(
         pos2(0.0, 100.0),
         NmrNode::LoadedDataset1D {
@@ -182,6 +191,7 @@ fn missing_inputs_and_invalid_wires_surface_per_node_errors() {
             cols: 16,
             noise_sigma: 0.0,
             seed: 1,
+            quadrature_mode: None,
         },
     );
     let valid_2d = snarl.insert_node(
@@ -191,6 +201,7 @@ fn missing_inputs_and_invalid_wires_surface_per_node_errors() {
             cols: 16,
             noise_sigma: 0.0,
             seed: 1,
+            quadrature_mode: None,
         },
     );
     let wrong_kind = snarl.insert_node(
@@ -340,4 +351,24 @@ fn vendor_bundle_rejects_ambiguous_multi_vendor_drop() {
         "ambiguous Bruker + Varian drop must not be merged into one bundle"
     );
     assert_eq!(files.len(), 3, "files must remain untouched on ambiguity");
+}
+
+#[test]
+fn vendor_bundle_captures_bruker_pseudo2d_and_nus_sidecar_lists() {
+    let mut files = vec![
+        ("acqus".to_string(), b"##$TD= 8\n".to_vec()),
+        ("ser".to_string(), vec![0u8; 32]),
+        ("vdlist".to_string(), b"0.01\n0.1\n1.0\n".to_vec()),
+        ("vclist".to_string(), b"1\n2\n4\n".to_vec()),
+        ("difflist".to_string(), b"2.0\n10.0\n40.0\n".to_vec()),
+        ("nuslist".to_string(), b"0\n2\n5\n".to_vec()),
+        ("unrelated.csv".to_string(), b"ppm,real\n1,2\n".to_vec()),
+    ];
+    let tree = take_vendor_bundle(Path::new("bruker_dosy"), &mut files)
+        .expect("should group Bruker ser with pseudo-2D/NUS sidecars");
+    for name in ["acqus", "ser", "vdlist", "vclist", "difflist", "nuslist"] {
+        assert!(tree.contains(name), "missing sidecar '{name}'");
+    }
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "unrelated.csv");
 }

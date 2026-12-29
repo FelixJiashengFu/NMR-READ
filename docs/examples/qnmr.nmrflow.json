@@ -1,0 +1,149 @@
+{
+  "nodes": {
+    "0": {
+      "value": {
+        "Synthetic1D": {
+          "preset": "QnmrMixture",
+          "points": 16384,
+          "sf_mhz": 500.0,
+          "sw_ppm": 10.0,
+          "carrier_ppm": 5.0,
+          "noise_sigma": 0.0005,
+          "seed": 42
+        }
+      },
+      "pos": {
+        "x": 40.0,
+        "y": 100.0
+      },
+      "open": true
+    },
+    "1": {
+      "value": {
+        "Fft1D": {
+          "half_first_point": true
+        }
+      },
+      "pos": {
+        "x": 340.0,
+        "y": 100.0
+      },
+      "open": true
+    },
+    "2": {
+      "value": {
+        "SpectrumPlot1D": {
+          "label": "Synthetic qNMR / 500 MHz",
+          "visible": true,
+          "show_real": true,
+          "show_imag": false,
+          "show_magnitude": false,
+          "show_baseline": false
+        }
+      },
+      "pos": {
+        "x": 570.0,
+        "y": 100.0
+      },
+      "open": true
+    }
+  },
+  "wires": [
+    {
+      "out_pin": {
+        "node": 0,
+        "output": 0
+      },
+      "in_pin": {
+        "node": 1,
+        "input": 0
+      }
+    },
+    {
+      "out_pin": {
+        "node": 1,
+        "output": 0
+      },
+      "in_pin": {
+        "node": 2,
+        "input": 0
+      }
+    }
+  ],
+  "analysis": {
+    "page": "Integrals",
+    "spectrum": 2,
+    "compare_spectra": [],
+    "plane": null,
+    "areas": {
+      "2": {
+        "regions": [
+          {
+            "label": "S",
+            "from_ppm": 6.4,
+            "to_ppm": 6.1
+          },
+          {
+            "label": "A1",
+            "from_ppm": 3.9,
+            "to_ppm": 3.6
+          },
+          {
+            "label": "A2",
+            "from_ppm": 1.4,
+            "to_ppm": 1.1
+          }
+        ],
+        "opts": {
+          "local_baseline": false,
+          "reference": [
+            0,
+            2.0
+          ],
+          "sf_mhz": null,
+          "snr": 6.0
+        },
+        "padding": 0.04,
+        "qnmr": {
+          "standard": {
+            "region": "S",
+            "protons": 2.0
+          },
+          "standard_name": "Standard",
+          "standard_mw_g_mol": 100.0,
+          "standard_mass_mg": 10.0,
+          "standard_purity_fraction": 1.0,
+          "standard_mass_rel": 0.002,
+          "standard_purity_rel": 0.001,
+          "analyte_name": "Analyte",
+          "analyte_mw_g_mol": 150.0,
+          "sample_mass_mg": 15.0,
+          "volume_ml": 0.7,
+          "analyte_regions": [
+            {
+              "region": "A1",
+              "protons": 2.0
+            },
+            {
+              "region": "A2",
+              "protons": 3.0
+            }
+          ],
+          "solvent": null,
+          "noise_ppm": [
+            9.5,
+            8.5
+          ],
+          "options": {
+            "sample_mass_rel": 0.002,
+            "volume_rel": 0.005,
+            "standard_area_rel": null,
+            "analyte_area_rel": null,
+            "min_snr": 150.0
+          }
+        }
+      }
+    },
+    "maps": {}
+  }
+}

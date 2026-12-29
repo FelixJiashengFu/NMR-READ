@@ -2,13 +2,13 @@
 
 # NMR-READ
 
-[English](README.md) · **简体中文** · [下载 v0.2.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.2.0) · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
+[English](README.md) · **简体中文** · [下载 v0.3.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.3.0) · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
 
-NMR-READ 是用 Rust 编写的一维、二维核磁共振工作台。可以在桌面和浏览器中读谱、积分、查看交叉峰，搭建可复用的处理流程，也能用命令行批量比较多个样本。
+NMR-READ 是一款用 Rust 编写的核磁共振数据工作台。桌面端和浏览器可查看一维谱、二维相关谱及伪二维实验。命令行可重放同一份处理图，批量计算积分、内标定量和弛豫参数。
 
-[![一维积分工作台，展示乙醇三组峰的局部放大图、峰间距及相对积分](docs/assets/integrals.png)](docs/assets/integrals.png)
+[![内标定量示例，包含三个积分窗、纯度、浓度和边界敏感度](docs/assets/qnmr.png)](docs/assets/qnmr.png)
 
-**从 500 MHz 乙醇示例开始。** [打开网页版](https://felixjiashengfu.github.io/NMR-READ/)或[下载单文件离线 HTML](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-offline.html)。把 CH₃ 的积分定为 3，比较 CH₂、OH 的相对面积，再切换到 **2D Explorer**，点选 COSY 交叉峰。[命令行实操与预期结果](docs/ANALYSIS.md)
+**试算已知配比。** 在[网页工作台](https://felixjiashengfu.github.io/NMR-READ/)或[单文件离线版](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-offline.html)中，打开 **Presets → qNMR · synthetic mixture**。目标值为 98% 和 140 mM。勾选 **Local baseline**，看扣除基线如何影响两个待测峰的面积。[复算步骤和适用范围](docs/VALIDATION.md)
 
 [快速开始](#快速开始) · [典型工作流](#典型工作流) · [支持的格式](#支持的格式) · [去噪基准](#去噪基准) · [数学与架构](#数学与架构) · [验证](#验证)
 
@@ -20,10 +20,10 @@ NMR-READ 是用 Rust 编写的一维、二维核磁共振工作台。可以在�
 
 | 平台 | 架构 | 下载 |
 | --- | --- | --- |
-| **Windows** | `x86_64` | [`NMR-READ-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-windows-x86_64.zip) |
-| **macOS** | Apple 芯片 `aarch64` | [`NMR-READ-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` | [`NMR-READ-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` | [`NMR-READ-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-linux-x86_64.tar.gz) |
+| **Windows** | `x86_64` | [`NMR-READ-v0.3.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-windows-x86_64.zip) |
+| **macOS** | Apple 芯片 `aarch64` | [`NMR-READ-v0.3.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` | [`NMR-READ-v0.3.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` | [`NMR-READ-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-linux-x86_64.tar.gz) |
 
 - 在 **Windows** 上双击 `nmr-read-gui.exe`，或在解压目录的 PowerShell 中运行 `.\nmr-read.exe --help`。桌面工作台需要支持 OpenGL 的显卡驱动。
 - 在 **macOS** 上用访达打开 `NMR-READ.app`，或在解压目录的终端中运行 `./nmr-read --help`。
@@ -33,13 +33,13 @@ macOS 应用采用临时签名（ad hoc），未使用 Developer ID 签名，也
 
 ### 校验下载文件
 
-计算压缩包的 SHA-256，并与校验清单中同名文件一行的值比对。按需替换示例里的文件名。[`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/SHA256SUMS.txt)
+计算压缩包的 SHA-256，并与校验清单中同名文件一行的值比对。按需替换示例里的文件名。[`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/SHA256SUMS.txt)
 
 | 平台 | 命令 |
 | --- | --- |
-| Windows（PowerShell） | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.2.0-windows-x86_64.zip` |
-| macOS | `shasum -a 256 NMR-READ-v0.2.0-macos-aarch64.tar.gz` |
-| Linux | `sha256sum NMR-READ-v0.2.0-linux-x86_64.tar.gz` |
+| Windows（PowerShell） | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.3.0-windows-x86_64.zip` |
+| macOS | `shasum -a 256 NMR-READ-v0.3.0-macos-aarch64.tar.gz` |
+| Linux | `sha256sum NMR-READ-v0.3.0-linux-x86_64.tar.gz` |
 
 ### 在浏览器中试用
 
@@ -69,11 +69,14 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 
 | 目标 | 工作台操作 |
 | --- | --- |
-| 多区间积分 | 在 **1D Integrals** 里按节点编号选谱。点击实部谱线的两个边界或用 **Auto regions** 自动选区。可在表中修改名称和范围，点 **Ref** 选参考区并设定数值。**Local baseline** 扣除端点连线形成的局部基线。 |
-| 检查峰型 | 看局部放大图或按 **Zoom**。峰型和平均线间距是供复核的提示。缺少观测频率时请通过 **Set MHz** 填入实际值。用 **Spectrum + axis CSV** 导出可在重读时保留谱轴。 |
-| 寻找交叉峰 | 在 **2D Explorer** 选择实部正峰、负峰、正负峰或模值，调节阈值后点选热图或候选表。两轴可比时，**Mask** 可排除对角线附近的峰心。显示阈值仅影响图像。 |
-| 查看切片 | 切换 F2 行、F1 列或投影。点 **Analyze trace** 新建关联节点，直接进入一维实部积分。可导出 CSV 或 NMRPipe。复数切片在模值预览下仍保留原始实部与虚部。 |
-| 恢复分析 | **File → Save Workflow** 保存节点图、所选输出、积分区间、归一化和二维设置。原始文件另存，恢复时一起打开。旧版工作流仍可读取。 |
+| TopSpin 命令快捷驱动 | 在任意页面按 `Ctrl+K` 或 `/`（或点顶栏 **⌘ Command**），以非破坏性节点图方式执行 `efp`、`ft`、`ht`、`apk`、`abs`、`airpls`、`lb <Hz>`、`si 32k`、`sref <solvent>`、`lp`、`solv`、`pp`、`int`、`gsd`、`mult`/`acs`、`xfb`、`t1`/`t2`/`dosy`、`svg`、`report`。 |
+| 调相、Hilbert 与自动定标 | 在 **1D Studio → Phase & Ref** 点击设枢轴 ppm、拖动或滑动实时调 PH0/PH1，对纯实部 `1r`/CSV/JCAMP 一键执行 **Hilbert（`ht`）**，并用基于 `SOLVENT` 自动匹配的 **溶剂智能定标（`sref`）** 校准化学位移。 |
+| 积分与内标定量 | 在 **1D Studio → Integrals** 选择峰区。切换至 **qNMR**，输入内标和样品参数，查看分区结果、估计不确定度和边界敏感性。用 **Save Workflow** 保存方法。 |
+| 反卷积与一键复制期刊文本 | 在 **1D Studio → Multiplets & GSD** 运行 GSD + 洛伦兹/高斯/伪 Voigt 分峰（展示单峰、拟合总谱、联动残差与 $`R^2`$），并自动构建 Hoye $`J`$-裂分括号，一键复制 **ACS / RSC / Angewandte / Nature** 规范文本。 |
+| 多谱对比与化合物筛查 | 在 **1D Studio → Compare** 支持重叠、垂直堆叠与斜瀑布视图、四种归一化及 `A − B` 差谱与 Pearson/余弦相似度；在 **Screen** 按溶剂库筛查残留溶剂、常见杂质与试剂并在画布标注。 |
+| 二维等高线、投影与体积积分 | 在 **2D Explorer** 切换 **Contour / Heatmap / Hybrid** 双极性 Marching Squares 等高线（支持 `*2`/`/2` 快捷缩放），联动显示**顶部 F2 与左侧 F1 投影**，提取盒式/椭圆交叉峰体积、行列切片并导出 **2D SVG**。 |
+| T₁ / T₂ / DOSY 动力学拟合 | 在 **Dynamics** 加载 Bruker `vdlist`/`vclist`/`difflist` 伪二维数据（或点 **Load Demo: T1 / T2 / DOSY**）拟合弛豫与 Stejskal–Tanner 扩散曲线（含 $`1\sigma`$ 误差），并生成 **2D HR-DOSY** 伪谱等高线。 |
+| 出版级图件与分析报告 | 通过 **File** 菜单或工具栏导出 1D/2D **出版级矢量 SVG**（`Light`/`Dark`、毫米级画布）与自包含离线/可打印 **HTML5 / Markdown / JSON** 分析报告，或保存 `.nmrflow.json` 工作流。 |
 
 [![二维 COSY 候选峰、化学位移和选中位置的 F2 行切片](docs/assets/explorer.png)](docs/assets/explorer.png)
 
@@ -83,15 +86,20 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 
 | 预设 | 可以观察什么 |
 | --- | --- |
+| **qNMR · synthetic mixture** | 由合成 FID 计算内标与两段待测峰的面积，检查多区间定量。[下载工作流](docs/examples/qnmr.nmrflow.json) |
 | **Ethanol integration · 3:2:1** | 启动时加载的高分辨率合成乙醇一维谱及合成 COSY 二维谱。 |
 | **1H Ethanol: Noisy vs Wavelet vs Cadzow** | 分别切换绘图节点的可见性，对比 CH₃ 三重峰和 CH₂ 四重峰在两种去噪结果中的变化。 |
 | **1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline** | 沿节点图查看切趾、FFT、自动相位校正和基线校正。 |
 | **2D COSY FFT & Heatmap** | 在 F1/F2 热图中查看对角峰和成对的交叉峰。 |
+| **Phase-Sensitive 2D States-TPPI & Contours** | 体验超复数 States-TPPI 正交解码与双极性 Marching Squares 等高线。 |
+| **Pseudo-2D T1 / DOSY Dynamics** | 在合成伪二维阵列上运行非线性弛豫与扩散自动拟合。 |
+
+[![乙醇合成谱的积分区间和多重峰](docs/assets/integrals.png)](docs/assets/integrals.png)
 
 ### 处理自己的谱图
 
 1. 将支持的文件或 ZIP 拖入画布，或选择 **File → Open File / ZIP / Workflow…**。桌面端可用 **File → Open Bruker / Varian / Spinsolve Folder…** 打开解压的实验目录。
-2. 导入后会打开对应的分析页。时域数据自动生成可编辑的 FFT 预览。一维数据带群延迟时先校正数字滤波。**Workflow** 中保留原始节点，可以接入相位和基线校正，再回到 **1D Integrals** 选择相应输出。**Reference 1D** 可把实测峰移到目标 ppm。
+2. 导入后会打开对应的分析页。时域数据自动生成可编辑的 FFT 预览。一维数据带群延迟时先校正数字滤波。**Workflow** 中保留原始节点，可以接入相位和基线校正，再回到 **1D Studio → Integrals** 选择相应输出。**Reference 1D** 可把实测峰移到目标 ppm。
 3. 把 **Peak Picking** 接到已在频域的一维谱。通过 **File** 将当前 1D 谱导出为 CSV、JCAMP-DX 或 NMRPipe，也可单独导出 CSV 峰表。
 4. 保存 `.nmrflow.json` 可复用节点图。保留原始数据，恢复引用外部数据的工作流时一并重新打开对应数据集。
 
@@ -111,8 +119,22 @@ cargo run --locked --release -p nmr-read-cli -- process path/to/bruker_exp \
 # 将一维谱转成 JCAMP-DX
 cargo run --locked --release -p nmr-read-cli -- convert spectrum.csv --to jdx --output spectrum.jdx
 
-# 对指定谱段的实部积分，单位为强度 × ppm
-cargo run --locked --release -p nmr-read-cli -- integrate spectrum.csv --from-ppm 1.0 --to-ppm 1.4
+# 用已保存的工作台流程批量处理多份样品
+cargo run --locked --release -p nmr-read-cli -- run workflow.nmrflow.json samples/*.fid \
+  --out-dir out/ --format axis-csv --json
+
+# GSD + 伪 Voigt 反卷积、Hoye 多重峰期刊报告、qNMR、溶剂自动定标与化合物筛查
+cargo run --locked --release -p nmr-read-cli -- deconvolve spectrum.csv --shape pseudo-voigt --out-svg deconv.svg --json
+cargo run --locked --release -p nmr-read-cli -- multiplets spectrum.csv --style acs --solvent cdcl3 --json
+cargo run --locked --release -p nmr-read-cli -- qnmr spectrum.csv --std-from 6.20 --std-to 6.00 --std-mw 116.07 --std-mass 10.0 --std-purity 99.8 --std-h 2 --analyte-region 3.80:3.55 --analyte-mw 46.07 --analyte-mass 12.5 --analyte-h 2 --json
+cargo run --locked --release -p nmr-read-cli -- reference spectrum.csv --solvent cdcl3 --screen-impurities --output referenced.csv
+cargo run --locked --release -p nmr-read-cli -- screen spectrum.csv --solvent cdcl3 --json
+cargo run --locked --release -p nmr-read-cli -- compare sample_a.csv sample_b.csv --norm area --diff-out diff.csv --json
+
+# 伪二维 T1 / T2 / DOSY 拟合、出版级矢量 SVG 与离线自包含 HTML/MD/JSON 报告
+cargo run --locked --release -p nmr-read-cli -- dynamics --synthetic dosy --model dosy-mono --out-dosy-svg dosy.svg --json
+cargo run --locked --release -p nmr-read-cli -- export-svg spectrum.csv -o fig.svg --theme light --peaks --integrals --multiplets
+cargo run --locked --release -p nmr-read-cli -- report spectrum.csv --format html -o report.html --solvent cdcl3 --style acs --include-deconv --include-screen
 ```
 
 `inspect` 省略 `--json` 时输出便于直接阅读的报告。JSON 数据形状在 1D 中为 `[点数]`，在 2D 中为 `[F1 行数, F2 列数]`，数据域和坐标轴按相同顺序排列。报告也包含 1D 数据的质量指标。
@@ -125,17 +147,19 @@ cargo run --locked --release -p nmr-read-cli -- integrate spectrum.csv --from-pp
 
 | 格式 | 输入 | 支持范围 |
 | --- | --- | --- |
-| **Bruker TopSpin** | `acqus`、`fid` 或 `ser`、`acqu2s`、`procs` 与 `1r` 及可选的 `1i`，或 `2rr`、`procs`、`proc2s` | 原始 1D、2D 和已处理 1D、二维实部。读取 `2rr` 时打开或压缩相应的处理目录。整个实验目录优先读原始数据。原始和已处理数据分别使用各自的字节序与缩放参数。数字滤波延迟取 `GRPDLY`，缺失时查 75 组 `DSPFVS`/`DECIM`。 |
-| **Varian / Agilent** | `procpar` 和 `fid` | 读取大端的 1D 和受支持的 2D 轨迹，样本类型为 `i16`、`i32` 或 `f32`。 |
-| **JEOL Delta** | `.jdf` | 支持 1D 实数或复数及部分 2D 实数或双分量瓦片式 `f32`/`f64`。超复数、超过 2D 的布局，以及裁剪的 2D 或频域轴会返回错误。 |
-| **NMRPipe** | `.fid`、`.ft1`、`.ft2` | 一维读写。二维支持转置、实数间接维及实数或复数直接维。间接维交错正交数据会返回错误。 |
+| **Bruker TopSpin** | `acqus`、`fid` 或 `ser`、`acqu2s`、`procs` 与 `1r`/`1i`、`2rr`/`procs`/`proc2s`，以及 `nuslist`、`vdlist`、`vclist`、`difflist` | 原始 1D/2D/伪二维、已处理 1D 与分块/伪二维 `2rr`；解析 `SOLVENT`、`FnMODE`/`MC2`/`F1COEF` 超复数正交、`FnTYPE==2` 非均匀采样表、弛豫/扩散列表，以及 `GRPDLY` / 75 组 `DSPFVS`/`DECIM` 数字滤波延迟。 |
+| **Varian / Agilent** | `procpar` 和 `fid` | 大端 1D 与 2D（`i16`/`i32`/`f32`），支持多行 `procpar`、`indirect_axis`（`sw1`/`dfrq`/`ni`/`reffrq1`）、`phase`/`phase2`/`array` 超复数交错重排、`f1coef` 与 `solvent`。 |
+| **JEOL Delta** | `.jdf` | 1D 实数/复数与受支持的 2D 瓦片式 `f32`/`f64`，提取 `solvent` 并校验样本有限性。超复数、超 2D 及裁剪轴会返回错误。 |
+| **NMRPipe** | `.fid`、`.ft1`、`.ft2` | 一维与二维双向读写（`write_nmrpipe_2d`，小端 2048B `fdata`）。 |
 | **Magritek Spinsolve** | `acqu.par` 与 `data.1d`、`fid.1d`、`spectrum.1d`、`spectrum_processed.1d` 或 `nmr_fid.dx` | 支持相应小端 1D 二进制布局及 JCAMP-DX 导入。 |
-| **Sparky UCSF** | `.ucsf` | 读取大端分块存储的 2D 谱。 |
+| **Sparky UCSF** | `.ucsf` | 分块读写二维频域实部。含时域维度的矩阵须先完成变换。 |
 | **JCAMP-DX** | `.dx`、`.jdx` | 导入 AFFN、ASDF（`SQZ`、`DIF`、`DUP`）和 `NTUPLES`/`PAGE` 复数数据，导出一维 AFFN。 |
 | **nmrML** | `.nmrML` | 支持可选 zlib 压缩的 1D Base64 数据，以及 `Float32`、`Float64`、`Integer32`、`Integer64`、`Complex64`、`Complex128` 和旧版 Java 整数 FID。 |
-| **表格与容器** | `.csv`、`.tsv`、`.zip`、`.nmrflow.json` | 导入 1D CSV/TSV，导出 CSV 谱图和峰表，读取 ZIP 实验目录，保存节点图。 |
+| **表格、矢量与报告** | `.csv`、`.tsv`、`.svg`、`.html`、`.md`、`.zip`、`.nmrflow.json` | 1D CSV/TSV 读写、1D/2D 出版级矢量 SVG、离线 HTML5/Markdown/JSON 报告、ZIP 实验包（含 `nuslist`/`vdlist`/`vclist`/`difflist`）与 v0.2/v0.3 工作流文件。 |
 
 导入 CSV 或 TSV 时，以 `ppm` 或 `time_s` 作为第一列表头。升序 ppm 会与信号及 `baseline` 基线列一起反转。省略表头时，降序坐标按 ppm 读取，升序坐标按秒读取。[字节布局及解码细节](docs/ARCHITECTURE.md#2-九大波谱格式底层规范--multi-vendor-wire-specifications)
+
+只有 ppm 列的 CSV 可以积分。要计算 Hz 单位的线宽或耦合常数，请在 **Integrals** 设置观测频率，或向 `deconvolve`、`multiplets` 传入 `--sf-mhz`。用 **Spectrum + axis CSV** 保留频率和坐标。
 
 ### 实测数据核对
 
@@ -182,10 +206,10 @@ cargo run --locked --release -p nmr-read-cli -- benchmark --preset ethanol --poi
 
 | 环节 | 实现方法 |
 | --- | --- |
-| **信号与定标** | 旋转坐标系 Bloch 衰减、弱耦合多重峰的 Pascal 权重、Bruker 群延迟校正，以及间距为 `SW/N` 的 FFT 频率格点。 |
-| **傅里叶处理** | 首点加权以实现梯形求积、补零、酉归一化 1D/2D FFT，以及一维逆 FFT。 |
-| **谱图校正** | 指数匹配滤波、Lorentz 到 Gauss 切趾、ACME 熵相位校正、用带状 Whittaker 求解器实现 arPLS 基线估计。 |
-| **去噪与测量** | 五种平稳小波、基于 FFT Hankel 乘积的无矩阵 Cadzow，以及峰位插值、FWHM、RMSE、PSNR 和 SSIM。 |
+| **信号与定标** | 旋转坐标系 Bloch 衰减、弱耦合 Pascal 权重、Bruker 群延迟校正、Fulmer/Gottlieb 溶剂与杂质库及溶剂智能定标（`sref`）。 |
+| **傅里叶、正交与重建** | 首点半权酉 1D/2D FFT、8 系数超复数二维正交（`States`/`States-TPPI`/`Echo-Antiecho`/`TPPI`/`QSEQ`）与四象限调相、Hilbert 变换（`ht`）、Burg/SVD/TLS/镜像 LP 及 NUS `IST-S`/`IST-D`/虚拟回波。 |
+| **谱图调理与抑制** | 指数匹配滤波、GM、TopSpin `SSB` 正弦铃、Traficante（`TRAF`/`TRAFS`）、ACME 自动调相、Marion–Ikura–Bax / Whittaker / HLSVD 溶剂抑制，以及 $`O(N)`$ 五对角 arPLS / airPLS / Bernstein 基线。 |
+| **解析、动力学与去噪** | GSD + 伪 Voigt LM 反卷积、Hoye $`J`$-树多重峰与 ACS/RSC/Angewandte/Nature 格式化、qNMR 纯度与 RSS 误差、Marching Squares 二维等高线与体积积分、T₁/T₂/DOSY 拟合、五种 SWT 小波与无矩阵 Cadzow SVD。 |
 
 <details>
 <summary>查看工作区架构和科学图解</summary>
@@ -196,11 +220,11 @@ cargo run --locked --release -p nmr-read-cli -- benchmark --preset ethanol --poi
 
 </details>
 
-桌面和浏览器共用的工作流图连接 1D 信号、2D 信号和峰表端口。内核、绘图和表格导出使用同一套频率坐标定标。图引擎按依赖顺序处理信号，并在相关节点报告循环和无效输入。[完整推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [信号类型](crates/nmr-core) · [格式读写](crates/nmr-io) · [DSP](crates/nmr-dsp) · [CLI](crates/nmr-read-cli) · [工作台](crates/nmr-read-gui)
+共享的 [`nmr-workflow`](crates/nmr-workflow) 引擎连接 32 类节点与 6 类强类型端口（`Signal1D`、`Signal2D`、`PeakList`、`Deconvolution`、`Multiplets`、`Dynamics`），支持 `Arc` 增量缓存与环路检测。[完整推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [信号类型](crates/nmr-core) · [格式读写](crates/nmr-io) · [DSP](crates/nmr-dsp) · [工作流](crates/nmr-workflow) · [CLI](crates/nmr-read-cli) · [工作台](crates/nmr-read-gui)
 
 ## 验证
 
-CI 在 macOS、Linux 和 Windows 上运行原生工作区测试，也会编译 Wasm 界面并检查文档公式和链接。[Python 参考套件](scripts/verify_math.py)包含 24 项数值检查，传入 `--cli` 时还要求与指定的可执行文件对照数值。[CI 运行记录](https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml)
+CI 在 macOS、Linux 和 Windows 上运行原生工作区测试，也会编译 Wasm 界面并检查文档公式和链接。[Python 参考套件](scripts/verify_math.py)包含 30 项数值检查，传入 `--cli` 时还要求与指定的可执行文件对照数值。[CI 运行记录](https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml)
 
 ```bash
 cargo test --locked --workspace
@@ -210,11 +234,13 @@ cargo check --locked -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-r
 # 需要 NumPy、SciPy 和 Matplotlib
 cargo build --locked --release -p nmr-read-cli
 python scripts/verify_math.py --cli target/release/nmr-read
+# With nmrglue 0.12
+python scripts/verify_interop.py --cli target/release/nmr-read
 python scripts/generate_visuals.py --svgs-only
 
 npm --prefix scripts ci
 node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md \
-  docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+  docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md docs/VALIDATION.md
 ```
 
 在 Windows 上，将 `target/release/nmr-read.exe` 传给 `--cli`。省略 `--cli` 时，脚本会检查 Python 参考实现并提示已跳过与编译后 CLI 的比较。

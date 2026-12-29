@@ -5,24 +5,26 @@ Run:
     python scripts/verify_math.py
     python scripts/verify_math.py --cli target/release/nmr-read
 
-Checks 24 mathematical, physical, and numerical properties with Python
+Checks 30 mathematical, physical, and numerical properties with Python
 reference implementations and constants from the Rust source. An explicitly
 provided `nmr-read` executable is required to pass the live CLI comparison.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 import numpy as np
 from scipy import integrate, linalg, optimize, signal, stats
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS: List[Tuple[str, bool, str]] = []
+RESULTS: list[tuple[str, bool, str]] = []
 
 
 def check(idx: int, name: str, cond: bool, detail: str = "") -> None:
@@ -56,7 +58,7 @@ class SplitMix64:
         v = float(self.next_u64() >> 11) / float(1 << 53)
         return max(v, 1e-12)
 
-    def next_gaussian_pair(self) -> Tuple[float, float]:
+    def next_gaussian_pair(self) -> tuple[float, float]:
         u1 = self.next_unit_f64()
         u2 = self.next_unit_f64()
         r = math.sqrt(-2.0 * math.log(u1))
@@ -81,7 +83,7 @@ PRESETS = {
 }
 
 
-def pascal_row(n: int) -> List[float]:
+def pascal_row(n: int) -> list[float]:
     row = [1.0]
     for _ in range(n):
         row = [1.0] + [row[i - 1] + row[i] for i in range(1, len(row))] + [1.0]
@@ -177,7 +179,7 @@ def ssim_1d_py(test: np.ndarray, ref: np.ndarray, window_size: int = 31) -> floa
     return total / count
 
 
-def compute_metrics_py(sig: np.ndarray, ref: np.ndarray | None = None) -> Dict[str, float | None]:
+def compute_metrics_py(sig: np.ndarray, ref: np.ndarray | None = None) -> dict[str, float | None]:
     noise_sigma = estimate_noise_sigma_py(sig)
     peak_amp = float(np.max(np.abs(sig)))
     snr_lin = peak_amp / noise_sigma
@@ -195,7 +197,7 @@ def verify_01_bloch_and_axis() -> None:
     t2 = 0.35
     y0 = np.array([1.2, -0.4], dtype=np.float64)
 
-    def rhs(_t: float, y: np.ndarray) -> List[float]:
+    def rhs(_t: float, y: np.ndarray) -> list[float]:
         mx, my = y
         return [-mx / t2 - omega * my, omega * mx - my / t2]
 
@@ -254,7 +256,7 @@ def verify_02_spin_hamiltonian_pascal() -> None:
         evals, evecs = linalg.eigh(h)
         trans_mat = evecs.T @ iap @ evecs
 
-        buckets: Dict[float, float] = {}
+        buckets: dict[float, float] = {}
         for i in range(len(evals)):
             for f in range(len(evals)):
                 w = float(trans_mat[f, i] ** 2)
@@ -403,7 +405,6 @@ def verify_06_half_dwell_rule() -> None:
     s_uncorr = np.sum(np.exp(-z * k))
     s_half = 0.5 + np.sum(np.exp(-z * k[1:]))
 
-    exact_uncorr = 1.0 / (1.0 - np.exp(-z))
     exact_half = 0.5 / np.tanh(0.5 * z)  # 0.5 * coth(z/2)
     err_half = abs(s_half - exact_half)
     pedestal_diff = abs((s_uncorr - s_half) - 0.5)
@@ -475,7 +476,6 @@ def verify_08_zero_fill_sinc_interpolation() -> None:
     y_zf = np.fft.fft(x_zf)
 
     # Exact Dirichlet-kernel (periodic sinc) interpolant of x_k at fractional indices j/4
-    p = np.arange(n, dtype=np.float64)
     k = np.arange(n, dtype=np.float64)
     max_err = 0.0
     for j in range(m):
@@ -540,7 +540,6 @@ def verify_10_lorentz_to_gauss() -> None:
     b = a / (2.0 * t_max)
 
     t = np.linspace(0.0, 4.0, 4001)
-    dt = t[1] - t[0]
     w_gm = np.exp(a * t - b * t**2)
     idx_peak = int(np.argmax(w_gm))
     t_peak_num = float(t[idx_peak])
@@ -605,7 +604,7 @@ def verify_12_phase_acme_entropy() -> None:
     frac = np.arange(n) / (n - 1) - 0.5
     distorted = spec * np.exp(-1j * (np.deg2rad(75.0) + np.deg2rad(-90.0) * frac))
 
-    def acme_score(p0: float, p1: float) -> Tuple[float, float]:
+    def acme_score(p0: float, p1: float) -> tuple[float, float]:
         reals = (distorted * np.exp(-1j * (math.radians(p0) + math.radians(p1) * frac))).real
         abs_d = np.abs(np.diff(reals))
         s = max(float(np.sum(abs_d)), 1e-18)
@@ -809,9 +808,9 @@ def verify_15_arpls_asymmetric_convergence() -> None:
 # ---------------------------------------------------------------------------
 # 16. QMF Wavelet Orthonormality, Vanishing Moments & Smith-Barnwell
 # ---------------------------------------------------------------------------
-def parse_wavelet_filters() -> Dict[str, np.ndarray]:
+def parse_wavelet_filters() -> dict[str, np.ndarray]:
     src = (ROOT / "crates" / "nmr-dsp" / "src" / "wavelet.rs").read_text(encoding="utf-8")
-    out: Dict[str, np.ndarray] = {"Haar": np.array([1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)])}
+    out: dict[str, np.ndarray] = {"Haar": np.array([1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)])}
     for fam in ("Db2", "Db4", "Db6", "Sym4"):
         m = re.search(rf"WaveletFamily::{fam}\s*=>\s*&\[(.*?)\]", src, re.DOTALL)
         assert m is not None, f"Could not parse {fam} from wavelet.rs"
@@ -859,12 +858,12 @@ def verify_16_qmf_wavelet_filters() -> None:
 # ---------------------------------------------------------------------------
 # 17. À Trous SWT <-> Dual-Coset ISWT Exact Perfect Reconstruction
 # ---------------------------------------------------------------------------
-def swt_1d_py(sig: np.ndarray, h0: np.ndarray, levels: int) -> Tuple[np.ndarray, List[np.ndarray]]:
+def swt_1d_py(sig: np.ndarray, h0: np.ndarray, levels: int) -> tuple[np.ndarray, list[np.ndarray]]:
     n = len(sig)
     l = len(h0)
     h1 = np.array([((-1.0) ** k) * h0[l - 1 - k] for k in range(l)])
     approx = sig.astype(np.float64).copy()
-    details: List[np.ndarray] = []
+    details: list[np.ndarray] = []
     idx_base = np.arange(n)
     for lv in range(levels):
         step = 1 << lv
@@ -879,7 +878,7 @@ def swt_1d_py(sig: np.ndarray, h0: np.ndarray, levels: int) -> Tuple[np.ndarray,
     return approx, details
 
 
-def iswt_1d_py(approx_final: np.ndarray, details: List[np.ndarray], h0: np.ndarray) -> np.ndarray:
+def iswt_1d_py(approx_final: np.ndarray, details: list[np.ndarray], h0: np.ndarray) -> np.ndarray:
     n = len(approx_final)
     l = len(h0)
     h1 = np.array([((-1.0) ** k) * h0[l - 1 - k] for k in range(l)])
@@ -904,7 +903,7 @@ def verify_17_swt_perfect_reconstruction() -> None:
     padded = np.concatenate([x, x[::-1]])
 
     max_err = 0.0
-    for fam, h0 in filters.items():
+    for h0 in filters.values():
         a, d = swt_1d_py(padded, h0, levels=4)
         rec = iswt_1d_py(a, d, h0)[:n]
         max_err = max(max_err, float(np.max(np.abs(x - rec))))
@@ -1045,12 +1044,12 @@ def lanczos_cadzow_py(sig: np.ndarray, rank: int, iters: int = 2, pencil_frac: f
         fft_x = np.fft.fft(current, n=n_fft_op)
         fft_xc = np.fft.fft(current.conj(), n=n_fft_op)
 
-        def mul_v(v: np.ndarray) -> np.ndarray:
+        def mul_v(v: np.ndarray, fft_x: np.ndarray = fft_x) -> np.ndarray:
             buf = np.zeros(n_fft_op, dtype=np.complex128)
             buf[:cols] = v[::-1]
             return np.fft.ifft(np.fft.fft(buf) * fft_x)[cols - 1 : cols - 1 + rows]
 
-        def mul_hu(u: np.ndarray) -> np.ndarray:
+        def mul_hu(u: np.ndarray, fft_xc: np.ndarray = fft_xc) -> np.ndarray:
             buf = np.zeros(n_fft_op, dtype=np.complex128)
             buf[:rows] = u[::-1]
             return np.fft.ifft(np.fft.fft(buf) * fft_xc)[rows - 1 : rows - 1 + cols]
@@ -1260,7 +1259,7 @@ def verify_24_live_rust_cli_parity(cli_bin: Path | None) -> None:
             if match is None:
                 raise AssertionError(f"Missing {label} benchmark row in CLI output:\n{proc.stdout}")
             for value, (metric, tolerance) in zip(
-                match.groups(), [("snr_db", 0.02), ("rmse", 5e-4), ("ssim", 5e-4)]
+                match.groups(), [("snr_db", 0.02), ("rmse", 5e-4), ("ssim", 5e-4)], strict=True
             ):
                 reference = metrics[metric]
                 if reference is None or abs(reference - float(value)) >= tolerance:
@@ -1277,6 +1276,639 @@ def verify_24_live_rust_cli_parity(cli_bin: Path | None) -> None:
         and abs(m_eth_c["rmse"] - 0.0473) < 0.001
         and abs(m_eth_c["ssim"] - 0.9956) < 0.001,
         f"Noisy={m_eth_n['snr_db']:.2f} dB -> Cadzow={m_eth_c['snr_db']:.2f} dB (SSIM={m_eth_c['ssim']:.4f}){cli_detail}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Helpers for v0.3 Axis-CSV I/O and Analytical Reference Models
+# ---------------------------------------------------------------------------
+def write_axis_csv_py(
+    path: Path,
+    spec: np.ndarray,
+    sf_mhz: float = 500.0,
+    sw_ppm: float = 10.0,
+    carrier_ppm: float = 5.0,
+    nucleus: str = "1H",
+) -> np.ndarray:
+    n = len(spec)
+    sw_hz = sw_ppm * sf_mhz
+    ppm = ppm_axis_py(n, sw_ppm, carrier_ppm)
+    tag = json.dumps(
+        {
+            "axis": {
+                "nucleus": nucleus,
+                "spectrometer_freq_mhz": sf_mhz,
+                "spectral_width_hz": sw_hz,
+                "offset_ppm": None,
+                "carrier_ppm": carrier_ppm,
+            },
+            "sf_known": True,
+            "domain": "Frequency",
+        }
+    )
+    lines = [f"# NMR-READ axis {tag}", "ppm,real,imag,magnitude"]
+    for x, z in zip(ppm, spec, strict=True):
+        lines.append(f"{x:.15g},{z.real:.15g},{z.imag:.15g},{abs(z):.15g}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return ppm
+
+
+def read_complex_csv_py(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    xs: list[float] = []
+    zs: list[complex] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("ppm,"):
+            continue
+        cols = line.split(",")
+        xs.append(float(cols[0]))
+        zs.append(complex(float(cols[1]), float(cols[2])))
+    return np.array(xs, dtype=np.float64), np.array(zs, dtype=np.complex128)
+
+
+def integrated_area_ppm_py(ppm: np.ndarray, real_y: np.ndarray, a: float, b: float) -> float:
+    """Exact replica of `crates/nmr-dsp/src/peaks.rs::integrated_area_ppm`."""
+    n = len(ppm)
+    high = min(max(a, b), float(ppm[0]))
+    low = max(min(a, b), float(ppm[-1]))
+    if high <= low or n < 2:
+        return 0.0
+    area = 0.0
+    for i in range(n - 1):
+        x0 = float(ppm[i])
+        x1 = float(ppm[i + 1])
+        start = min(high, x0)
+        end = max(low, x1)
+        if start > end:
+            y0 = float(real_y[i])
+            y1 = float(real_y[i + 1])
+            ys = y0 + (y1 - y0) * (start - x0) / (x1 - x0)
+            ye = y0 + (y1 - y0) * (end - x0) / (x1 - x0)
+            area += 0.5 * (ys + ye) * (start - end)
+    return area
+
+
+def pseudo_voigt_py(x: np.ndarray, h: float, x0: float, fwhm: float, eta: float) -> np.ndarray:
+    u = 2.0 * (x - x0) / fwhm
+    u2 = u * u
+    return h * (eta / (1.0 + u2) + (1.0 - eta) * np.exp(-math.log(2.0) * u2))
+
+
+def pseudo_voigt_area_py(h: float, fwhm: float, eta: float) -> float:
+    return h * abs(fwhm) * (eta * 0.5 * math.pi + (1.0 - eta) * math.sqrt(math.pi / (4.0 * math.log(2.0))))
+
+
+def hoye_tree_py(freqs_hz: list[float], weights: list[int]) -> list[float]:
+    """Independent Python Hoye (1994, 2002) inverted splitting tree extractor."""
+    lines = sorted(zip(freqs_hz, weights, strict=True), key=lambda t: t[0])
+    js: list[float] = []
+    for _ in range(10):
+        if len(lines) == 1 and lines[0][1] == 1:
+            return sorted(js, reverse=True)
+        j_cand = 0.5 * ((lines[1][0] - lines[0][0]) + (lines[-1][0] - lines[-2][0]))
+        rem = [w for _, w in lines]
+        parents: list[tuple[float, int]] = []
+        j_sum, j_wt = 0.0, 0
+        for a in range(len(lines)):
+            while rem[a] > 0:
+                target = lines[a][0] + j_cand
+                cands = [b for b in range(a + 1, len(lines)) if rem[b] > 0 and abs(lines[b][0] - target) <= 0.35]
+                if not cands:
+                    break
+                b = min(cands, key=lambda idx: abs(lines[idx][0] - target))
+                m = min(rem[a], rem[b])
+                rem[a] -= m
+                rem[b] -= m
+                parents.append((0.5 * (lines[a][0] + lines[b][0]), m))
+                j_sum += (lines[b][0] - lines[a][0]) * m
+                j_wt += m
+        assert sum(rem) == 0 and j_wt > 0
+        js.append(j_sum / j_wt)
+        parents.sort(key=lambda t: t[0])
+        merged: list[tuple[float, int]] = []
+        for nu, w in parents:
+            if merged and abs(nu - merged[-1][0]) <= 0.25:
+                tot = merged[-1][1] + w
+                merged[-1] = ((merged[-1][0] * merged[-1][1] + nu * w) / tot, tot)
+            else:
+                merged.append((nu, w))
+        lines = merged
+    raise AssertionError("Hoye tree did not terminate")
+
+
+# ---------------------------------------------------------------------------
+# 25. Hilbert Transform Reconstruction (process --hilbert)
+# ---------------------------------------------------------------------------
+def verify_25_hilbert_transform(cli_bin: Path | None) -> None:
+    n_fid = 512
+    n_zf = 1024
+    sw_hz = 2000.0
+    t = np.arange(n_fid, dtype=np.float64) / sw_hz
+    fid = np.zeros(n_zf, dtype=np.complex128)
+    fid[:n_fid] = (
+        1.0 * np.exp(-25.0 * t) * np.exp(1j * 2.0 * math.pi * 250.0 * t)
+        + 0.6 * np.exp(-30.0 * t) * np.exp(1j * 2.0 * math.pi * (-400.0) * t)
+    )
+    spec = fft_1d_py(fid, half_first_point=True)
+    real_in = spec.real.copy()
+
+    # Exact causal N-point Hilbert matches zero-filled FFT imaginary channel to machine precision
+    t_rec = ifft_1d_py(real_in.astype(np.complex128))
+    t_rec[1 : n_zf // 2] *= 2.0
+    t_rec[n_zf // 2 + 1 :] = 0.0
+    exact_ht = fft_1d_py(t_rec, half_first_point=False)
+    exact_im_err = float(np.max(np.abs(exact_ht.imag - spec.imag)))
+
+    # Edge-safe 2N zero-padded Hilbert (SciPy reference matching `hilbert_reconstruct`)
+    scipy_ht = signal.hilbert(real_in, N=2 * n_zf)[:n_zf]
+    rel_2x_err = float(np.max(np.abs(scipy_ht.imag - spec.imag)) / np.max(np.abs(spec.imag)))
+    interior = slice(n_zf // 8, n_zf - n_zf // 8)
+    interior_2x_err = float(
+        np.max(np.abs(scipy_ht.imag[interior] - spec.imag[interior])) / np.max(np.abs(spec.imag))
+    )
+
+    cli_ok = True
+    cli_detail = "; live CLI skipped"
+    if cli_bin is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            in_csv = Path(tmp) / "real_only.csv"
+            out_csv = Path(tmp) / "hilbert_out.csv"
+            write_axis_csv_py(in_csv, real_in.astype(np.complex128), sf_mhz=500.0, sw_ppm=4.0, carrier_ppm=5.0)
+            subprocess.run(
+                [str(cli_bin), "process", str(in_csv), "--hilbert", "--out-csv", str(out_csv)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            _, cli_spec = read_complex_csv_py(out_csv)
+            cli_re_err = float(np.max(np.abs(cli_spec.real - real_in)))
+            cli_im_err = float(np.max(np.abs(cli_spec.imag - scipy_ht.imag)))
+            cli_ok = cli_re_err < 1e-10 and cli_im_err < 1e-10
+            cli_detail = f"; CLI vs SciPy 2N Hilbert re_err={cli_re_err:.2e}, im_err={cli_im_err:.2e}"
+
+    check(
+        25,
+        "Hilbert transform reconstruction (exact & 2N edge-safe CLI parity)",
+        exact_im_err < 1e-12 and rel_2x_err < 0.02 and interior_2x_err < 0.01 and cli_ok,
+        f"exact_im_err={exact_im_err:.2e}, 2N_interior_rel={interior_2x_err:.4f}{cli_detail}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 26. GSD + Pseudo-Voigt Deconvolution (deconvolve --json)
+# ---------------------------------------------------------------------------
+def verify_26_gsd_deconvolution(cli_bin: Path | None) -> None:
+    # 1. Verify analytical Pseudo-Voigt integral vs quadrature and exact Jacobian vs central finite diffs
+    h0, x0, g0, eta0 = 10.0, 3.72, 0.04, 0.80
+    num_area, _ = integrate.quad(
+        lambda x: float(pseudo_voigt_py(np.array([x]), h0, x0, g0, eta0)[0]),
+        x0 - 50.0,
+        x0 + 50.0,
+        limit=200,
+    )
+    ana_area = pseudo_voigt_area_py(h0, g0, eta0)
+    area_rel_err = abs(num_area - ana_area) / ana_area
+
+    x_probe = np.array([3.705], dtype=np.float64)
+    u = 2.0 * (x_probe[0] - x0) / g0
+    l0 = 1.0 / (1.0 + u * u)
+    gf0 = math.exp(-math.log(2.0) * u * u)
+    t_mix = eta0 * l0 * l0 + (1.0 - eta0) * math.log(2.0) * gf0
+    jac_ana = np.array(
+        [
+            eta0 * l0 + (1.0 - eta0) * gf0,
+            (4.0 * h0 * u / g0) * t_mix,
+            (2.0 * h0 * u * u / g0) * t_mix,
+            h0 * (l0 - gf0),
+        ]
+    )
+    eps = 1e-7
+    base_p = np.array([h0, x0, g0, eta0], dtype=np.float64)
+    jac_fd = np.zeros(4, dtype=np.float64)
+    for k in range(4):
+        dp = np.zeros(4, dtype=np.float64)
+        dp[k] = eps
+        f_plus = float(pseudo_voigt_py(x_probe, *(base_p + dp))[0])
+        f_minus = float(pseudo_voigt_py(x_probe, *(base_p - dp))[0])
+        jac_fd[k] = (f_plus - f_minus) / (2.0 * eps)
+    jac_rel_err = float(np.max(np.abs(jac_ana - jac_fd) / np.maximum(np.abs(jac_fd), 1.0)))
+
+    xs = np.linspace(3.55, 3.85, 501)
+    y_obs = pseudo_voigt_py(xs, 10.0, 3.720, 0.040, 0.80) + pseudo_voigt_py(xs, 8.5, 3.675, 0.040, 0.80)
+    fit = optimize.least_squares(
+        lambda p: (pseudo_voigt_py(xs, *p[:4]) + pseudo_voigt_py(xs, *p[4:]) - y_obs),
+        x0=[9.5, 3.722, 0.042, 0.75, 8.0, 3.673, 0.038, 0.75],
+        bounds=([0, 3.6, 0.005, 0.0, 0, 3.6, 0.005, 0.0], [30, 3.8, 0.2, 1.0, 30, 3.8, 0.2, 1.0]),
+    )
+    py_center_err = max(abs(fit.x[1] - 3.720), abs(fit.x[5] - 3.675))
+
+    cli_ok = True
+    cli_detail = "; live CLI skipped"
+    if cli_bin is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            eth_csv = Path(tmp) / "ethanol.csv"
+            eth_spec = fft_1d_py(generate_synthetic_fid_py("ethanol", 16384, 500.0, 12.0, 5.0, 0.0, 7), True)
+            write_axis_csv_py(eth_csv, eth_spec, sf_mhz=500.0, sw_ppm=12.0, carrier_ppm=5.0)
+            proc = subprocess.run(
+                [str(cli_bin), "deconvolve", str(eth_csv), "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            res = json.loads(proc.stdout)
+            peaks = res["peaks"]
+            r2 = float(res["r_squared"])
+            area_ch3 = sum(p["area"] for p in peaks if 1.10 <= p["ppm"] <= 1.26)
+            area_ch2 = sum(p["area"] for p in peaks if 3.57 <= p["ppm"] <= 3.73)
+            area_oh = sum(p["area"] for p in peaks if 4.74 <= p["ppm"] <= 4.90)
+            ratio_32 = area_ch3 / max(area_ch2, 1e-12)
+            ratio_21 = area_ch2 / max(area_oh, 1e-12)
+            ch3_center = sum(p["ppm"] * p["area"] for p in peaks if 1.10 <= p["ppm"] <= 1.26) / max(area_ch3, 1e-12)
+            ch2_center = sum(p["ppm"] * p["area"] for p in peaks if 3.57 <= p["ppm"] <= 3.73) / max(area_ch2, 1e-12)
+            cli_ok = (
+                len(peaks) == 9
+                and r2 > 0.99
+                and abs(ch3_center - 1.18) < 0.002
+                and abs(ch2_center - 3.65) < 0.002
+                and abs(ratio_32 - 1.5) / 1.5 < 0.02
+                and abs(ratio_21 - 2.0) / 2.0 < 0.02
+            )
+            cli_detail = (
+                f"; CLI ethanol peaks={len(peaks)}, R2={r2:.5f}, "
+                f"CH3:CH2={ratio_32:.3f}, CH2:OH={ratio_21:.3f}"
+            )
+
+    check(
+        26,
+        "GSD + Pseudo-Voigt analytical area, Jacobian & ethanol deconvolution",
+        area_rel_err < 1e-3 and jac_rel_err < 1e-7 and py_center_err < 1e-6 and cli_ok,
+        f"quad_area_rel={area_rel_err:.2e}, jac_fd_rel={jac_rel_err:.2e}, SciPy_doublet_err={py_center_err:.2e}{cli_detail}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 27. Hoye Multiplet Splitting Tree & Journal Formatters (multiplets --json)
+# ---------------------------------------------------------------------------
+def verify_27_hoye_multiplets(cli_bin: Path | None) -> None:
+    # Standalone Hoye splitting-tree checks: dt (14.0, 7.0) and ddd (16.0, 8.4, 3.2)
+    dt_js = hoye_tree_py([-14.0, -7.0, 0.0, 7.0, 14.0], [1, 2, 2, 2, 1])
+    ddd_lines = [
+        -0.5 * (16.0 + 8.4 + 3.2) + a * 16.0 + b * 8.4 + c * 3.2
+        for a in (0, 1)
+        for b in (0, 1)
+        for c in (0, 1)
+    ]
+    ddd_js = hoye_tree_py(ddd_lines, [1] * 8)
+    py_ok = (
+        np.allclose(dt_js, [14.0, 7.0, 7.0], atol=1e-9)
+        and np.allclose(ddd_js, [16.0, 8.4, 3.2], atol=1e-9)
+    )
+
+    cli_ok = True
+    cli_detail = "; live CLI skipped"
+    if cli_bin is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            eth_csv = Path(tmp) / "ethanol.csv"
+            eth_spec = fft_1d_py(generate_synthetic_fid_py("ethanol", 8192, 500.0, 12.0, 5.0, 0.0, 7), True)
+            write_axis_csv_py(eth_csv, eth_spec, sf_mhz=500.0, sw_ppm=12.0, carrier_ppm=5.0)
+            proc = subprocess.run(
+                [str(cli_bin), "multiplets", str(eth_csv), "--style", "acs", "--solvent", "CDCl3", "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            rep = json.loads(proc.stdout)
+            mults = rep["multiplets"]
+            ch2 = next((m for m in mults if abs(m["center_ppm"] - 3.65) < 0.04), None)
+            ch3 = next((m for m in mults if abs(m["center_ppm"] - 1.18) < 0.04), None)
+            text = rep["text"]
+            cli_ok = (
+                ch2 is not None
+                and ch3 is not None
+                and ch2["multiplicity"] == "q"
+                and ch3["multiplicity"] == "t"
+                and abs(ch2["couplings"][0]["j_hz"] - 7.0) < 0.35
+                and abs(ch3["couplings"][0]["j_hz"] - 7.0) < 0.35
+                and "1H NMR (500 MHz, CDCl3): δ" in text
+                and "(q, J =" in text
+                and "(t, J =" in text
+            )
+            j_q = ch2["couplings"][0]["j_hz"] if ch2 else 0.0
+            j_t = ch3["couplings"][0]["j_hz"] if ch3 else 0.0
+            cli_detail = f"; CLI CH2=q (J={j_q:.2f} Hz), CH3=t (J={j_t:.2f} Hz)"
+
+    check(
+        27,
+        "Hoye inverted splitting tree & ACS journal multiplet report",
+        py_ok and cli_ok,
+        f"Py dt={dt_js}, ddd={[round(x, 2) for x in ddd_js]}{cli_detail}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 28. qNMR Purity, Concentration & RSS 1-Sigma Uncertainty (qnmr --json)
+# ---------------------------------------------------------------------------
+def verify_28_qnmr_purity_and_rss(cli_bin: Path | None) -> None:
+    n = 4096
+    sf_mhz, sw_ppm, carrier = 500.0, 12.0, 5.0
+    ppm = ppm_axis_py(n, sw_ppm, carrier)
+    rng = np.random.default_rng(2801)
+    # 3 clean well-separated singlets: Std (6.35, 2H), Analyte R1 (3.80, 2H), Analyte R2 (1.30, 3H)
+    real_y = (
+        10.0 / (1.0 + ((ppm - 6.35) / 0.012) ** 2)
+        + 10.0 / (1.0 + ((ppm - 3.80) / 0.012) ** 2)
+        + 15.0 / (1.0 + ((ppm - 1.30) / 0.012) ** 2)
+        + rng.normal(scale=0.01, size=n)
+    )
+    sigma = estimate_noise_sigma_py(real_y)
+
+    std_mw, std_mass, std_pur, std_h = 116.07, 10.0, 0.998, 2.0
+    ana_mw, ana_mass, ana_vol = 170.0, 15.0, 0.6
+    std_area = integrated_area_ppm_py(ppm, real_y, 6.55, 6.15)
+    a1_area = integrated_area_ppm_py(ppm, real_y, 4.00, 3.60)
+    a2_area = integrated_area_ppm_py(ppm, real_y, 1.50, 1.10)
+
+    def region_snr(hi: float, lo: float) -> float:
+        mask = (ppm >= lo) & (ppm <= hi)
+        return float(np.max(real_y[mask])) / sigma
+
+    def int_rel_u(snr_val: float) -> float:
+        return max(1.0 / snr_val, 0.002)
+
+    n_std = (std_mass * std_pur) / std_mw
+    r1 = (a1_area / 2.0) / (std_area / std_h)
+    r2 = (a2_area / 3.0) / (std_area / std_h)
+    py_ratio = 0.5 * (r1 + r2)
+    p1 = 100.0 * (r1 * n_std * ana_mw) / ana_mass
+    p2 = 100.0 * (r2 * n_std * ana_mw) / ana_mass
+    c1 = 1000.0 * (r1 * n_std) / ana_vol
+    c2 = 1000.0 * (r2 * n_std) / ana_vol
+    py_purity = 0.5 * (p1 + p2)
+    py_conc = 0.5 * (c1 + c2)
+    sd_p = math.sqrt((p1 - py_purity) ** 2 + (p2 - py_purity) ** 2)
+    sd_c = math.sqrt((c1 - py_conc) ** 2 + (c2 - py_conc) ** 2)
+    sem_p_rel = (sd_p / math.sqrt(2.0)) / py_purity
+    sem_c_rel = (sd_c / math.sqrt(2.0)) / py_conc
+
+    u_m, u_p, u_v = 0.002, 0.001, 0.005
+    u_i_std = int_rel_u(region_snr(6.55, 6.15))
+    u_i_a1 = int_rel_u(region_snr(4.00, 3.60))
+    u_i_a2 = int_rel_u(region_snr(1.50, 1.10))
+    # Sensitivity of the arithmetic mean to each *absolute* area error.
+    # Shared standard terms do not shrink with the number of resonances.
+    u_i_ana = math.hypot(r1 * u_i_a1, r2 * u_i_a2) / (r1 + r2)
+
+    py_u_purity = py_purity * math.sqrt(u_m**2 + u_p**2 + u_m**2 + u_i_std**2 + max(u_i_ana, sem_p_rel)**2)
+    py_u_conc = py_conc * math.sqrt(u_m**2 + u_p**2 + u_v**2 + u_i_std**2 + max(u_i_ana, sem_c_rel)**2)
+
+    cli_ok = True
+    cli_detail = "; live CLI skipped"
+    if cli_bin is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            q_csv = Path(tmp) / "qnmr.csv"
+            write_axis_csv_py(q_csv, real_y.astype(np.complex128), sf_mhz=sf_mhz, sw_ppm=sw_ppm, carrier_ppm=carrier)
+            proc = subprocess.run(
+                [
+                    str(cli_bin),
+                    "qnmr",
+                    str(q_csv),
+                    "--std-from",
+                    "6.55",
+                    "--std-to",
+                    "6.15",
+                    "--std-mw",
+                    str(std_mw),
+                    "--std-mass",
+                    str(std_mass),
+                    "--std-purity",
+                    str(std_pur),
+                    "--std-h",
+                    "2",
+                    "--analyte-region",
+                    "4.00:3.60",
+                    "--analyte-region",
+                    "1.50:1.10",
+                    "--analyte-mw",
+                    str(ana_mw),
+                    "--analyte-mass",
+                    str(ana_mass),
+                    "--analyte-volume",
+                    str(ana_vol),
+                    "--analyte-h",
+                    "2",
+                    "--analyte-h",
+                    "3",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            res = json.loads(proc.stdout)
+            err_pur = abs(res["purity_percent"] - py_purity)
+            err_up = abs(res["purity_uncertainty_percent"] - py_u_purity)
+            err_conc = abs(res["concentration_mm"] - py_conc)
+            err_uc = abs(res["concentration_uncertainty_mm"] - py_u_conc)
+            err_rat = abs(res["molar_ratio"] - py_ratio)
+            max_err = max(err_pur, err_up, err_conc, err_uc, err_rat)
+            cli_ok = max_err < 1e-6 and len(res["warnings"]) == 0
+            cli_detail = (
+                f"; CLI purity={res['purity_percent']:.4f}±{res['purity_uncertainty_percent']:.4f}%, "
+                f"conc={res['concentration_mm']:.4f}±{res['concentration_uncertainty_mm']:.4f} mM, "
+                f"max_diff={max_err:.2e}"
+            )
+
+    check(
+        28,
+        "qNMR purity, concentration & RSS 1-sigma uncertainty propagation",
+        95.0 < py_purity < 100.0 and py_u_purity > 0.0 and cli_ok,
+        f"Py purity={py_purity:.4f}±{py_u_purity:.4f}%{cli_detail}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 29. Pseudo-2D T1 / T2 / DOSY Nonlinear Dynamics (dynamics --synthetic)
+# ---------------------------------------------------------------------------
+def verify_29_dynamics_t1_t2_dosy(cli_bin: Path | None) -> None:
+    # Standalone SciPy nonlinear least-squares reference fits
+    t1_x = np.array([0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.2, 2.0, 3.5, 5.0, 7.5, 10.0])
+    t1_y = 12.0 * (1.0 - 2.0 * 0.98 * np.exp(-t1_x / 1.20))
+    p_t1, _ = optimize.curve_fit(lambda t, m0, a, t1: m0 * (1.0 - 2.0 * a * np.exp(-t / t1)), t1_x, t1_y, p0=[12.0, 1.0, 1.0])
+
+    t2_x = np.array([0.005, 0.01, 0.02, 0.04, 0.07, 0.10, 0.15, 0.22, 0.30, 0.40, 0.50, 0.65])
+    t2_y = 12.0 * np.exp(-t2_x / 0.15)
+    p_t2, _ = optimize.curve_fit(lambda t, m0, t2: m0 * np.exp(-t / t2), t2_x, t2_y, p0=[12.0, 0.2])
+
+    gamma = 2.675_221_874_4e8
+    grads = np.linspace(0.02, 0.50, 16)
+    b_vals = (gamma * 0.9 * grads * 0.002) ** 2 * (0.050 - 0.002 / 3.0 - 0.5 * 0.0002)
+    dosy_y = 10.0 * np.exp(-1.15e-9 * b_vals)
+    p_d, _ = optimize.curve_fit(lambda b, i0, d_s: i0 * np.exp(-d_s * (b * 1e-10)), b_vals, dosy_y, p0=[10.0, 10.0])
+    py_ok = (
+        abs(p_t1[2] - 1.20) < 1e-8
+        and abs(p_t2[1] - 0.15) < 1e-8
+        and abs(p_d[1] * 1e-10 - 1.15e-9) < 1e-16
+    )
+
+    cli_ok = True
+    cli_detail = "; live CLI skipped"
+    if cli_bin is not None:
+        expected_map = {
+            "t1": [(7.26, 1.20), (3.72, 0.65), (1.25, 2.10)],
+            "t2": [(7.26, 0.15), (3.72, 0.08), (1.25, 0.25)],
+            "dosy": [(7.10, 3.20e-10), (3.72, 1.15e-9), (1.25, 1.15e-9)],
+        }
+        max_rel_err = 0.0
+        min_r2 = 1.0
+        for kind, expected in expected_map.items():
+            proc = subprocess.run(
+                [str(cli_bin), "dynamics", "--synthetic", kind, "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            fit = json.loads(proc.stdout)
+            curves = fit["curves"]
+            if len(curves) != len(expected):
+                cli_ok = False
+            for ppm_target, true_val in expected:
+                c = next((item for item in curves if abs(item["ppm"] - ppm_target) < 0.05), None)
+                if c is None:
+                    cli_ok = False
+                    continue
+                rel = abs(c["primary_value"] - true_val) / true_val
+                max_rel_err = max(max_rel_err, rel)
+                min_r2 = min(min_r2, float(c["r_squared"]))
+                if rel >= 0.02 or c["r_squared"] <= 0.999 or not math.isfinite(c["primary_error"]):
+                    cli_ok = False
+        cli_detail = f"; CLI T1/T2/DOSY max_rel_err={max_rel_err:.4%}, min_R2={min_r2:.5f}"
+
+    check(
+        29,
+        "Pseudo-2D T1 / T2 / DOSY Stejskal-Tanner dynamics fitting",
+        py_ok and cli_ok,
+        f"SciPy exact T1={p_t1[2]:.4f}s, T2={p_t2[1]:.4f}s, D={p_d[1] * 1e-10:.3e} m^2/s{cli_detail}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 30. Publication SVG & Analytical Report Smoke Validation
+# ---------------------------------------------------------------------------
+def verify_30_svg_and_reports(cli_bin: Path | None) -> None:
+    # Standalone XML parser sanity check
+    sample_root = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><path d="M0 0 L10 10"/></svg>')
+    py_ok = sample_root.tag.endswith("svg")
+
+    cli_ok = True
+    cli_detail = "; live CLI skipped"
+    if cli_bin is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            eth_csv = tdir / "ethanol.csv"
+            eth_spec = fft_1d_py(generate_synthetic_fid_py("ethanol", 4096, 500.0, 12.0, 5.0, 0.0, 7), True)
+            write_axis_csv_py(eth_csv, eth_spec, sf_mhz=500.0, sw_ppm=12.0, carrier_ppm=5.0)
+
+            svg_out = tdir / "ethanol.svg"
+            html_out = tdir / "report.html"
+            md_out = tdir / "report.md"
+            json_out = tdir / "report.json"
+
+            subprocess.run(
+                [
+                    str(cli_bin),
+                    "export-svg",
+                    str(eth_csv),
+                    "-o",
+                    str(svg_out),
+                    "--peaks",
+                    "--integrals",
+                    "--multiplets",
+                    "--deconv",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            svg_text = svg_out.read_text(encoding="utf-8")
+            svg_root = ET.fromstring(svg_text)
+            svg_ok = svg_root.tag.endswith("svg") and "viewBox" in svg_root.attrib and ("<path" in svg_text or "<polyline" in svg_text)
+
+            subprocess.run(
+                [
+                    str(cli_bin),
+                    "report",
+                    str(eth_csv),
+                    "--format",
+                    "html",
+                    "--solvent",
+                    "CDCl3",
+                    "--include-deconv",
+                    "--include-screen",
+                    "-o",
+                    str(html_out),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            html_text = html_out.read_text(encoding="utf-8")
+            html_ok = (
+                html_text.lstrip().startswith("<!DOCTYPE html>")
+                and "<svg" in html_text
+                and "@media print" in html_text
+                and "</html>" in html_text
+            )
+
+            subprocess.run(
+                [str(cli_bin), "report", str(eth_csv), "--format", "md", "--solvent", "CDCl3", "-o", str(md_out)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            md_text = md_out.read_text(encoding="utf-8")
+            md_ok = "#" in md_text and "1H NMR" in md_text
+
+            subprocess.run(
+                [
+                    str(cli_bin),
+                    "report",
+                    str(eth_csv),
+                    "--format",
+                    "json",
+                    "--solvent",
+                    "CDCl3",
+                    "--include-deconv",
+                    "-o",
+                    str(json_out),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            rep_json = json.loads(json_out.read_text(encoding="utf-8"))
+            json_ok = (
+                rep_json.get("nucleus") == "1H"
+                and rep_json.get("deconv") is not None
+                and rep_json.get("multiplets") is not None
+                and len(rep_json.get("peaks", [])) > 0
+            )
+            cli_ok = svg_ok and html_ok and md_ok and json_ok
+            cli_detail = f"; CLI SVG={len(svg_text)}B XML-valid, HTML={len(html_text)}B, MD={len(md_text)}B, JSON peaks={len(rep_json['peaks'])}"
+
+    check(
+        30,
+        "Publication vector SVG XML & HTML5/MD/JSON analytical reports",
+        py_ok and cli_ok,
+        f"ET.fromstring XML check passed{cli_detail}",
     )
 
 
@@ -1312,7 +1944,13 @@ def main() -> None:
     verify_22_multiscan_and_box_muller()
     verify_23_parabolic_peak_and_ssim()
     verify_24_live_rust_cli_parity(cli_bin)
-    print(f"\nALL PASS ({len(RESULTS)}/24)")
+    verify_25_hilbert_transform(cli_bin)
+    verify_26_gsd_deconvolution(cli_bin)
+    verify_27_hoye_multiplets(cli_bin)
+    verify_28_qnmr_purity_and_rss(cli_bin)
+    verify_29_dynamics_t1_t2_dosy(cli_bin)
+    verify_30_svg_and_reports(cli_bin)
+    print(f"\nALL PASS ({len(RESULTS)}/30)")
 
 
 if __name__ == "__main__":

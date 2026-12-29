@@ -2,12 +2,12 @@
 import getpass
 import json
 import os
-from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
 import time
 import zipfile
+from pathlib import Path
 
 from package_release import PLATFORMS, validate_binary
 
@@ -114,4 +114,10 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
         raise SystemExit(f"Unexpected integration result: {measurement}")
     command(*prefix, cli, "analyze2d", "--help")
     print("Verified the packaged CLI's integration and 2D command")
+    example = root / "docs/examples/qnmr.nmrflow.json"
+    replay = json.loads(command(*prefix, cli, "run", example, "--json"))
+    result = replay["samples"][0]["qnmr"]["2"]
+    if not (abs(result["purity_percent"] - 98.0) < 0.12 and abs(result["concentration_mm"] - 140.0) < 0.2):
+        raise SystemExit(f"Incorrect packaged qNMR result: {result}")
+    print("Verified packaged qNMR workflow and concentration")
     smoke_gui(gui, prefix, stage)

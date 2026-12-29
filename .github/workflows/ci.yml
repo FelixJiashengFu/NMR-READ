@@ -29,6 +29,7 @@ jobs:
 
   test-native:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -56,10 +57,27 @@ jobs:
         run: cargo check --locked -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-read-gui
       - name: Install Trunk
         uses: jetli/trunk-action@v0.5.0
+        with:
+          version: v0.22.2
       - name: Build Wasm bundle
         run: |
           trunk build --locked --release --public-url "/NMR-READ/"
           python3 scripts/pack_offline.py dist "$RUNNER_TEMP/nmr-read-offline.html"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Open offline Studio and verify qNMR export in Chrome
+        timeout-minutes: 4
+        run: |
+          npm --prefix scripts ci --ignore-scripts --no-audit --no-fund
+          node scripts/smoke_web.mjs "$RUNNER_TEMP/nmr-read-offline.html" "$RUNNER_TEMP/studio-previews"
+      - name: Save rendered Studio screenshots for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-previews
+          path: ${{ runner.temp }}/studio-previews/*.png
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/main'
         with:
@@ -76,10 +94,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Lint Python scripts with Ruff
+        run: |
+          python -m pip install ruff
+          ruff check scripts/
       - name: Install scientific Python stack
-        run: python -m pip install --upgrade pip && pip install numpy scipy matplotlib
-      - name: Run independent 24-check math & physics verification
+        run: python -m pip install --upgrade pip && pip install "numpy>=2" scipy matplotlib nmrglue==0.12
+      - name: Run independent 30-check math & physics verification
         run: python scripts/verify_math.py --cli target/release/nmr-read
+      - name: Verify NMRPipe headers, complex FFT, ppm and signed integrals using nmrglue
+        run: python scripts/verify_interop.py --cli target/release/nmr-read
       - name: Verify deterministic SVG assets are up to date
         run: python scripts/generate_visuals.py --svgs-only && git diff --exit-code docs/assets/
       - uses: actions/setup-node@v4
@@ -91,7 +115,7 @@ jobs:
         working-directory: scripts
         run: npm ci
       - name: Check MathJax syntax, formula width & link integrity
-        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/ANALYSIS.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+        run: node scripts/check_math.mjs README.md README.zh-CN.md docs/ANALYSIS.md docs/MATH_AND_PHYSICS.md docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md docs/VALIDATION.md
 
   deploy-pages:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

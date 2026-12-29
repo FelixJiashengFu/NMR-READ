@@ -1,13 +1,19 @@
 use crate::binread::{BinReader, Endian};
 use crate::error::{NmrIoError, Result};
 use crate::virtual_fs::LoadedDataset;
-use nmr_core::{AcquisitionParams, AxisMeta, Domain, NmrFormat, Signal1D, Signal2D};
+use nmr_core::{
+    AcquisitionParams, AxisMeta, Domain, NmrFormat, Signal1D, Signal2D, parse_solvent_id,
+};
 use num_complex::Complex64;
 use std::collections::BTreeMap;
 
 /// Parse a JEOL Delta (`.jdf`) binary file in pure Rust.
 ///
 /// The fixed header is big-endian. Its byte-order flag applies to parameters and sample data.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy JEOL .jdf binary parser; remove once header and data decoding are split"
+)]
 pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
     if bytes.len() < 1400 {
         return Err(NmrIoError::Malformed {
@@ -144,6 +150,9 @@ pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
         } else {
             r.read_f64()?
         };
+        if !v.is_finite() {
+            return Err(malformed("Non-finite intensity value in JEOL .jdf data"));
+        }
         raw_floats.push(v);
     }
 
@@ -153,21 +162,35 @@ pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
         let number = |key: &str| param(key).and_then(|v| v.parse::<f64>().ok());
         let sf = number("freq")
             .map(|hz| hz / 1e6)
-            .filter(|v| *v > 0.0)
-            .unwrap_or(if base_freq[i] > 0.0 {
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(if base_freq[i].is_finite() && base_freq[i] > 0.0 {
                 base_freq[i]
             } else {
                 500.0
             });
         let n = data_points[i] as f64;
         let (domain, sw, offset) = match units[i * 2 + 1] {
-            0 | 28 => (Domain::Time, number("sweep").unwrap_or(6000.0), None),
-            26 if axis_start[i] >= axis_stop[i] => {
+            0 | 28 => (
+                Domain::Time,
+                number("sweep")
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(6000.0),
+                None,
+            ),
+            26 if axis_start[i].is_finite()
+                && axis_stop[i].is_finite()
+                && axis_start[i] >= axis_stop[i] =>
+            {
                 let sw = if n > 1.0 {
                     (axis_start[i] - axis_stop[i]) * n / (n - 1.0) * sf
                 } else {
-                    number("sweep").unwrap_or(6000.0)
+                    number("sweep")
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(6000.0)
                 };
+                if !sw.is_finite() || sw <= 0.0 {
+                    return Err(malformed("Non-finite spectral width in JEOL .jdf axis"));
+                }
                 (Domain::Frequency, sw, Some(axis_start[i]))
             }
             _ => return Err(malformed("Unsupported spectral axis units or ordering")),
@@ -191,6 +214,17 @@ pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
         None
     };
     let f1_domain = indirect.as_ref().map(|(_, d)| *d).unwrap_or(Domain::Time);
+    let solvent = vendor_params
+        .get("solvent")
+        .map(|s| s.trim())
+        .filter(|s| {
+            !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("off")
+        })
+        .map(|raw| {
+            parse_solvent_id(raw)
+                .map(|id| id.display_name().to_string())
+                .unwrap_or_else(|| raw.to_string())
+        });
     let meta = AcquisitionParams {
         title: if title.is_empty() {
             filename.into()
@@ -206,6 +240,8 @@ pub fn load_jdf_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(1),
         vendor_params,
+        solvent,
+        ..Default::default()
     };
 
     if ndim >= 2 && (data_format_code == 2 || data_format_code == 12) {
@@ -384,5 +420,25 @@ mod tests {
         assert_eq!(ds.meta.title, "Ethanol1H");
         assert!((ds.data[1].re - 2.0).abs() < 1e-9);
         assert!((ds.data[1].im - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn jdf_rejects_non_finite_samples() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut buf = vec![0u8; 1600];
+            buf[0..8].copy_from_slice(b"JEOL.NMR");
+            buf[8] = 1;
+            buf[12] = 1;
+            buf[13] = 0b1000_0000;
+            buf[14] = 1; // f64, 1D
+            buf[24] = 1; // real
+            buf[176..180].copy_from_slice(&2u32.to_be_bytes());
+            buf[240..244].copy_from_slice(&1u32.to_be_bytes());
+            buf[1064..1072].copy_from_slice(&500.0_f64.to_be_bytes());
+            buf[1284..1288].copy_from_slice(&1400u32.to_be_bytes());
+            buf[1400..1408].copy_from_slice(&1.0_f64.to_le_bytes());
+            buf[1408..1416].copy_from_slice(&bad.to_le_bytes());
+            assert!(load_jdf_bytes("bad.jdf", &buf).is_err());
+        }
     }
 }

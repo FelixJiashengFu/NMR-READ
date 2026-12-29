@@ -12,3 +12,6 @@ num-complex.workspace = true
 rustfft.workspace = true
 faer.workspace = true
 serde.workspace = true
+
+[lints]
+workspace = true

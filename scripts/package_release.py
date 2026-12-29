@@ -2,7 +2,6 @@
 """Package already-built NMR-READ native binaries into one platform archive."""
 
 import argparse
-from pathlib import Path
 import plistlib
 import re
 import shutil
@@ -13,7 +12,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-
+from pathlib import Path
 
 PLATFORMS = {
     "x86_64-pc-windows-msvc": "windows-x86_64",

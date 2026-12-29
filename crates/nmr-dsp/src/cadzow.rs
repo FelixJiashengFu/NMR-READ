@@ -34,6 +34,8 @@ struct FftHankelOperator {
     fft_x_conj_rev: Vec<Complex64>,
     fft_fwd: std::sync::Arc<dyn rustfft::Fft<f64>>,
     fft_inv: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    buf: Vec<Complex64>,
+    scratch: Vec<Complex64>,
 }
 
 impl FftHankelOperator {
@@ -46,19 +48,23 @@ impl FftHankelOperator {
         let mut planner = FftPlanner::<f64>::new();
         let fft_fwd = planner.plan_fft_forward(n_fft);
         let fft_inv = planner.plan_fft_inverse(n_fft);
+        let scratch_len = fft_fwd
+            .get_inplace_scratch_len()
+            .max(fft_inv.get_inplace_scratch_len());
+        let mut scratch = vec![Complex64::new(0.0, 0.0); scratch_len];
 
         // For H * v: (H v)[r] = sum_{c=0}^{cols-1} x[r + c] v[c]
         // Reverse v -> v_rev[j] = v[cols - 1 - j], then (x * v_rev)[r + cols - 1] = sum_c x[r + c] v[c].
         let mut fft_x = vec![Complex64::new(0.0, 0.0); n_fft];
         fft_x[..n].copy_from_slice(signal);
-        fft_fwd.process(&mut fft_x);
+        fft_fwd.process_with_scratch(&mut fft_x, &mut scratch);
 
         // For H^H * u: (H^H u)[c] = sum_{r=0}^{rows-1} conj(x[r + c]) u[r]
         let mut fft_x_conj_rev = vec![Complex64::new(0.0, 0.0); n_fft];
         for r in 0..n {
             fft_x_conj_rev[r] = signal[r].conj();
         }
-        fft_fwd.process(&mut fft_x_conj_rev);
+        fft_fwd.process_with_scratch(&mut fft_x_conj_rev, &mut scratch);
 
         Self {
             rows,
@@ -68,40 +74,46 @@ impl FftHankelOperator {
             fft_x_conj_rev,
             fft_fwd,
             fft_inv,
+            buf: vec![Complex64::new(0.0, 0.0); n_fft],
+            scratch,
         }
     }
 
-    /// Compute `y = H * v` (`v.len() == cols`, returns `rows`).
-    fn mul_v(&self, v: &[Complex64]) -> Vec<Complex64> {
-        let mut buf = vec![Complex64::new(0.0, 0.0); self.n_fft];
+    /// Compute `y = H * v` (`v.len() == cols`, returns `rows`), reusing pre-allocated FFT buffers.
+    fn mul_v(&mut self, v: &[Complex64]) -> Vec<Complex64> {
+        self.buf.fill(Complex64::new(0.0, 0.0));
         for c in 0..self.cols {
-            buf[self.cols - 1 - c] = v[c];
+            self.buf[self.cols - 1 - c] = v[c];
         }
-        self.fft_fwd.process(&mut buf);
+        self.fft_fwd
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         for i in 0..self.n_fft {
-            buf[i] *= self.fft_x[i];
+            self.buf[i] *= self.fft_x[i];
         }
-        self.fft_inv.process(&mut buf);
+        self.fft_inv
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         let inv = 1.0 / self.n_fft as f64;
         (0..self.rows)
-            .map(|r| buf[r + self.cols - 1] * inv)
+            .map(|r| self.buf[r + self.cols - 1] * inv)
             .collect()
     }
 
-    /// Compute `z = H^H * u` (`u.len() == rows`, returns `cols`).
-    fn mul_hermitian_u(&self, u: &[Complex64]) -> Vec<Complex64> {
-        let mut buf = vec![Complex64::new(0.0, 0.0); self.n_fft];
+    /// Compute `z = H^H * u` (`u.len() == rows`, returns `cols`), reusing pre-allocated FFT buffers.
+    fn mul_hermitian_u(&mut self, u: &[Complex64]) -> Vec<Complex64> {
+        self.buf.fill(Complex64::new(0.0, 0.0));
         for r in 0..self.rows {
-            buf[self.rows - 1 - r] = u[r];
+            self.buf[self.rows - 1 - r] = u[r];
         }
-        self.fft_fwd.process(&mut buf);
+        self.fft_fwd
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         for i in 0..self.n_fft {
-            buf[i] *= self.fft_x_conj_rev[i];
+            self.buf[i] *= self.fft_x_conj_rev[i];
         }
-        self.fft_inv.process(&mut buf);
+        self.fft_inv
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
         let inv = 1.0 / self.n_fft as f64;
         (0..self.cols)
-            .map(|c| buf[c + self.rows - 1] * inv)
+            .map(|c| self.buf[c + self.rows - 1] * inv)
             .collect()
     }
 }
@@ -117,7 +129,7 @@ fn norm(v: &[Complex64]) -> f64 {
 /// Golub-Kahan-Lanczos bidiagonalization with full reorthogonalization + `faer` small SVD,
 /// approximating the top `rank` singular triplets `(sigma_j, u_j, v_j)` of `H`.
 fn top_k_svd_lanczos(
-    op: &FftHankelOperator,
+    op: &mut FftHankelOperator,
     rank: usize,
 ) -> Vec<(f64, Vec<Complex64>, Vec<Complex64>)> {
     let max_dim = op.rows.min(op.cols);
@@ -162,7 +174,7 @@ fn top_k_svd_lanczos(
             }
         }
         let alpha = norm(&u);
-        if alpha < 1e-13 {
+        if !alpha.is_finite() || alpha < 1e-13 {
             break;
         }
         for ui in &mut u {
@@ -188,7 +200,7 @@ fn top_k_svd_lanczos(
             }
         }
         let beta = norm(&v_next);
-        if beta < 1e-13 {
+        if !beta.is_finite() || beta < 1e-13 {
             break;
         }
         for vi in &mut v_next {
@@ -214,7 +226,9 @@ fn top_k_svd_lanczos(
             b_mat[(i, i + 1)] = betas[i];
         }
     }
-    let svd = b_mat.thin_svd().expect("bidiagonal thin SVD");
+    let Ok(svd) = b_mat.thin_svd() else {
+        return Vec::new();
+    };
     let u_small = svd.U();
     let v_small = svd.V();
     let s_diag = svd.S();
@@ -257,6 +271,10 @@ fn reconstruct_antidiagonal_fft(
     let mut acc_freq = vec![Complex64::new(0.0, 0.0); n_fft];
     let mut u_buf = vec![Complex64::new(0.0, 0.0); n_fft];
     let mut v_buf = vec![Complex64::new(0.0, 0.0); n_fft];
+    let scratch_len = fft_fwd
+        .get_inplace_scratch_len()
+        .max(fft_inv.get_inplace_scratch_len());
+    let mut scratch = vec![Complex64::new(0.0, 0.0); scratch_len];
 
     for (sigma, u, v) in triplets {
         u_buf.fill(Complex64::new(0.0, 0.0));
@@ -265,14 +283,14 @@ fn reconstruct_antidiagonal_fft(
         for c in 0..cols {
             v_buf[c] = v[c].conj();
         }
-        fft_fwd.process(&mut u_buf);
-        fft_fwd.process(&mut v_buf);
+        fft_fwd.process_with_scratch(&mut u_buf, &mut scratch);
+        fft_fwd.process_with_scratch(&mut v_buf, &mut scratch);
         for i in 0..n_fft {
             acc_freq[i] += (*sigma) * u_buf[i] * v_buf[i];
         }
     }
 
-    fft_inv.process(&mut acc_freq);
+    fft_inv.process_with_scratch(&mut acc_freq, &mut scratch);
     let inv_fft = 1.0 / n_fft as f64;
     let min_rc = rows.min(cols);
 
@@ -291,22 +309,31 @@ fn reconstruct_antidiagonal_fft(
 /// than silently distorted.
 pub fn cadzow_denoise(sig: &Signal1D, cfg: &CadzowConfig) -> Signal1D {
     let n = sig.len();
-    if n < 12 || sig.domain != Domain::Time {
+    if n < 12 || sig.domain != Domain::Time || sig.data.iter().any(|c| !c.is_finite()) {
         return sig.clone();
     }
-    let rows = ((n as f64) * cfg.pencil_fraction.clamp(0.15, 0.5))
+    let pencil_fraction = if cfg.pencil_fraction.is_finite() {
+        cfg.pencil_fraction
+    } else {
+        CadzowConfig::default().pencil_fraction
+    };
+    let rows = ((n as f64) * pencil_fraction.clamp(0.15, 0.5))
         .round()
         .clamp(4.0, (n / 2) as f64) as usize;
     let cols = n - rows + 1;
 
     let mut current = sig.data.clone();
     for _ in 0..cfg.iterations.max(1) {
-        let op = FftHankelOperator::new(&current, rows);
-        let triplets = top_k_svd_lanczos(&op, cfg.rank);
+        let mut op = FftHankelOperator::new(&current, rows);
+        let triplets = top_k_svd_lanczos(&mut op, cfg.rank);
         if triplets.is_empty() {
             break;
         }
-        current = reconstruct_antidiagonal_fft(n, rows, cols, &triplets);
+        let next = reconstruct_antidiagonal_fft(n, rows, cols, &triplets);
+        if next.iter().any(|c| !c.is_finite()) {
+            break;
+        }
+        current = next;
     }
 
     let mut out = sig.clone();
@@ -326,7 +353,7 @@ mod tests {
             .collect();
         let rows = 6;
         let cols = sig.len() - rows + 1;
-        let op = FftHankelOperator::new(&sig, rows);
+        let mut op = FftHankelOperator::new(&sig, rows);
 
         let v: Vec<Complex64> = (0..cols)
             .map(|c| Complex64::new(c as f64 + 1.0, -(c as f64) * 0.3))
@@ -390,5 +417,61 @@ mod tests {
         let out = cadzow_denoise(&sig, &CadzowConfig::default());
         assert_eq!(out.data, sig.data);
         assert_eq!(out.domain, Domain::Frequency);
+    }
+
+    #[test]
+    fn non_finite_samples_do_not_panic_and_return_unchanged() {
+        let mut nan_fid = vec![Complex64::new(1.0, 0.0); 32];
+        nan_fid[7] = Complex64::new(f64::NAN, 0.0);
+        let nan_sig = Signal1D::new(nan_fid, Domain::Time, AcquisitionParams::default());
+        let nan_out = cadzow_denoise(&nan_sig, &CadzowConfig::default());
+        assert_eq!(nan_out.len(), nan_sig.len());
+        assert!(nan_out.data[7].re.is_nan());
+
+        let mut inf_fid = vec![Complex64::new(1.0, -0.5); 32];
+        inf_fid[12] = Complex64::new(0.0, f64::INFINITY);
+        let inf_sig = Signal1D::new(inf_fid, Domain::Time, AcquisitionParams::default());
+        let inf_out = cadzow_denoise(&inf_sig, &CadzowConfig::default());
+        assert_eq!(inf_out.data, inf_sig.data);
+    }
+
+    #[test]
+    fn extreme_magnitudes_overflowing_norms_do_not_panic() {
+        let fid: Vec<Complex64> = (0..32)
+            .map(|i| Complex64::new(1e200 * ((i as f64) * 0.1 + 1.0), -1e200))
+            .collect();
+        let sig = Signal1D::new(fid.clone(), Domain::Time, AcquisitionParams::default());
+        let out = cadzow_denoise(&sig, &CadzowConfig::default());
+        assert_eq!(out.len(), fid.len());
+        assert!(out.data.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn non_finite_pencil_fraction_falls_back_to_default() {
+        let n = 64;
+        let fid: Vec<Complex64> = (0..n)
+            .map(|i| {
+                let t = i as f64 * 0.01;
+                Complex64::from_polar((-1.5 * t).exp(), 12.0 * t)
+            })
+            .collect();
+        let sig = Signal1D::new(fid.clone(), Domain::Time, AcquisitionParams::default());
+        for bad_fraction in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let denoised = cadzow_denoise(
+                &sig,
+                &CadzowConfig {
+                    rank: 2,
+                    iterations: 2,
+                    pencil_fraction: bad_fraction,
+                },
+            );
+            assert!(denoised.data.iter().all(|c| c.is_finite()));
+            let max_err = fid
+                .iter()
+                .zip(denoised.data.iter())
+                .map(|(a, b)| (*a - *b).norm())
+                .fold(0.0_f64, f64::max);
+            assert!(max_err < 1e-6, "fraction={bad_fraction}, max_err={max_err}");
+        }
     }
 }

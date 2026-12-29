@@ -20,6 +20,23 @@ pub fn dc_offset_correction(sig: &Signal1D, tail_fraction: f64) -> Signal1D {
     out
 }
 
+// Keep the known pre-padding length for NMRPipe export. Do not replace a
+// vendor-provided acquisition length with the current zero-filled grid.
+fn remember_td_size(sig: &mut Signal1D) {
+    if !sig.meta.vendor_params.contains_key("NMR_READ_TD_SIZE") {
+        let len = sig
+            .meta
+            .vendor_params
+            .get("FDF2TDSIZE")
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(sig.len());
+        sig.meta
+            .vendor_params
+            .insert("NMR_READ_TD_SIZE".into(), len.to_string());
+    }
+}
+
 /// Zero-fill a time-domain 1D signal to `target_len` (or next power of two
 /// >= `len * multiplier` if `target_len == 0`).
 ///
@@ -43,6 +60,7 @@ pub fn zero_fill(sig: &Signal1D, target_len: usize, multiplier: usize) -> Signal
     };
     let mut out = sig.clone();
     if desired > out.data.len() {
+        remember_td_size(&mut out);
         out.data.resize(desired, Complex64::new(0.0, 0.0));
     }
     out
@@ -81,6 +99,7 @@ pub fn fft_1d(sig: &Signal1D, half_first_point: bool) -> Signal1D {
     }
 
     let mut out = sig.clone();
+    remember_td_size(&mut out);
     out.data = ordered;
     out.domain = Domain::Frequency;
     out

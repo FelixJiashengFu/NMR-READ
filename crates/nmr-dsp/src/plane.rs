@@ -51,6 +51,21 @@ pub struct Peak2D {
     pub snr: Option<f64>,
 }
 
+impl From<Peak2D> for nmr_core::Peak2D {
+    fn from(p: Peak2D) -> Self {
+        Self {
+            f1_index: p.row as f64,
+            f2_index: p.col as f64,
+            f1_ppm: p.f1_ppm,
+            f2_ppm: p.f2_ppm,
+            intensity: p.intensity,
+            snr: p.snr.unwrap_or(0.0),
+            volume: None,
+            label: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaneReport {
     pub noise_sigma: f64,
@@ -160,6 +175,19 @@ impl Polarity {
             Self::Both => value != 0.0,
         }
     }
+}
+
+/// Estimate the 2D plane noise standard deviation from row-wise first differences.
+///
+/// For `Polarity::Magnitude`, this describes fluctuations in `|z|`, not quadrature noise.
+pub fn estimate_noise_sigma(plane: &Signal2D, mode: Polarity) -> f64 {
+    if plane.rows == 0
+        || plane.cols < 2
+        || plane.rows.checked_mul(plane.cols) != Some(plane.data.len())
+    {
+        return 0.0;
+    }
+    noise_proxy(plane, mode)
 }
 
 // Match nmr_core's first-difference noise proxy without differencing across

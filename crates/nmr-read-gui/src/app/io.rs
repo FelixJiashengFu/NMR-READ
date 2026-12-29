@@ -47,13 +47,15 @@ const DROP_BUNDLES: &[VendorBundle] = &[
         label: "Bruker acquisition",
         marker: "acqus",
         data_names: &["fid", "ser"],
-        members: &["acqus", "acqu2s", "fid", "ser"],
+        members: &[
+            "acqus", "acqu2s", "fid", "ser", "vdlist", "vclist", "difflist", "nuslist", "title",
+        ],
     },
     VendorBundle {
         label: "Bruker spectrum",
         marker: "procs",
         data_names: &["1r", "2rr"],
-        members: &["procs", "proc2s", "1r", "1i", "2rr"],
+        members: &["procs", "proc2s", "1r", "1i", "2rr", "title"],
     },
     VendorBundle {
         label: "Varian acquisition",
