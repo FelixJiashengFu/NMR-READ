@@ -28,7 +28,7 @@ pub(super) struct NmrSnarlViewer<'a> {
     pub dataset_keys_2d: Vec<String>,
 }
 
-pub(super) fn apply_canvas_transform(
+pub fn apply_canvas_transform(
     transform: &mut egui::emath::TSTransform,
     view_rect: egui::Rect,
     pan_delta: egui::Vec2,
@@ -46,7 +46,28 @@ pub(super) fn apply_canvas_transform(
     }
 }
 
-pub(super) fn connect_pins(
+pub fn fit_transform_for_snarl(
+    snarl: &Snarl<NmrNode>,
+    view: egui::Rect,
+) -> Option<egui::emath::TSTransform> {
+    let mut bounds = egui::Rect::NOTHING;
+    for (pos, _) in snarl.nodes_pos() {
+        bounds.extend_with(pos);
+        bounds.extend_with(pos + egui::vec2(260., 230.));
+    }
+    if !bounds.is_finite() {
+        return None;
+    }
+    let scale = ((view.size() - egui::vec2(34., 34.)) / bounds.size())
+        .min_elem()
+        .clamp(0.2, 1.1);
+    Some(egui::emath::TSTransform::new(
+        view.center().to_vec2() - bounds.center().to_vec2() * scale,
+        scale,
+    ))
+}
+
+pub fn connect_pins(
     snarl: &mut Snarl<NmrNode>,
     from: OutPinId,
     to: InPinId,
@@ -92,6 +113,26 @@ pub(super) fn connect_pins(
         from.node.0, to.node.0, in_spec.label
     );
     true
+}
+
+pub fn disconnect_pins(snarl: &mut Snarl<NmrNode>, from: OutPinId, to: InPinId, dirty: &mut bool) {
+    snarl.disconnect(from, to);
+    *dirty = true;
+}
+
+pub fn drop_input_wires(snarl: &mut Snarl<NmrNode>, pin: InPinId, dirty: &mut bool) {
+    snarl.drop_inputs(pin);
+    *dirty = true;
+}
+
+pub fn drop_output_wires(snarl: &mut Snarl<NmrNode>, pin: OutPinId, dirty: &mut bool) {
+    snarl.drop_outputs(pin);
+    *dirty = true;
+}
+
+pub fn remove_node(snarl: &mut Snarl<NmrNode>, node: NodeId, dirty: &mut bool) {
+    snarl.remove_node(node);
+    *dirty = true;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1143,21 +1184,10 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         transform: &mut egui::emath::TSTransform,
         snarl: &mut Snarl<NmrNode>,
     ) {
-        if let Some(view) = self.fit.take() {
-            let mut bounds = egui::Rect::NOTHING;
-            for (pos, _) in snarl.nodes_pos() {
-                bounds.extend_with(pos);
-                bounds.extend_with(pos + egui::vec2(260., 230.));
-            }
-            if bounds.is_finite() {
-                let scale = ((view.size() - egui::vec2(34., 34.)) / bounds.size())
-                    .min_elem()
-                    .clamp(0.2, 1.1);
-                *transform = egui::emath::TSTransform::new(
-                    view.center().to_vec2() - bounds.center().to_vec2() * scale,
-                    scale,
-                );
-            }
+        if let Some(view) = self.fit.take()
+            && let Some(fitted) = fit_transform_for_snarl(snarl, view)
+        {
+            *transform = fitted;
         }
         apply_canvas_transform(
             transform,
@@ -1559,8 +1589,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         snarl: &mut Snarl<NmrNode>,
     ) {
         if ui.button("Delete Node").clicked() {
-            snarl.remove_node(node);
-            *self.dirty = true;
+            remove_node(snarl, node, self.dirty);
             ui.close();
         }
     }
@@ -1572,17 +1601,252 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
     }
 
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NmrNode>) {
-        snarl.disconnect(from.id, to.id);
-        *self.dirty = true;
+        disconnect_pins(snarl, from.id, to.id, self.dirty);
     }
 
     fn drop_inputs(&mut self, pin: &InPin, snarl: &mut Snarl<NmrNode>) {
-        snarl.drop_inputs(pin.id);
-        *self.dirty = true;
+        drop_input_wires(snarl, pin.id, self.dirty);
     }
 
     fn drop_outputs(&mut self, pin: &OutPin, snarl: &mut Snarl<NmrNode>) {
-        snarl.drop_outputs(pin.id);
-        *self.dirty = true;
+        drop_output_wires(snarl, pin.id, self.dirty);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_pins_rejects_self_loop_missing_pins_and_kind_mismatch() {
+        let mut snarl = Snarl::new();
+        let src_1d = snarl.insert_node(egui::pos2(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+        let fft_1d = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let src_2d = snarl.insert_node(
+            egui::pos2(0.0, 200.0),
+            NmrNode::Synthetic2DCosy {
+                rows: 16,
+                cols: 16,
+                noise_sigma: 0.0,
+                seed: 1,
+                quadrature_mode: None,
+            },
+        );
+
+        let mut status = String::new();
+        // Self-loop rejected.
+        assert!(!connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: fft_1d,
+                output: 0,
+            },
+            InPinId {
+                node: fft_1d,
+                input: 0,
+            },
+            &mut status,
+        ));
+        assert_eq!(
+            status,
+            "Cannot connect a node to itself: that would create a cycle"
+        );
+
+        // Pin-kind mismatch rejected (2D output into 1D input).
+        assert!(!connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: src_2d,
+                output: 0,
+            },
+            InPinId {
+                node: fft_1d,
+                input: 0,
+            },
+            &mut status,
+        ));
+        assert!(status.contains("pin kinds differ"));
+        assert_eq!(snarl.wires().count(), 0);
+
+        // Out-of-range pin index rejected.
+        assert!(!connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: src_1d,
+                output: 99,
+            },
+            InPinId {
+                node: fft_1d,
+                input: 0,
+            },
+            &mut status,
+        ));
+        assert_eq!(status, "Error: Source pin is no longer available");
+
+        assert!(!connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: src_1d,
+                output: 0,
+            },
+            InPinId {
+                node: fft_1d,
+                input: 99,
+            },
+            &mut status,
+        ));
+        assert_eq!(status, "Error: Target pin is no longer available");
+    }
+
+    #[test]
+    fn connect_pins_replaces_existing_input_wire_and_edit_helpers_mark_dirty() {
+        let mut snarl = Snarl::new();
+        let src_a = snarl.insert_node(egui::pos2(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+        let src_b = snarl.insert_node(egui::pos2(0.0, 180.0), NmrNode::default_synthetic_ethanol());
+        let fft = snarl.insert_node(
+            egui::pos2(300.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let plot = snarl.insert_node(
+            egui::pos2(600.0, 0.0),
+            NmrNode::SpectrumPlot1D {
+                label: "Plot".into(),
+                visible: true,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+            },
+        );
+
+        let mut status = String::new();
+        let fft_in = InPinId {
+            node: fft,
+            input: 0,
+        };
+        assert!(connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: src_a,
+                output: 0,
+            },
+            fft_in,
+            &mut status,
+        ));
+        assert_eq!(snarl.wires().count(), 1);
+
+        // Connecting src_b into the same input replaces src_a's wire.
+        assert!(connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: src_b,
+                output: 0,
+            },
+            fft_in,
+            &mut status,
+        ));
+        let wires: Vec<_> = snarl.wires().collect();
+        assert_eq!(
+            wires,
+            vec![(
+                OutPinId {
+                    node: src_b,
+                    output: 0,
+                },
+                fft_in
+            )]
+        );
+
+        // Wire fft -> plot, then exercise disconnect, drop_input_wires, drop_output_wires, remove_node.
+        assert!(connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: plot,
+                input: 0,
+            },
+            &mut status,
+        ));
+        assert_eq!(snarl.wires().count(), 2);
+
+        let mut dirty = false;
+        disconnect_pins(
+            &mut snarl,
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: plot,
+                input: 0,
+            },
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert_eq!(snarl.wires().count(), 1);
+
+        dirty = false;
+        drop_input_wires(&mut snarl, fft_in, &mut dirty);
+        assert!(dirty);
+        assert_eq!(snarl.wires().count(), 0);
+
+        assert!(connect_pins(
+            &mut snarl,
+            OutPinId {
+                node: src_a,
+                output: 0,
+            },
+            fft_in,
+            &mut status,
+        ));
+        dirty = false;
+        drop_output_wires(
+            &mut snarl,
+            OutPinId {
+                node: src_a,
+                output: 0,
+            },
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert_eq!(snarl.wires().count(), 0);
+
+        dirty = false;
+        remove_node(&mut snarl, plot, &mut dirty);
+        assert!(dirty);
+        assert!(snarl.get_node(plot).is_none());
+    }
+
+    #[test]
+    fn fit_transform_for_snarl_handles_empty_and_bounded_graphs() {
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 600.0));
+        let empty = Snarl::<NmrNode>::new();
+        assert!(fit_transform_for_snarl(&empty, view).is_none());
+
+        let mut snarl = Snarl::new();
+        snarl.insert_node(egui::pos2(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+        snarl.insert_node(
+            egui::pos2(800.0, 200.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let tr = fit_transform_for_snarl(&snarl, view).expect("non-empty graph should fit");
+        assert!((0.2..=1.1).contains(&tr.scaling));
+        // Graph center maps to view center.
+        let graph_center = egui::pos2(530.0, 215.0);
+        let mapped = tr.mul_pos(graph_center);
+        assert!((mapped.x - view.center().x).abs() < 1e-3);
+        assert!((mapped.y - view.center().y).abs() < 1e-3);
     }
 }

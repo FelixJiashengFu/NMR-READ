@@ -4,7 +4,9 @@ mod inspector;
 mod io;
 mod layout;
 mod metadata;
-mod viewer;
+pub mod viewer;
+
+pub use layout::ActionOutcome;
 
 use crate::a11y;
 use crate::analysis::{Analysis, Page};
@@ -156,7 +158,7 @@ impl NmrReadApp {
 
     /// Replace the graph from `.nmrflow.json` bytes. On parse failure the
     /// current graph is kept untouched (no data loss from a bad file).
-    fn apply_workflow_bytes(&mut self, name: &str, bytes: &[u8]) -> bool {
+    pub fn apply_workflow_bytes(&mut self, name: &str, bytes: &[u8]) -> bool {
         // Parse via the shared headless WorkflowDocument schema first so both
         // graph and analysis settings are validated before replacing state.
         let parsed = WorkflowDocument::from_json_bytes(bytes).and_then(|doc| {
@@ -181,7 +183,7 @@ impl NmrReadApp {
         }
     }
 
-    pub(super) fn workflow_json(&self) -> serde_json::Result<String> {
+    pub fn workflow_json(&self) -> serde_json::Result<String> {
         let doc = WorkflowDocument::from_graph(
             snarl_to_workflow_graph(&self.snarl),
             self.analysis.to_settings(),
@@ -189,7 +191,22 @@ impl NmrReadApp {
         doc.to_json_pretty()
     }
 
-    pub(super) fn preset(&mut self, kind: WorkflowPreset) {
+    pub fn analysis(&self) -> &Analysis {
+        &self.analysis
+    }
+
+    pub fn analysis_mut(&mut self) -> &mut Analysis {
+        &mut self.analysis
+    }
+
+    pub fn rerun_graph(&mut self) {
+        self.eval.clear_cache();
+        self.plot_state.clear_caches();
+        self.analysis.invalidate(&self.snarl);
+        self.dirty = true;
+    }
+
+    pub fn preset(&mut self, kind: WorkflowPreset) {
         self.snarl = build_preset_snarl(kind);
         self.fit_canvas = true;
         self.analysis = match kind {
@@ -748,7 +765,7 @@ impl NmrReadApp {
         }
     }
 
-    pub(super) fn refresh_graph(&mut self, ctx: &egui::Context) {
+    pub fn refresh_graph_headless(&mut self) {
         evaluate_graph_incremental(
             &self.snarl,
             &self.datasets_1d,
@@ -773,12 +790,16 @@ impl NmrReadApp {
         });
         self.plot_state.traces_1d.clear();
         self.dirty = false;
-        ctx.request_repaint();
         // Keep errors visible in the status bar (e.g. after loading a
         // workflow whose graph has a cycle), not only on node bodies.
         if let Some(summary) = error_summary(&self.eval.errors) {
             self.status_msg = summary;
         }
+    }
+
+    pub(super) fn refresh_graph(&mut self, ctx: &egui::Context) {
+        self.refresh_graph_headless();
+        ctx.request_repaint();
     }
 }
 

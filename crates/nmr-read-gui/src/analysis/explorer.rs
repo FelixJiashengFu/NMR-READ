@@ -37,7 +37,7 @@ struct ProjectionCache {
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Explorer {
+pub struct Explorer {
     cfg: PlaneConfig,
     cursor: Option<(usize, usize)>,
     output: Axis,
@@ -190,6 +190,214 @@ impl Explorer {
         self.overlay_maps.retain(|&ov_id, _| keep(ov_id));
     }
 
+    pub fn config(&self) -> PlaneConfig {
+        self.cfg
+    }
+
+    pub fn cursor(&self) -> Option<(usize, usize)> {
+        self.cursor
+    }
+
+    pub fn trace_axis(&self) -> Axis {
+        self.output
+    }
+
+    pub fn trace_mode(&self) -> Option<Projection> {
+        self.mode
+    }
+
+    pub fn floor(&self) -> f64 {
+        self.floor
+    }
+
+    pub fn has_cached_report(&self) -> bool {
+        self.report.is_some()
+    }
+
+    pub fn has_cached_refined_peaks(&self) -> bool {
+        self.refined_peaks.is_some()
+    }
+
+    pub fn has_cached_projections(&self) -> bool {
+        self.proj_cache.is_some()
+    }
+
+    pub fn has_cached_map(&self) -> bool {
+        self.map.is_some()
+    }
+
+    pub fn has_cached_trace(&self) -> bool {
+        self.line.is_some()
+    }
+
+    pub fn apply_plane_config(&mut self, s: &Signal2D, mut next: PlaneConfig) {
+        if !plane::comparable_axes(s) {
+            next.exclude_diagonal_ppm = 0.0;
+        }
+        if self.cfg != next {
+            self.report = None;
+            self.refined_peaks = None;
+        }
+        if self.cfg.polarity != next.polarity {
+            self.map = None;
+            self.proj_cache = None;
+        }
+        self.cfg = next;
+    }
+
+    pub fn apply_display_settings(&mut self, floor: f64, ceil: f64, scale: IntensityScale) {
+        if self.floor.to_bits() != floor.to_bits()
+            || self.ceil.to_bits() != ceil.to_bits()
+            || self.scale != scale
+        {
+            self.floor = floor;
+            self.ceil = ceil;
+            self.scale = scale;
+            self.map = None;
+        }
+    }
+
+    pub fn set_floor(&mut self, floor: f64) {
+        self.apply_display_settings(floor, self.ceil, self.scale);
+    }
+
+    pub(crate) fn heatmap_style(&self, is_mag: bool) -> HeatmapStyle {
+        HeatmapStyle {
+            use_magnitude: is_mag,
+            floor_pct: self.floor,
+            ceil_pct: self.ceil,
+            scale: self.scale,
+            opacity: if self.view_mode == Plot2DMode::Hybrid {
+                0.55
+            } else {
+                1.0
+            },
+            palette_idx: 0,
+        }
+    }
+
+    pub fn ensure_report(&mut self, s: &Signal2D) -> Result<PlaneReport, &'static str> {
+        self.report
+            .get_or_insert_with(|| plane::pick_peaks_2d(s, &self.cfg))
+            .clone()
+    }
+
+    pub fn resolved_cursor(&self, s: &Signal2D, report: &PlaneReport) -> (usize, usize) {
+        self.cursor
+            .filter(|&(r, c)| r < s.rows && c < s.cols)
+            .or_else(|| report.peaks.first().map(|p| (p.row, p.col)))
+            .unwrap_or((s.rows / 2, s.cols / 2))
+    }
+
+    pub fn invalidate_trace(&mut self) {
+        self.line = None;
+        self.trace_cache.clear();
+    }
+
+    pub fn select_cursor(&mut self, selected: (usize, usize)) -> bool {
+        if self.cursor == Some(selected) {
+            return false;
+        }
+        self.cursor = Some(selected);
+        if self.mode.is_none() {
+            self.invalidate_trace();
+        }
+        true
+    }
+
+    pub fn set_trace_controls(&mut self, axis: Axis, mode: Option<Projection>) -> bool {
+        if (self.output, self.mode) == (axis, mode) {
+            return false;
+        }
+        self.output = axis;
+        self.mode = mode;
+        self.invalidate_trace();
+        true
+    }
+
+    pub fn ensure_trace(
+        &mut self,
+        s: &Signal2D,
+        fixed_ppm: f64,
+    ) -> Result<&Signal1D, &'static str> {
+        let output = self.output;
+        let mode = self.mode;
+        self.line
+            .get_or_insert_with(|| match mode {
+                Some(kind) => plane::projection(s, output, kind),
+                None => plane::slice(s, output, fixed_ppm),
+            })
+            .as_ref()
+            .map_err(|e| *e)
+    }
+
+    pub fn extract_action(&self, plane_id: usize, fixed_ppm: f64) -> Action {
+        Action::Extract {
+            plane: plane_id,
+            axis: self.output,
+            fixed_ppm,
+            projection: self.mode,
+        }
+    }
+
+    pub fn build_peaks_csv_export(report: &PlaneReport) -> Action {
+        Action::Export("peaks-2d.csv".into(), report.to_csv().into_bytes())
+    }
+
+    pub fn build_plane_json_export(
+        &self,
+        id: usize,
+        s: &Signal2D,
+        a1: &nmr_core::AxisMeta,
+        a2: &nmr_core::AxisMeta,
+        report: &PlaneReport,
+        refined: &[CorePeak2D],
+    ) -> Action {
+        let obj = serde_json::json!({
+            "node": id,
+            "source": s.meta.title,
+            "settings": self.cfg,
+            "f1": a1,
+            "f2": a2,
+            "report": report,
+            "refined_peaks": refined,
+        });
+        Action::Export(
+            "plane.json".into(),
+            serde_json::to_vec_pretty(&obj).unwrap_or_default(),
+        )
+    }
+
+    pub fn build_trace_csv_export(signal: &Signal1D) -> Action {
+        Action::Export(
+            "trace.csv".into(),
+            nmr_io::export::export_axis_csv(signal).into_bytes(),
+        )
+    }
+
+    pub fn build_trace_nmrpipe_export(signal: &Signal1D) -> Action {
+        Action::Export("trace.ft1".into(), nmr_io::pipe::write_nmrpipe_1d(signal))
+    }
+
+    pub fn build_svg_export(
+        &self,
+        id: usize,
+        s: &Signal2D,
+        refined: &[CorePeak2D],
+    ) -> Result<Action, String> {
+        let c_opts = self.contour_options();
+        let svg_opts = SvgOptions {
+            title: Some(s.meta.title.clone()),
+            show_peaks: self.markers,
+            ..Default::default()
+        };
+        let pks = (!refined.is_empty()).then_some(refined);
+        let cached_raw = self.contours.get(id).map(|c| &c.raw);
+        let bytes =
+            build_2d_svg_bytes(s, cached_raw, c_opts, &svg_opts, pks, self.show_projections)?;
+        Ok(Action::Export("spectrum-2d.svg".into(), bytes))
+    }
+
     fn contour_options(&self) -> ContourOptions {
         let is_mag = self.cfg.polarity == Polarity::Magnitude;
         ContourOptions {
@@ -202,7 +410,7 @@ impl Explorer {
         }
     }
 
-    pub fn show(
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         id: usize,
@@ -222,24 +430,12 @@ impl Explorer {
         a11y::clear_live_region(ui, ("explorer_missing_f1", id));
         let a2 = &s.meta.axis;
 
-        let old_cfg = self.cfg;
         self.show_peak_filter_bar(ui, s);
-        if old_cfg != self.cfg {
-            self.report = None;
-            self.refined_peaks = None;
-        }
-        if old_cfg.polarity != self.cfg.polarity {
-            self.map = None;
-            self.proj_cache = None;
-        }
 
-        let report = match self
-            .report
-            .get_or_insert_with(|| plane::pick_peaks_2d(s, &self.cfg))
-        {
+        let report = match self.ensure_report(s) {
             Ok(v) => {
                 a11y::clear_live_region(ui, ("explorer_report_error", id));
-                v.clone()
+                v
             }
             Err(e) => {
                 a11y::error_alert_banner(ui, ("explorer_report_error", id), e);
@@ -274,6 +470,7 @@ impl Explorer {
     }
 
     fn show_peak_filter_bar(&mut self, ui: &mut Ui, s: &Signal2D) {
+        let mut cfg = self.cfg;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Peaks");
             for (k, name) in [
@@ -282,30 +479,30 @@ impl Explorer {
                 (Polarity::Positive, "Positive"),
                 (Polarity::Negative, "Negative"),
             ] {
-                ui.selectable_value(&mut self.cfg.polarity, k, name);
+                ui.selectable_value(&mut cfg.polarity, k, name);
             }
             ui.separator();
             ui.add(
-                DragValue::new(&mut self.cfg.min_snr)
+                DragValue::new(&mut cfg.min_snr)
                     .range(0.0..=1.0e6)
                     .speed(0.2)
                     .prefix("SNR ≥ "),
             );
             ui.add(
-                DragValue::new(&mut self.cfg.min_percent)
+                DragValue::new(&mut cfg.min_percent)
                     .range(0.0..=100.)
                     .speed(0.1)
                     .prefix("Min ")
                     .suffix("%"),
             );
             ui.add(
-                DragValue::new(&mut self.cfg.max_peaks)
+                DragValue::new(&mut cfg.max_peaks)
                     .range(1..=10000)
                     .prefix("Top "),
             );
             if plane::comparable_axes(s) {
                 let mask_resp = ui.add(
-                    DragValue::new(&mut self.cfg.exclude_diagonal_ppm)
+                    DragValue::new(&mut cfg.exclude_diagonal_ppm)
                         .range(0.0..=1000.)
                         .speed(0.005)
                         .prefix("Mask ±")
@@ -315,10 +512,9 @@ impl Explorer {
                     &mask_resp,
                     "Ignore candidate centres close to the diagonal. Zero keeps diagonal peaks.",
                 );
-            } else {
-                self.cfg.exclude_diagonal_ppm = 0.;
             }
         });
+        self.apply_plane_config(s, cfg);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -372,61 +568,40 @@ impl Explorer {
                 );
             }
             if self.view_mode != Plot2DMode::Contour {
+                let mut scale = self.scale;
+                let mut floor = self.floor;
+                let mut ceil = self.ceil;
                 ui.separator();
                 for sc in IntensityScale::ALL {
-                    ui.selectable_value(&mut self.scale, sc, sc.label());
+                    ui.selectable_value(&mut scale, sc, sc.label());
                 }
                 ui.add(
-                    DragValue::new(&mut self.floor)
+                    DragValue::new(&mut floor)
                         .range(0.0..=80.)
                         .speed(0.05)
                         .prefix("Floor ")
                         .suffix("%"),
                 );
                 ui.add(
-                    DragValue::new(&mut self.ceil)
+                    DragValue::new(&mut ceil)
                         .range(0.5..=100.)
                         .speed(0.5)
                         .prefix("Ceil ")
                         .suffix("%"),
                 );
+                self.apply_display_settings(floor, ceil, scale);
             }
             reset = a11y::action_button(ui, "Full range").clicked();
-            if a11y::action_button(ui, "Export 2D SVG").clicked() {
-                let c_opts = self.contour_options();
-                let svg_opts = SvgOptions {
-                    title: Some(s.meta.title.clone()),
-                    show_peaks: self.markers,
-                    ..Default::default()
-                };
-                let pks = (!refined.is_empty()).then_some(refined);
-                let cached_raw = self.contours.get(id).map(|c| &c.raw);
-                if let Ok(bytes) =
-                    build_2d_svg_bytes(s, cached_raw, c_opts, &svg_opts, pks, self.show_projections)
-                {
-                    download = Some(Action::Export("spectrum-2d.svg".into(), bytes));
-                }
+            if a11y::action_button(ui, "Export 2D SVG").clicked()
+                && let Ok(action) = self.build_svg_export(id, s, refined)
+            {
+                download = Some(action);
             }
             if a11y::action_button(ui, "Peaks CSV").clicked() {
-                download = Some(Action::Export(
-                    "peaks-2d.csv".into(),
-                    report.to_csv().into_bytes(),
-                ));
+                download = Some(Self::build_peaks_csv_export(report));
             }
             if a11y::action_button(ui, "JSON").clicked() {
-                let obj = serde_json::json!({
-                    "node": id,
-                    "source": s.meta.title,
-                    "settings": self.cfg,
-                    "f1": a1,
-                    "f2": a2,
-                    "report": report,
-                    "refined_peaks": refined,
-                });
-                download = Some(Action::Export(
-                    "plane.json".into(),
-                    serde_json::to_vec_pretty(&obj).unwrap_or_default(),
-                ));
+                download = Some(self.build_plane_json_export(id, s, a1, a2, report, refined));
             }
         });
         (download, reset)
@@ -577,18 +752,7 @@ impl Explorer {
         let show_contours = self.view_mode != Plot2DMode::Heatmap;
 
         let tex_id = show_heatmap.then(|| {
-            let style = HeatmapStyle {
-                use_magnitude: is_mag,
-                floor_pct: self.floor,
-                ceil_pct: self.ceil,
-                scale: self.scale,
-                opacity: if self.view_mode == Plot2DMode::Hybrid {
-                    0.55
-                } else {
-                    1.0
-                },
-                palette_idx: 0,
-            };
+            let style = self.heatmap_style(is_mag);
             let key = style.cache_key();
             match &self.map {
                 Some((k, handle)) if *k == key => handle.id(),
@@ -626,11 +790,7 @@ impl Explorer {
         };
         let f1 = image_axis(s.f1_domain, a1, s.rows);
         let f2 = image_axis(s.f2_domain, a2, s.cols);
-        let current = self
-            .cursor
-            .filter(|&(r, c)| r < s.rows && c < s.cols)
-            .or_else(|| report.peaks.first().map(|p| (p.row, p.col)))
-            .unwrap_or((s.rows / 2, s.cols / 2));
+        let current = self.resolved_cursor(s, report);
         let mut selected = current;
         let x = a2.index_to_ppm(current.1, s.cols);
         let y = a1.index_to_ppm(current.0, s.rows);
@@ -784,12 +944,7 @@ impl Explorer {
             );
         });
 
-        if self.cursor != Some(selected) {
-            self.cursor = Some(selected);
-            if self.mode.is_none() {
-                self.line = None;
-                self.trace_cache.clear();
-            }
+        if self.select_cursor(selected) {
             ui.ctx().request_repaint();
         }
         selected
@@ -972,11 +1127,7 @@ impl Explorer {
                     s.rows,
                     f1_ppm,
                 );
-                self.cursor = Some(selected);
-                if self.mode.is_none() {
-                    self.line = None;
-                    self.trace_cache.clear();
-                }
+                self.select_cursor(selected);
                 f1_ppm = a1.index_to_ppm(selected.0, s.rows);
                 ui.ctx().request_repaint();
             }
@@ -999,29 +1150,22 @@ impl Explorer {
                     s.cols,
                     f2_ppm,
                 );
-                self.cursor = Some(selected);
-                if self.mode.is_none() {
-                    self.line = None;
-                    self.trace_cache.clear();
-                }
+                self.select_cursor(selected);
                 f2_ppm = a2.index_to_ppm(selected.1, s.cols);
                 ui.ctx().request_repaint();
             }
             ui.separator();
-            if trace_controls(ui, &mut self.output, &mut self.mode) {
-                self.line = None;
-                self.trace_cache.clear();
+            let (mut axis, mut mode) = (self.output, self.mode);
+            if trace_controls(ui, &mut axis, &mut mode) {
+                self.set_trace_controls(axis, mode);
             }
             let at = if self.output == Axis::F2 {
                 f1_ppm
             } else {
                 f2_ppm
             };
-            let result = self.line.get_or_insert_with(|| match self.mode {
-                Some(kind) => plane::projection(s, self.output, kind),
-                None => plane::slice(s, self.output, at),
-            });
-            match result {
+            let extract = self.extract_action(id, at);
+            match self.ensure_trace(s, at) {
                 Ok(signal) => {
                     a11y::clear_live_region(ui, ("explorer_trace_error", id));
                     let analyze_resp = a11y::action_button(ui, "Analyze trace");
@@ -1030,24 +1174,13 @@ impl Explorer {
                         "Add a linked 1D node and open it in 1D Studio.",
                     );
                     if analyze_resp.clicked() {
-                        download = Some(Action::Extract {
-                            plane: id,
-                            axis: self.output,
-                            fixed_ppm: at,
-                            projection: self.mode,
-                        });
+                        download = Some(extract);
                     }
                     if a11y::action_button(ui, "Trace + axis CSV").clicked() {
-                        download = Some(Action::Export(
-                            "trace.csv".into(),
-                            nmr_io::export::export_axis_csv(signal).into_bytes(),
-                        ));
+                        download = Some(Self::build_trace_csv_export(signal));
                     }
                     if a11y::action_button(ui, "NMRPipe").clicked() {
-                        download = Some(Action::Export(
-                            "trace.ft1".into(),
-                            nmr_io::pipe::write_nmrpipe_1d(signal),
-                        ));
+                        download = Some(Self::build_trace_nmrpipe_export(signal));
                     }
                 }
                 Err(e) => {
@@ -1164,5 +1297,200 @@ mod tests {
         assert_eq!(nearest_clamped(10., 0.25, 8, 9.5), 2);
         assert_eq!(nearest_clamped(10., 0.25, 8, 12.0), 0);
         assert_eq!(nearest_clamped(10., 0.25, 8, 0.0), 7);
+    }
+
+    fn synthetic_2d_plane(f1_nuc: &str, f2_nuc: &str) -> Signal2D {
+        use nmr_core::{AcquisitionParams, AxisMeta, Domain};
+        use num_complex::Complex64;
+
+        let meta = AcquisitionParams {
+            title: format!("{f1_nuc}-{f2_nuc} 2D"),
+            axis: AxisMeta {
+                nucleus: f2_nuc.into(),
+                spectrometer_freq_mhz: 500.0,
+                spectral_width_hz: 5000.0,
+                carrier_ppm: 5.0,
+                offset_ppm: Some(10.0),
+            },
+            indirect_axis: Some(AxisMeta {
+                nucleus: f1_nuc.into(),
+                spectrometer_freq_mhz: if f1_nuc == "13C" { 125.0 } else { 500.0 },
+                spectral_width_hz: 5000.0,
+                carrier_ppm: 5.0,
+                offset_ppm: Some(10.0),
+            }),
+            ..Default::default()
+        };
+        let rows = 16;
+        let cols = 16;
+        let mut data = vec![Complex64::new(0.01, 0.0); rows * cols];
+        // Cross-peak at (row=4, col=11) and diagonal peak at (row=6, col=6)
+        data[4 * cols + 11] = Complex64::new(25.0, 0.0);
+        data[6 * cols + 6] = Complex64::new(18.0, 0.0);
+        Signal2D::new(rows, cols, data, Domain::Frequency, Domain::Frequency, meta)
+    }
+
+    #[test]
+    fn plane_config_polarity_floor_invalidation_and_diagonal_mask_reset() {
+        let homonuclear = synthetic_2d_plane("1H", "1H");
+        let heteronuclear = synthetic_2d_plane("13C", "1H");
+        let ctx = egui::Context::default();
+
+        let mut expl = Explorer::default();
+        let _ = expl.ensure_report(&homonuclear).unwrap();
+        let _ = expl.ensure_refined_peaks(&homonuclear, true);
+        let _ = expl.ensure_projections(&homonuclear, true);
+        let key = expl.heatmap_style(true).cache_key();
+        let tex = ctx.load_texture(
+            "test_2d_map",
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            TextureOptions::LINEAR,
+        );
+        expl.map = Some((key, tex));
+
+        assert!(expl.has_cached_report());
+        assert!(expl.has_cached_refined_peaks());
+        assert!(expl.has_cached_projections());
+        assert!(expl.has_cached_map());
+
+        // Non-polarity config change invalidates report & refined_peaks but keeps map & projections.
+        let mut cfg = expl.config();
+        cfg.exclude_diagonal_ppm = 0.5;
+        expl.apply_plane_config(&homonuclear, cfg);
+        assert_eq!(expl.config().exclude_diagonal_ppm, 0.5);
+        assert!(!expl.has_cached_report());
+        assert!(!expl.has_cached_refined_peaks());
+        assert!(expl.has_cached_projections());
+        assert!(expl.has_cached_map());
+
+        // Non-comparable axes (13C vs 1H) force exclude_diagonal_ppm back to 0.0.
+        expl.apply_plane_config(&heteronuclear, cfg);
+        assert_eq!(expl.config().exclude_diagonal_ppm, 0.0);
+
+        // Polarity change invalidates map & projections as well as report.
+        let mut pol_cfg = expl.config();
+        pol_cfg.polarity = Polarity::Both;
+        expl.apply_plane_config(&homonuclear, pol_cfg);
+        assert!(!expl.has_cached_map());
+        assert!(!expl.has_cached_projections());
+
+        // Floor change invalidates map cache and updates heatmap style key.
+        let old_key = expl.heatmap_style(false).cache_key();
+        let tex2 = ctx.load_texture(
+            "test_2d_map_2",
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            TextureOptions::LINEAR,
+        );
+        expl.map = Some((old_key, tex2));
+        expl.set_floor(12.5);
+        assert_eq!(expl.floor(), 12.5);
+        assert!(!expl.has_cached_map());
+        assert_ne!(expl.heatmap_style(false).cache_key(), old_key);
+    }
+
+    #[test]
+    fn cursor_fallback_slice_projection_switching_and_exports() {
+        let plane = synthetic_2d_plane("1H", "1H");
+        let a1 = plane.meta.indirect_axis.as_ref().unwrap();
+        let a2 = &plane.meta.axis;
+
+        let mut expl = Explorer::default();
+        let report = expl.ensure_report(&plane).unwrap();
+        assert!(!report.peaks.is_empty());
+
+        // Fallback picks first peak when cursor is None or out of bounds.
+        let first_peak = (report.peaks[0].row, report.peaks[0].col);
+        assert_eq!(expl.resolved_cursor(&plane, &report), first_peak);
+        expl.cursor = Some((999, 999));
+        assert_eq!(expl.resolved_cursor(&plane, &report), first_peak);
+
+        // Empty report falls back to matrix center.
+        let mut empty_report = report.clone();
+        empty_report.peaks.clear();
+        assert_eq!(
+            expl.resolved_cursor(&plane, &empty_report),
+            (plane.rows / 2, plane.cols / 2)
+        );
+
+        // Selecting a valid cursor in slice mode invalidates cached trace.
+        assert!(expl.select_cursor((4, 11)));
+        let slice_ppm = a1.index_to_ppm(4, plane.rows);
+        let slice_sig = expl.ensure_trace(&plane, slice_ppm).unwrap().clone();
+        assert!(expl.has_cached_trace());
+        assert!(slice_sig.meta.title.contains("F2 slice"));
+
+        assert!(expl.select_cursor((6, 6)));
+        assert!(!expl.has_cached_trace());
+
+        // Switching to projection mode invalidates trace; cursor move in projection mode preserves it.
+        assert!(expl.set_trace_controls(Axis::F1, Some(Projection::MaxMagnitude)));
+        assert_eq!(expl.trace_axis(), Axis::F1);
+        assert_eq!(expl.trace_mode(), Some(Projection::MaxMagnitude));
+        let proj_sig = expl.ensure_trace(&plane, 5.0).unwrap().clone();
+        assert!(expl.has_cached_trace());
+        assert!(proj_sig.meta.title.contains("F1"));
+
+        assert!(expl.select_cursor((2, 3)));
+        assert!(
+            expl.has_cached_trace(),
+            "cursor move should not invalidate projection trace"
+        );
+
+        // Action::Extract reflects current axis, fixed_ppm, and projection mode.
+        let Action::Extract {
+            plane: pid,
+            axis,
+            fixed_ppm,
+            projection,
+        } = expl.extract_action(42, 3.25)
+        else {
+            panic!("expected Action::Extract");
+        };
+        assert_eq!(pid, 42);
+        assert_eq!(axis, Axis::F1);
+        assert!((fixed_ppm - 3.25).abs() < 1e-12);
+        assert_eq!(projection, Some(Projection::MaxMagnitude));
+
+        // Verify CSV, JSON, NMRPipe, and SVG export payloads.
+        let Action::Export(csv_name, csv_bytes) = Explorer::build_peaks_csv_export(&report) else {
+            panic!("expected peaks CSV export");
+        };
+        assert_eq!(csv_name, "peaks-2d.csv");
+        assert!(String::from_utf8(csv_bytes).unwrap().contains("f1_ppm"));
+
+        let refined = expl.ensure_refined_peaks(&plane, true).clone();
+        let Action::Export(json_name, json_bytes) =
+            expl.build_plane_json_export(42, &plane, a1, a2, &report, &refined)
+        else {
+            panic!("expected plane JSON export");
+        };
+        assert_eq!(json_name, "plane.json");
+        let parsed: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+        assert_eq!(parsed["node"], 42);
+        assert_eq!(parsed["source"], "1H-1H 2D");
+
+        let Action::Export(trace_csv_name, trace_csv_bytes) =
+            Explorer::build_trace_csv_export(&slice_sig)
+        else {
+            panic!("expected trace CSV export");
+        };
+        assert_eq!(trace_csv_name, "trace.csv");
+        assert!(String::from_utf8(trace_csv_bytes).unwrap().contains("ppm"));
+
+        let Action::Export(pipe_name, pipe_bytes) =
+            Explorer::build_trace_nmrpipe_export(&slice_sig)
+        else {
+            panic!("expected trace NMRPipe export");
+        };
+        assert_eq!(pipe_name, "trace.ft1");
+        assert!(pipe_bytes.len() > 2048);
+
+        let Action::Export(svg_name, svg_bytes) =
+            expl.build_svg_export(42, &plane, &refined).unwrap()
+        else {
+            panic!("expected 2D SVG export");
+        };
+        assert_eq!(svg_name, "spectrum-2d.svg");
+        assert!(String::from_utf8(svg_bytes).unwrap().contains("<svg"));
     }
 }
