@@ -297,7 +297,7 @@ pub struct Pseudo2DAxis {
     /// Diffusion time `Δ` in seconds (`D[20]`).
     #[serde(default)]
     pub big_delta_s: Option<f64>,
-    /// Bipolar inter-gradient delay `τ` in seconds (`D[16] + 2*P[1]`).
+    /// Duration per loop (s) for LoopCount, or bipolar inter-gradient delay `τ` in seconds (`D[16] + 2*P[1]`).
     #[serde(default)]
     pub tau_s: Option<f64>,
     /// Gradient pulse shape factor `σ` (`1.0` rect, `0.9` SMSQ10.100, `2/π` SINE.100).

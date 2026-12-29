@@ -330,13 +330,20 @@ impl Analysis {
             return None;
         };
         a11y::clear_live_region(ui, ("analysis_unavailable", false));
-        self.studio1d.seed_solvent_from_signal(id, sig);
+        let revision = eval
+            .output_versions
+            .get(&NodeId(id))
+            .copied()
+            .unwrap_or_default();
+        self.studio1d.sync_source(id, revision, sig);
 
         let mut header_action = self.show_1d_studio_header(ui, id, sig, &choices);
         if self.spectrum != prev_primary
             && let Some(new_primary) = self.spectrum
         {
             self.compare_spectra.retain(|&cid| cid != new_primary);
+            ui.ctx().request_repaint();
+            return None;
         }
 
         // Sub-mode segmented bar
@@ -499,6 +506,7 @@ impl Analysis {
                 &mut self.studio1d.solvent,
                 false,
             );
+            self.studio1d.sync_solvent(sig);
             ui.separator();
             if a11y::action_button(ui, "Export SVG").clicked() {
                 let bytes = self.build_studio_svg(id, sig);
@@ -955,6 +963,35 @@ mod tests {
         analysis.invalidate(&graph);
         assert!(!analysis.areas[&id.0].has_cached_display_data());
         assert!(!analysis.maps[&id.0].has_cached_display_data());
+    }
+
+    #[test]
+    fn changing_source_or_revision_drops_other_samples_before_export() {
+        use nmr_dsp::{SyntheticPreset, fft_1d, generate_synthetic_fid};
+        let sig = fft_1d(
+            &generate_synthetic_fid(SyntheticPreset::Ethanol, 2048, 500.0, 10.0, 4.5, 0.0, 7),
+            true,
+        );
+        for (id, rev) in [(3, 42), (2, 43)] {
+            let mut view = Analysis::default();
+            view.studio1d.sync_source(2, 42, &sig);
+            let solvent = view.studio1d.solvent;
+            view.studio1d.deconv.run_fit(2, &sig, solvent);
+            assert!(view.studio1d.deconv.report.is_some());
+            view.studio1d.screen.ensure_screened(2, &sig, solvent);
+            view.studio1d.sync_source(2, 42, &sig);
+            assert!(view.studio1d.deconv.report.is_some());
+            view.studio1d.sync_source(id, rev, &sig);
+            let (_, bytes) = view.build_studio_report(id, &sig, ReportFormat::Json);
+            let report: nmr_core::AnalyticalReport = serde_json::from_slice(&bytes).unwrap();
+            assert!(report.multiplets.is_none() && report.deconv.is_none());
+            assert!(report.screen_matches.is_empty() && report.qnmr.is_none());
+            assert!(view.studio1d.deconv.multiplets.is_empty());
+            assert_eq!(
+                view.build_studio_svg(id, &sig),
+                Analysis::default().build_studio_svg(id, &sig)
+            );
+        }
     }
 
     #[test]

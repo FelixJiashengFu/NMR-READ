@@ -478,6 +478,9 @@ pub fn fit_t2_cpmg(
 
 /// Compute Stejskal-Tanner `b`-factors (`s / m²`) from a DOSY [`Pseudo2DAxis`].
 fn compute_dosy_b_factors(axis: &Pseudo2DAxis) -> Result<Vec<f64>, String> {
+    if axis.kind != Pseudo2DAxisKind::GradientTm {
+        return Err("DOSY requires a gradient schedule calibrated in T/m.".into());
+    }
     let little_delta = axis
         .little_delta_s
         .ok_or("DOSY fitting requires little_delta_s (δ in seconds).")?;
@@ -592,6 +595,36 @@ fn strongest_positive_row(sig: &Signal2D) -> usize {
     best_row
 }
 
+fn relaxation_delays(axis: &Pseudo2DAxis, model: DynamicsModel) -> Result<Vec<f64>, String> {
+    if matches!(
+        model,
+        DynamicsModel::DosyMonopolar
+            | DynamicsModel::DosyBipolarLed
+            | DynamicsModel::DosyDstebpgp3s
+    ) {
+        if axis.kind != Pseudo2DAxisKind::GradientTm {
+            return Err("DOSY requires a gradient schedule calibrated in T/m.".into());
+        }
+        return Ok(Vec::new());
+    }
+    match axis.kind {
+        Pseudo2DAxisKind::DelayS => Ok(axis.values.clone()),
+        Pseudo2DAxisKind::LoopCount => {
+            let duration = axis.tau_s.filter(|s| s.is_finite() && *s > 0.0)
+                .ok_or("Loop counts are not seconds. Supply the calibrated duration per loop (tau_s) before fitting.")?;
+            if axis
+                .values
+                .iter()
+                .any(|n| !n.is_finite() || *n < 0.0 || n.fract() != 0.0)
+            {
+                return Err("Relaxation loop counts must be non-negative integers.".into());
+            }
+            Ok(axis.values.iter().map(|n| n * duration).collect())
+        }
+        _ => Err("T1/T2 fitting requires a calibrated delay schedule in seconds.".into()),
+    }
+}
+
 /// Analyze a pseudo-2D relaxation (`T1`, `T2`) or diffusion (`DOSY`) [`Signal2D`] series.
 ///
 /// When `peak_ppms` is empty, automatically picks up to 24 resonances from the strongest row.
@@ -620,6 +653,7 @@ pub fn analyze_pseudo_2d(
         ));
     }
 
+    let delays_s = relaxation_delays(pseudo, model)?;
     let targets: Vec<f64> = if peak_ppms.is_empty() {
         let ref_row = strongest_positive_row(sig);
         let mut meta = sig.meta.clone();
@@ -669,18 +703,20 @@ pub fn analyze_pseudo_2d(
     let step = axis.bin_width_ppm(sig.cols);
     let mut curves = Vec::with_capacity(targets.len());
 
-    let delays_s: Vec<f64> = if pseudo.kind == Pseudo2DAxisKind::LoopCount {
-        let unit = pseudo.tau_s.unwrap_or(1.0);
-        pseudo.values.iter().map(|&v| v * unit).collect()
-    } else {
-        pseudo.values.clone()
-    };
-
+    let last_ppm = axis.index_to_ppm(sig.cols - 1, sig.cols);
+    if !step.is_finite() || step <= 0.0 || !first_ppm.is_finite() || !last_ppm.is_finite() {
+        return Err("Dynamics fitting requires a finite, calibrated F2 axis.".into());
+    }
     for (idx, &ppm) in targets.iter().enumerate() {
+        if !ppm.is_finite() || !(last_ppm..=first_ppm).contains(&ppm) {
+            return Err(format!(
+                "Peak at {ppm} ppm is outside the sampled F2 axis ({first_ppm:.5} to {last_ppm:.5} ppm)."
+            ));
+        }
         let col = (((first_ppm - ppm) / step).round() as isize).clamp(0, (sig.cols - 1) as isize)
             as usize;
         let lo = col.saturating_sub(half_window_bins);
-        let hi = (col + half_window_bins).min(sig.cols - 1);
+        let hi = col.saturating_add(half_window_bins).min(sig.cols - 1);
         let ys: Vec<f64> = (0..sig.rows)
             .map(|r| sig.row(r)[lo..=hi].iter().map(|c| c.re).sum())
             .collect();
@@ -999,6 +1035,42 @@ mod tests {
         let sat = fit_t1_saturation_recovery(&delays, &ys, 3.72, "Sat").unwrap();
         assert!((sat.primary_value - 0.85).abs() / 0.85 < 1e-4);
         assert!(sat.primary_error.is_finite());
+    }
+
+    #[test]
+    fn pseudo_2d_requires_the_model_units_and_measured_peak_range() {
+        let mut sig = generate_synthetic_t2_array();
+        for ppm in [f64::NAN, -100.0, 500.0] {
+            assert!(analyze_pseudo_2d(&sig, DynamicsModel::T2Cpmg, &[ppm], 2).is_err());
+        }
+        assert!(analyze_pseudo_2d(&sig, DynamicsModel::DosyMonopolar, &[1.25], 2).is_err());
+        let mut axis = sig.meta.pseudo_2d.take().unwrap();
+        axis.kind = Pseudo2DAxisKind::LoopCount;
+        axis.values
+            .iter_mut()
+            .for_each(|t| *t = (*t / 0.005).round());
+        for duration in [
+            None,
+            Some(f64::NAN),
+            Some(0.0),
+            Some(-0.1),
+            Some(f64::INFINITY),
+        ] {
+            axis.tau_s = duration;
+            sig.meta.pseudo_2d = Some(axis.clone());
+            assert!(
+                analyze_pseudo_2d(&sig, DynamicsModel::T2Cpmg, &[1.25], 2)
+                    .unwrap_err()
+                    .contains("tau_s")
+            );
+        }
+        axis.tau_s = Some(0.005);
+        sig.meta.pseudo_2d = Some(axis);
+        let fit = analyze_pseudo_2d(&sig, DynamicsModel::T2Cpmg, &[1.25], 2).unwrap();
+        assert!((fit.curves[0].primary_value - 0.25).abs() < 0.0025);
+        assert_eq!(fit.curves[0].x_values[0], 0.005);
+        let diffusion = generate_synthetic_dosy_array();
+        assert!(analyze_pseudo_2d(&diffusion, DynamicsModel::T1InversionRecovery, &[], 2).is_err());
     }
 
     #[test]

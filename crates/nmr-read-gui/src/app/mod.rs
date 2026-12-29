@@ -603,32 +603,11 @@ impl NmrReadApp {
         pivot_frac: f64,
     ) {
         let anchor = NodeId(node_id);
-        let chain = command::upstream_chain(self, anchor);
-        if let Some(&phase_id) = chain
-            .iter()
-            .find(|&&id| matches!(self.snarl.get_node(id), Some(NmrNode::PhaseCorrect { .. })))
-            && let Some(NmrNode::PhaseCorrect {
-                phi0_deg: p0,
-                phi1_deg: p1,
-                pivot_frac: piv,
-                auto_entropy,
-                ..
-            }) = self.snarl.get_node_mut(phase_id)
-        {
-            if *auto_entropy {
-                *p0 = phi0_deg;
-                *p1 = phi1_deg;
-            } else {
-                *p0 += phi0_deg;
-                *p1 += phi1_deg;
-            }
-            *piv = pivot_frac;
-            *auto_entropy = false;
-            self.dirty = true;
-            self.status_msg = format!(
-                "Updated PhaseCorrect #{} (PH0={:.2}°, PH1={:.2}°, pivot={:.2})",
-                phase_id.0, *p0, *p1, *piv
-            );
+        // The live preview is a delta on the *displayed* spectrum. An
+        // upstream automatic phase, a different pivot, a shared branch or
+        // a nonlinear baseline step cannot safely be edited in its place.
+        if phi0_deg == 0.0 && phi1_deg == 0.0 {
+            self.status_msg = "No additional phase correction.".into();
             return;
         }
         command::insert_or_splice_1d(
@@ -762,6 +741,55 @@ mod tests {
     use crate::nodes::WorkflowPreset;
     use egui::Color32;
     use std::collections::HashMap;
+
+    #[test]
+    fn applied_phase_matches_preview_after_manual_or_automatic_processing() {
+        for automatic in [true, false] {
+            let mut app = NmrReadApp::default();
+            let id = app.analysis.spectrum.unwrap();
+            let anchor = NodeId(id);
+            let prior = command::splice_before_node(
+                &mut app,
+                anchor,
+                NmrNode::PhaseCorrect {
+                    phi0_deg: 14.0,
+                    phi1_deg: 180.0,
+                    pivot_frac: 0.5,
+                    auto_entropy: automatic,
+                    allow_first_order: true,
+                },
+            )
+            .unwrap();
+            command::splice_before_node(
+                &mut app,
+                anchor,
+                NmrNode::BaselineCorrect {
+                    method: nmr_dsp::BaselineMethod::Polynomial,
+                    lambda_exp: 6.0,
+                    poly_degree: 2,
+                },
+            )
+            .unwrap();
+            let ctx = egui::Context::default();
+            app.refresh_graph(&ctx);
+            let NodeOutput::Plot1D { signal, .. } = &app.eval.outputs[&anchor] else {
+                panic!()
+            };
+            let expected = nmr_dsp::phase_correct(signal, 27.0, -68.0, 0.25);
+            let unchanged = app.workflow_json().unwrap();
+            app.apply_phase_to_branch(id, 0.0, 0.0, 0.25);
+            assert_eq!(app.workflow_json().unwrap(), unchanged);
+            app.apply_phase_to_branch(id, 27.0, -68.0, 0.25);
+            app.refresh_graph(&ctx);
+            let NodeOutput::Plot1D { signal: actual, .. } = &app.eval.outputs[&anchor] else {
+                panic!()
+            };
+            assert_eq!(actual.data, expected.data);
+            assert!(matches!(app.snarl.get_node(prior),
+                Some(NmrNode::PhaseCorrect {auto_entropy, pivot_frac: 0.5, phi1_deg: 180.0,..})
+                if *auto_entropy == automatic));
+        }
+    }
 
     #[test]
     fn analyze_trace_links_to_heatmap_input_and_not_to_the_terminal_plot() {

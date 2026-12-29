@@ -51,7 +51,8 @@ pub(super) struct Studio1DState {
     pub mode: Studio1DMode,
     pub overlay_enabled: bool,
     pub solvent: SolventId,
-    seeded_node: Option<usize>,
+    source: Option<(usize, u64)>,
+    analysis_solvent: SolventId,
     pub svg_theme: SvgTheme,
     pub phase: PhaseRefState,
     pub qnmr: QnmrDrawerState,
@@ -68,7 +69,8 @@ impl Default for Studio1DState {
             mode: Studio1DMode::IntegralsQnmr,
             overlay_enabled: false,
             solvent: SolventId::CdCl3,
-            seeded_node: None,
+            source: None,
+            analysis_solvent: SolventId::CdCl3,
             svg_theme: SvgTheme::Light,
             phase: PhaseRefState::default(),
             qnmr: QnmrDrawerState::default(),
@@ -82,16 +84,33 @@ impl Default for Studio1DState {
 }
 
 impl Studio1DState {
-    /// Auto-seed the active solvent selector once when selecting a new spectrum.
-    pub fn seed_solvent_from_signal(&mut self, node_id: usize, sig: &Signal1D) {
-        if self.seeded_node == Some(node_id) {
-            return;
+    /// Called before rendering even the export menu, including on modes that
+    /// do not run deconvolution or screening. Node IDs alone can be reused.
+    pub fn sync_source(&mut self, node_id: usize, revision: u64, sig: &Signal1D) {
+        if self.source != Some((node_id, revision)) {
+            let same_node = self.source.is_some_and(|(id, _)| id == node_id);
+            self.invalidate();
+            self.source = Some((node_id, revision));
+            if !same_node {
+                self.solvent = sig
+                    .meta
+                    .solvent
+                    .as_deref()
+                    .and_then(parse_solvent_id)
+                    .unwrap_or(SolventId::CdCl3);
+                self.screen.enabled_compounds.clear();
+            }
         }
-        self.seeded_node = Some(node_id);
-        if let Some(raw) = sig.meta.solvent.as_deref()
-            && let Some(parsed) = parse_solvent_id(raw)
-        {
-            self.solvent = parsed;
+        self.sync_solvent(sig);
+    }
+
+    pub fn sync_solvent(&mut self, sig: &Signal1D) {
+        if self.analysis_solvent != self.solvent {
+            self.analysis_solvent = self.solvent;
+            self.screen.invalidate();
+            if self.deconv.report.is_some() {
+                self.deconv.rebuild_report(sig, self.solvent);
+            }
         }
     }
 

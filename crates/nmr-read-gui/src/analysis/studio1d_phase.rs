@@ -142,7 +142,7 @@ impl PhaseRefState {
             let apply_resp = a11y::action_button(ui, "Apply to Workflow");
             a11y::accessible_tooltip(
                 &apply_resp,
-                "Write PH0, PH1, and pivot to upstream PhaseCorrect node (or splice a new one).",
+                "Add the preview as a new phase step on this output. Earlier processing stays intact.",
             );
             if apply_resp.clicked() {
                 action = Some(Action::ApplyPhase {

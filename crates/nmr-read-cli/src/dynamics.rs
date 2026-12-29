@@ -54,8 +54,11 @@ pub(crate) struct Dynamics {
     /// Generate a built-in synthetic pseudo-2D dataset when no input path is given.
     #[arg(long, value_enum)]
     synthetic: Option<SyntheticDynamicsArg>,
+    /// Measured seconds per loop for an uncalibrated counter list (e.g. Bruker vclist).
+    #[arg(long, requires = "input")]
+    loop_time_s: Option<f64>,
     /// Comma-separated chemical shifts (ppm) to track; auto-picks peaks if omitted.
-    #[arg(long, value_name = "PPM1,PPM2,...")]
+    #[arg(long, value_name = "PPM1,PPM2,...", allow_hyphen_values = true)]
     peaks: Option<String>,
     /// Export reconstructed 2D HR-DOSY pseudo-spectrum matrix as CSV.
     #[arg(long)]
@@ -78,6 +81,9 @@ fn parse_peak_list(raw: &str) -> Result<Vec<f64>, Box<dyn Error>> {
             return Err("All --peaks ppm values must be finite.".into());
         }
         out.push(v);
+    }
+    if out.is_empty() {
+        return Err("Provide at least one finite shift for --peaks or omit the option.".into());
     }
     Ok(out)
 }
@@ -134,7 +140,8 @@ fn render_dosy_svg(
 ) -> Result<String, Box<dyn Error>> {
     let log_min = dosy.log10_d_axis.first().copied().unwrap_or(-11.0);
     let log_max = dosy.log10_d_axis.last().copied().unwrap_or(-8.0);
-    let span = (log_max - log_min).abs().max(1.0);
+    let span =
+        (log_max - log_min).abs() * dosy.rows as f64 / dosy.rows.saturating_sub(1).max(1) as f64;
     // Flip rows so row 0 is highest log10(D) (matching descending indirect AxisMeta)
     let meta = AcquisitionParams {
         title: format!("{} — 2D HR-DOSY", src.meta.title),
@@ -207,6 +214,18 @@ impl Dynamics {
             s2
         };
 
+        if let Some(seconds) = self.loop_time_s {
+            let counts = sig
+                .meta
+                .pseudo_2d
+                .as_mut()
+                .filter(|a| a.kind == Pseudo2DAxisKind::LoopCount)
+                .ok_or("--loop-time-s only applies to a loop-count schedule.")?;
+            if !seconds.is_finite() || seconds <= 0.0 {
+                return Err("--loop-time-s must be finite and positive.".into());
+            }
+            counts.tau_s = Some(seconds);
+        }
         if sig.f2_domain == Domain::Time {
             sig = fft_rows_f2_only(&sig);
         }
@@ -218,7 +237,13 @@ impl Dynamics {
                 Some(SyntheticDynamicsArg::T2) => DynamicsModel::T2Cpmg,
                 Some(SyntheticDynamicsArg::Dosy) => DynamicsModel::DosyBipolarLed,
                 None => match sig.meta.pseudo_2d.as_ref().map(|p| &p.kind) {
-                    Some(Pseudo2DAxisKind::GradientTm) => DynamicsModel::DosyBipolarLed,
+                    Some(Pseudo2DAxisKind::LoopCount) => DynamicsModel::T2Cpmg,
+                    Some(Pseudo2DAxisKind::GradientTm) => match sig.meta.pseudo_2d.as_ref().and_then(|a| a.dosy_sequence) {
+                        Some(nmr_core::DosySequence::Monopolar) => DynamicsModel::DosyMonopolar,
+                        Some(nmr_core::DosySequence::Dstebpgp3s) => DynamicsModel::DosyDstebpgp3s,
+                        Some(nmr_core::DosySequence::BipolarLed) => DynamicsModel::DosyBipolarLed,
+                        None => return Err("Unknown DOSY pulse sequence. Specify --model dosy-mono, dosy-led or dosy-dste.".into()),
+                    },
                     _ => DynamicsModel::T1InversionRecovery,
                 },
             },

@@ -29,11 +29,12 @@ pub(super) struct DynamicsState {
     pub model: DynamicsModel,
     pub half_window_bins: usize,
     pub manual_peaks: String,
+    loop_time_s: String,
     pub selected_curve: usize,
     view_tab: DynamicsViewTab,
     pub log_d_min: f64,
     pub log_d_max: f64,
-    cached_key: Option<(usize, DynamicsModel, usize, String)>,
+    cached_key: Option<(usize, DynamicsModel, usize, String, String)>,
     pub fit: Option<Result<DynamicsFitResult, String>>,
     dosy_cache_key: Option<(usize, u64, u64)>,
     pub dosy_2d: Option<Result<DosySpectrum2D, String>>,
@@ -47,6 +48,7 @@ impl Default for DynamicsState {
             model: DynamicsModel::T1InversionRecovery,
             half_window_bins: 2,
             manual_peaks: String::new(),
+            loop_time_s: String::new(),
             selected_curve: 0,
             view_tab: DynamicsViewTab::CurvesAndSlices,
             log_d_min: -10.5,
@@ -131,8 +133,6 @@ impl DynamicsState {
         if model_action.is_some() {
             action = model_action;
         }
-
-        self.ensure_fit(sel_id, active.matrix);
 
         match &self.fit {
             Some(Ok(fit)) => {
@@ -251,6 +251,23 @@ impl DynamicsState {
                     .hint_text("Auto peaks (or ppm, ...)"),
                 "Manual peak shifts in ppm",
             );
+            if active
+                .matrix
+                .meta
+                .pseudo_2d
+                .as_ref()
+                .is_some_and(|a| a.kind == nmr_core::Pseudo2DAxisKind::LoopCount)
+            {
+                ui.label("Seconds per loop");
+                a11y::labeled_text_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.loop_time_s)
+                        .desired_width(90.0)
+                        .hint_text("required"),
+                    "Calibrated duration per loop in seconds",
+                );
+            }
+            self.ensure_fit(active.id, active.matrix);
             if let Some(Ok(fit)) = &self.fit
                 && a11y::action_button(ui, "Export CSV").clicked()
             {
@@ -267,6 +284,7 @@ impl DynamicsState {
     }
 
     fn infer_model_from_matrix(&mut self, sig: &Signal2D) {
+        self.loop_time_s.clear();
         if let Some(p2d) = &sig.meta.pseudo_2d {
             if let Some(seq) = p2d.dosy_sequence {
                 self.model = match seq {
@@ -274,6 +292,9 @@ impl DynamicsState {
                     nmr_core::DosySequence::BipolarLed => DynamicsModel::DosyBipolarLed,
                     nmr_core::DosySequence::Dstebpgp3s => DynamicsModel::DosyDstebpgp3s,
                 };
+            } else if p2d.kind == nmr_core::Pseudo2DAxisKind::LoopCount {
+                self.loop_time_s = p2d.tau_s.map(|v| v.to_string()).unwrap_or_default();
+                self.model = DynamicsModel::T2Cpmg;
             } else if sig.meta.title.to_ascii_lowercase().contains("t2") {
                 self.model = DynamicsModel::T2Cpmg;
             } else {
@@ -288,17 +309,31 @@ impl DynamicsState {
             self.model,
             self.half_window_bins,
             self.manual_peaks.clone(),
+            self.loop_time_s.clone(),
         );
         if self.cached_key.as_ref() == Some(&key) {
             return;
         }
-        let peaks = parse_ppm_list(&self.manual_peaks);
-        self.fit = Some(analyze_pseudo_2d(
-            sig,
-            self.model,
-            &peaks,
-            self.half_window_bins,
-        ));
+        self.fit = Some(parse_ppm_list(&self.manual_peaks).and_then(|peaks| {
+            let mut calibrated;
+            let array = if sig
+                .meta
+                .pseudo_2d
+                .as_ref()
+                .is_some_and(|a| a.kind == nmr_core::Pseudo2DAxisKind::LoopCount)
+            {
+                let seconds =
+                    self.loop_time_s.trim().parse::<f64>().map_err(|_| {
+                        "Enter the measured number of seconds per loop.".to_string()
+                    })?;
+                calibrated = sig.clone();
+                calibrated.meta.pseudo_2d.as_mut().unwrap().tau_s = Some(seconds);
+                &calibrated
+            } else {
+                sig
+            };
+            analyze_pseudo_2d(array, self.model, &peaks, self.half_window_bins)
+        }));
         self.cached_key = Some(key);
         self.dosy_cache_key = None;
         self.dosy_2d = None;
@@ -592,11 +627,24 @@ fn is_dosy_model(model: DynamicsModel) -> bool {
     )
 }
 
-fn parse_ppm_list(text: &str) -> Vec<f64> {
-    text.split([',', ';', ' '])
-        .filter_map(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .collect()
+fn parse_ppm_list(text: &str) -> Result<Vec<f64>, String> {
+    let peaks: Vec<f64> = text
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| {
+                    format!("Invalid ppm value '{s}'. Clear the field for automatic picking.")
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    if peaks.is_empty() && !text.trim().is_empty() {
+        return Err("Enter a peak shift or clear the field for automatic picking.".into());
+    }
+    Ok(peaks)
 }
 
 /// Wrap a [`DosySpectrum2D`] into a [`Signal2D`] so it can reuse the shared Marching Squares contour renderer.
@@ -605,7 +653,7 @@ pub(crate) fn dosy_to_signal2d(dosy: &DosySpectrum2D, source: &Signal2D) -> Sign
     let cols = dosy.cols.max(1);
     let log_lo = dosy.log10_d_axis.first().copied().unwrap_or(-10.5);
     let log_hi = dosy.log10_d_axis.last().copied().unwrap_or(-8.0);
-    let span = (log_hi - log_lo).abs().max(0.5);
+    let span = (log_hi - log_lo).abs();
     // Reverse rows so index 0 sits at the top (high log10(D)) matching AxisMeta descending order.
     let mut data = vec![Complex64::new(0.0, 0.0); rows * cols];
     for r in 0..rows {

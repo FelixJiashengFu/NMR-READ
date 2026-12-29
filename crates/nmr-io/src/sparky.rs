@@ -195,6 +195,11 @@ fn write_sparky_2d_with_tiles(sig: &Signal2D, brow: usize, bcol: usize) -> Resul
         format: "Sparky UCSF",
         detail,
     };
+    if sig.f1_domain != Domain::Frequency || sig.f2_domain != Domain::Frequency {
+        return Err(malformed(
+            "UCSF requires frequency-domain F1 and F2. Transform both dimensions first.".into(),
+        ));
+    }
     if sig.rows == 0 || sig.cols == 0 || brow == 0 || bcol == 0 {
         return Err(malformed(
             "Cannot serialize empty 2D matrix or zero tile size".into(),
@@ -294,10 +299,10 @@ fn write_ucsf_axis_header(
     let sf = axis.spectrometer_freq_mhz as f32;
     let sw = axis.spectral_width_hz as f32;
     let xmtr_f32 = xmtr as f32;
-    if !sf.is_finite() || !sw.is_finite() || !xmtr_f32.is_finite() {
+    if !sf.is_finite() || sf <= 0.0 || !sw.is_finite() || sw <= 0.0 || !xmtr_f32.is_finite() {
         return Err(NmrIoError::Malformed {
             format: "Sparky UCSF",
-            detail: "Non-finite axis calibration cannot be serialized".into(),
+            detail: "UCSF needs finite calibration with positive SF and SW".into(),
         });
     }
     write_fixed_ascii(&mut dst[0..6], &axis.nucleus);
@@ -395,6 +400,23 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let buf = make_ucsf(2, 2, 2, 2, &[1.0, bad, 3.0, 4.0]);
             assert!(load_ucsf_bytes("bad.ucsf", &buf).is_err());
+        }
+    }
+
+    #[test]
+    fn raw_or_mixed_domain_planes_cannot_be_relabelled_as_spectra() {
+        use Domain::{Frequency, Time};
+        for (f2, f1) in [(Time, Time), (Time, Frequency), (Frequency, Time)] {
+            let plane = Signal2D::new(
+                2,
+                2,
+                vec![Complex64::default(); 4],
+                f2,
+                f1,
+                AcquisitionParams::default(),
+            );
+            let err = write_sparky_2d(&plane).unwrap_err();
+            assert!(err.to_string().contains("frequency-domain F1 and F2"));
         }
     }
 

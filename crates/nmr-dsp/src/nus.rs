@@ -53,7 +53,9 @@ impl Default for NusOptions {
             max_iter: 400,
             threshold_factor: 0.98,
             zero_fill_factor: 2,
-            half_first_point: true,
+            // A sparse time-domain fit normally models the full t=0 amplitude.
+            // Make the boundary weighting opt-in, independently of a later FFT.
+            half_first_point: false,
         }
     }
 }
@@ -68,22 +70,26 @@ struct IstWorkspace {
 }
 
 impl IstWorkspace {
-    fn new(full_points: usize, zf_factor: usize) -> Self {
-        let m = (full_points * zf_factor.max(2)).next_power_of_two();
+    fn new(full_points: usize, zf_factor: usize) -> Result<Self, String> {
+        let m = full_points
+            .checked_mul(zf_factor.max(2))
+            .and_then(usize::checked_next_power_of_two)
+            .filter(|&n| n <= isize::MAX as usize / size_of::<Complex64>())
+            .ok_or("NUS FFT grid is too large")?;
         let mut planner = FftPlanner::<f64>::new();
         let fwd = planner.plan_fft_forward(m);
         let inv = planner.plan_fft_inverse(m);
         let scr_len = fwd
             .get_inplace_scratch_len()
             .max(inv.get_inplace_scratch_len());
-        Self {
+        Ok(Self {
             m,
             fwd,
             inv,
             scratch: vec![Complex64::new(0.0, 0.0); scr_len],
             buf: vec![Complex64::new(0.0, 0.0); m],
             acc: vec![Complex64::new(0.0, 0.0); m],
-        }
+        })
     }
 }
 
@@ -109,13 +115,21 @@ fn validate_nus_inputs(
     }
     let max_idx = schedule.iter().copied().max().unwrap_or(0);
     let full_points = if opts.full_points == 0 {
-        max_idx + 1
+        max_idx
+            .checked_add(1)
+            .ok_or("NUS schedule index overflow")?
     } else {
         opts.full_points
     };
     if max_idx >= full_points {
         return Err(format!(
             "NUS schedule index {max_idx} exceeds full_points {full_points}"
+        ));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(schedule.len());
+    if let Some(duplicate) = schedule.iter().find(|&&index| !seen.insert(index)) {
+        return Err(format!(
+            "Duplicate NUS increment {duplicate}. Average repeats before reconstruction."
         ));
     }
     Ok((full_points, opts.threshold_factor))
@@ -225,6 +239,11 @@ fn run_ist_d_1d(
             tau = alpha * max_mag;
         }
         if tau <= 1e-13 {
+            // The transform above left the buffer in frequency space.
+            ws.inv.process_with_scratch(&mut ws.buf, &mut ws.scratch);
+            for v in &mut ws.buf {
+                *v *= norm;
+            }
             break;
         }
         for v in &mut ws.buf {
@@ -352,13 +371,25 @@ fn reconstruct_with_workspace(
         measured[idx] = s;
         mask[idx] = true;
     }
-    let rec = match opts.algorithm {
+    // A schedule need not be sorted. Weight grid increment 0, never the first
+    // element of the acquisition vector unless it is actually t=0.
+    let initial = measured[0];
+    if opts.half_first_point && mask[0] {
+        measured[0] *= 0.5;
+    }
+    let mut rec = match opts.algorithm {
         NusAlgorithm::IstS => run_ist_s_1d(&measured, &mask, full_points, opts, alpha, ws),
         NusAlgorithm::IstD => run_ist_d_1d(&measured, &mask, full_points, opts, alpha, ws),
         NusAlgorithm::VirtualEchoIst => {
             run_ve_ist_1d(&measured, &mask, full_points, opts, alpha, ws)
         }
     };
+    if mask[0] {
+        rec[0] = initial;
+    }
+    if rec.iter().any(|v| !v.is_finite()) {
+        return Err("NUS reconstruction produced non-finite estimates".into());
+    }
     Ok(rec)
 }
 
@@ -374,7 +405,7 @@ pub fn reconstruct_nus_1d(
         NusAlgorithm::VirtualEchoIst => opts.zero_fill_factor.max(4),
         _ => opts.zero_fill_factor.max(2),
     };
-    let mut ws = IstWorkspace::new(full_points, effective_zf);
+    let mut ws = IstWorkspace::new(full_points, effective_zf)?;
     reconstruct_with_workspace(samples, schedule, full_points, opts, alpha, &mut ws)
 }
 
@@ -412,10 +443,19 @@ pub fn reconstruct_nus_2d(
         NusAlgorithm::VirtualEchoIst => opts.zero_fill_factor.max(4),
         _ => opts.zero_fill_factor.max(2),
     };
-    let mut ws = IstWorkspace::new(full_points, effective_zf);
+    let mut ws = IstWorkspace::new(full_points, effective_zf)?;
     let cols = raw.cols;
-    let out_rows = if paired { 2 * full_points } else { full_points };
-    let mut out_data = vec![Complex64::new(0.0, 0.0); out_rows * cols];
+    let out_rows = full_points
+        .checked_mul(if paired { 2 } else { 1 })
+        .ok_or("NUS row count overflow")?;
+    let count = out_rows
+        .checked_mul(cols)
+        .ok_or("NUS plane size overflow")?;
+    let mut out_data = Vec::new();
+    out_data
+        .try_reserve_exact(count)
+        .map_err(|_| "Cannot allocate NUS plane")?;
+    out_data.resize(count, Complex64::default());
     let mut col_samples = vec![Complex64::new(0.0, 0.0); schedule.len()];
 
     if !paired {
@@ -519,6 +559,55 @@ mod tests {
     }
 
     #[test]
+    fn first_point_scales_grid_zero_only_and_preserves_all_observations() {
+        let times = [5, 0, 2, 7];
+        let data = [1., 4., 2., 0.8].map(|v| Complex64::new(v, v * 0.3));
+        for algorithm in [
+            NusAlgorithm::IstS,
+            NusAlgorithm::IstD,
+            NusAlgorithm::VirtualEchoIst,
+        ] {
+            let mut opts = NusOptions {
+                algorithm,
+                max_iter: 14,
+                half_first_point: true,
+                full_points: 10,
+                ..Default::default()
+            };
+            let weighted = reconstruct_nus_1d(&data, &times, &opts).unwrap();
+            let absent = reconstruct_nus_1d(&data, &[5, 1, 2, 7], &opts).unwrap();
+            opts.half_first_point = false;
+            let unweighted = reconstruct_nus_1d(&data, &times, &opts).unwrap();
+            assert_eq!(
+                absent,
+                reconstruct_nus_1d(&data, &[5, 1, 2, 7], &opts).unwrap()
+            );
+            let mut scaled = data;
+            scaled[1] *= 0.5;
+            let expected = reconstruct_nus_1d(&scaled, &times, &opts).unwrap();
+            assert_eq!(&weighted[1..], &expected[1..]);
+            assert!(
+                weighted
+                    .iter()
+                    .zip(unweighted)
+                    .any(|(x, y)| (*x - y).norm() > 1e-8)
+            );
+            for (&idx, z) in times.iter().zip(data) {
+                assert_eq!(weighted[idx], z);
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_and_overflowing_schedules_fail_early() {
+        let opts = NusOptions::default();
+        let z = Complex64::default();
+        assert!(reconstruct_nus_1d(&[z, z], &[0, 0], &opts).is_err());
+        assert!(reconstruct_nus_1d(&[z], &[usize::MAX], &opts).is_err());
+        assert!(reconstruct_nus_1d(&[z], &[usize::MAX / 2], &opts).is_err());
+    }
+
+    #[test]
     fn ist_s_recovers_25pct_sparse_fid_with_r2_above_099() {
         let full_n = 128;
         let schedule = deterministic_poisson_like_schedule(full_n, 32); // 25% sampling
@@ -538,7 +627,7 @@ mod tests {
             max_iter: 400,
             threshold_factor: 0.98,
             zero_fill_factor: 2,
-            half_first_point: true,
+            half_first_point: false,
         };
         let rec = reconstruct_nus_1d(&samples, &schedule, &opts).unwrap();
         assert_eq!(rec.len(), full_n);
@@ -547,6 +636,23 @@ mod tests {
         }
         let r2 = spectral_r2(&truth, &rec);
         assert!(r2 > 0.99, "IST-S 25% NUS spectral R^2={r2}");
+
+        // A doubled endpoint should recover the same missing samples when the
+        // half-weight option is explicitly requested, without altering the input.
+        let mut doubled = samples.clone();
+        let first = schedule.iter().position(|&idx| idx == 0).unwrap();
+        doubled[first] *= 2.0;
+        let weighted = reconstruct_nus_1d(
+            &doubled,
+            &schedule,
+            &NusOptions {
+                half_first_point: true,
+                ..opts.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(weighted[0], truth[0] * 2.0);
+        assert_eq!(&weighted[1..], &rec[1..]);
 
         // Also check IST-D and VirtualEchoIst converge cleanly
         let rec_d = reconstruct_nus_1d(

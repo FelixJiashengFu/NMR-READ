@@ -940,7 +940,7 @@ impl NmrNode {
             max_iter: 200,
             threshold_factor: 0.98,
             zero_fill_factor: 2,
-            half_first_point: true,
+            half_first_point: false,
         }
     }
 
