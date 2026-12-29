@@ -801,7 +801,9 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let painted = ctx.run_ui(input, |ui| app.render_studio_frame(ui));
+            let mut painted = ctx.run_ui(input, |ui| app.render_studio_frame(ui));
+            // No GPU backend consumes font atlas updates in this headless test.
+            painted.textures_delta.clear();
             assert!(!painted.shapes.is_empty());
             assert!(app.eval.errors.is_empty());
         };

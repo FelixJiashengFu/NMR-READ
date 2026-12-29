@@ -29,6 +29,7 @@ jobs:
 
   test-native:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -69,7 +70,14 @@ jobs:
         timeout-minutes: 4
         run: |
           npm --prefix scripts ci --ignore-scripts --no-audit --no-fund
-          node scripts/smoke_web.mjs "$RUNNER_TEMP/nmr-read-offline.html"
+          node scripts/smoke_web.mjs "$RUNNER_TEMP/nmr-read-offline.html" "$RUNNER_TEMP/studio-previews"
+      - name: Save rendered Studio screenshots for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-previews
+          path: ${{ runner.temp }}/studio-previews/*.png
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/main'
         with:
