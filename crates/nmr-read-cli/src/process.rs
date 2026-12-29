@@ -60,6 +60,12 @@ pub(crate) struct Process {
     input: PathBuf,
     #[arg(long)]
     remove_df: bool,
+    /// Preserve the FID DC level instead of subtracting the mean of its last 15%.
+    #[arg(long)]
+    no_dc: bool,
+    /// Apply unit rather than half weight at t=0 (initial point already corrected).
+    #[arg(long, requires = "fft")]
+    keep_first_point: bool,
     /// Set observing MHz. Preserve sample times for FIDs and ppm bins for spectra.
     #[arg(long)]
     sf_mhz: Option<f64>,
@@ -251,7 +257,26 @@ impl Process {
         if self.fill_factor.is_some() && sig.domain != Domain::Time {
             return Err("--fill-factor requires a time-domain input".into());
         }
+        if self.zf_target.is_some() && self.fill_factor.is_some() {
+            return Err("Choose --zf-target or --fill-factor, not both.".into());
+        }
+        if self.zf_target == Some(0) {
+            return Err("--zf-target must be a positive number of complex points.".into());
+        }
+        if self.auto_phase
+            && (self.phi0.is_some() || self.phi1.is_some() || self.pivot_ppm.is_some())
+        {
+            return Err(
+                "Choose automatic or explicit phase parameters for a single processing step."
+                    .into(),
+            );
+        }
+        if self.pivot_ppm.is_some() && self.phi0.is_none() && self.phi1.is_none() {
+            return Err("--pivot-ppm requires --phi0 or --phi1.".into());
+        }
         let needs_freq = self.auto_phase
+            || self.sg_window.is_some()
+            || matches!(self.suppress_solvent, Some(SolventSuppressArg::Whittaker))
             || self.phi0.is_some()
             || self.phi1.is_some()
             || self.hilbert
@@ -267,16 +292,24 @@ impl Process {
             );
         }
         let needs_time = self.remove_df
+            || self.no_dc
+            || self.keep_first_point
+            || matches!(
+                self.suppress_solvent,
+                Some(
+                    SolventSuppressArg::TdSine
+                        | SolventSuppressArg::TdBoxcar
+                        | SolventSuppressArg::TdGauss
+                        | SolventSuppressArg::Hlsvd
+                )
+            )
             || self.lb_hz.is_some()
             || self.window.is_some()
             || self.lp_method.is_some()
             || self.zf_target.is_some()
             || self.cadzow_rank.is_some();
         if sig.domain == Domain::Frequency && needs_time {
-            return Err(
-                "--remove-df, --lb-hz, --window, --lp-method, --zf-target and --cadzow-rank require time-domain input."
-                    .into(),
-            );
+            return Err("The selected FID processing options require time-domain input.".into());
         }
         if self.lb_hz.is_some_and(|v| !v.is_finite())
             || self
@@ -303,7 +336,9 @@ impl Process {
         if self.remove_df {
             sig = remove_digital_filter(&sig, None);
         }
-        sig = dc_offset_correction(&sig, 0.15);
+        if !self.no_dc {
+            sig = dc_offset_correction(&sig, 0.15);
+        }
         if let Some(sup) = self.suppress_solvent {
             sig = self.apply_td_solvent_suppression(&sig, sup)?;
         }
@@ -354,12 +389,19 @@ impl Process {
             sig = self.apply_window(&sig);
         }
         if let Some(target) = self.zf_target {
+            if target < sig.len() {
+                return Err(format!(
+                    "--zf-target {target} is shorter than the processed FID ({} points).",
+                    sig.len()
+                )
+                .into());
+            }
             sig = zero_fill(&sig, target, 1);
         } else if self.fft {
             sig = zero_fill(&sig, 0, usize::from(self.fill_factor.unwrap_or(2)));
         }
         if self.fft {
-            sig = fft_1d(&sig, true);
+            sig = fft_1d(&sig, !self.keep_first_point);
         }
         Ok(sig)
     }

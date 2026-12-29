@@ -522,6 +522,7 @@ impl Signal1D {
         // there is no evidence to distinguish an exactly 500 MHz acquisition.
         let keys: &[&str] = match self.meta.format {
             NmrFormat::Bruker => &["procs.SF", "BF1", "SFO1"],
+            NmrFormat::NmrPipe => &["FDF2OBS"],
             NmrFormat::Varian => &["sfrq"],
             NmrFormat::JcampDx => &[".OBSERVE FREQUENCY", "$BF1", "$SF"],
             NmrFormat::Spinsolve => &["b1Freq"],

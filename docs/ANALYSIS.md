@@ -152,12 +152,16 @@ nmr-read deconvolve referenced.csv --shape pseudo-voigt --snr 5 \
 nmr-read multiplets referenced.csv --style acs --format text \
   --solvent cdcl3 --max-j 20 --out-csv multiplets.csv --json
 
-# Internal-standard qNMR purity (%) with USP <761> SNR and impurity overlap warnings
+# Internal-standard qNMR purity (%) with configurable SNR and possible impurity warnings
 nmr-read qnmr spectrum.csv \
   --std-from 6.20 --std-to 6.00 --std-mw 116.07 --std-mass 10.0 --std-purity 99.8 --std-h 2 \
   --analyte-region 3.80:3.55 --analyte-mw 46.07 --analyte-mass 12.5 --analyte-h 2 \
   --solvent cdcl3 --json
 ```
+
+The [qNMR validation guide](VALIDATION.md) includes a runnable example, repeatable batch methods, independent nmrglue comparisons and uncertainty assumptions. Use `qnmr demo` in Studio or run the [bundled workflow](examples/qnmr.nmrflow.json) from the command line.
+
+[定量核验指南](VALIDATION.md)包含可直接复算的示例、批处理方法、nmrglue 对照与不确定度假设。在工作台使用 `qnmr demo` 也可加载相同的合成信号。
 
 ## 5. Solvent auto-referencing, screening & comparison · 溶剂自动定标、筛查与多谱对比
 

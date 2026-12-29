@@ -194,6 +194,12 @@ impl NmrReadApp {
         self.fit_canvas = true;
         self.analysis = match kind {
             WorkflowPreset::EthanolIntegration => Analysis::ethanol(&self.snarl),
+            WorkflowPreset::QnmrMixture => {
+                Analysis::from_settings(nmr_workflow::AnalysisSettings::integration_preset(
+                    &snarl_to_workflow_graph(&self.snarl),
+                    nmr_workflow::IntegralSettings::qnmr_mixture(),
+                ))
+            }
             _ => Analysis::default(),
         };
         self.eval.clear_cache();
@@ -512,6 +518,47 @@ impl NmrReadApp {
         })
     }
 
+    fn active_report(&self, format: nmr_core::ReportFormat) -> Result<(String, Vec<u8>), String> {
+        let sig = self
+            .first_visible_1d()
+            .ok_or("No visible 1D spectrum to report.")?;
+        if sig.domain != Domain::Frequency {
+            return Err("Transform the FID before generating a spectrum report.".into());
+        }
+        if self.analysis.page == Page::Integrals
+            && let Some(id) = self.analysis.spectrum
+        {
+            return self.analysis.build_studio_report(id, &sig, format);
+        }
+        Ok(export_helpers::build_1d_report_bytes(
+            &sig,
+            Default::default(),
+            format,
+        ))
+    }
+
+    fn active_svg(&self) -> Result<Vec<u8>, String> {
+        let sig = self
+            .first_visible_1d()
+            .ok_or("No visible 1D spectrum to export.")?;
+        if self.analysis.page == Page::Integrals
+            && let Some(id) = self.analysis.spectrum
+        {
+            return Ok(self.analysis.build_studio_svg(id, &sig));
+        }
+        Ok(export_helpers::build_1d_svg_bytes(
+            &sig,
+            &nmr_core::SvgOptions {
+                title: Some(sig.meta.title.clone()),
+                ..Default::default()
+            },
+            None,
+            None,
+            None,
+            None,
+        ))
+    }
+
     pub(super) fn first_visible_2d(&self) -> Option<Arc<Signal2D>> {
         if self.analysis.page == Page::Explorer
             && let Some(id) = self.analysis.plane
@@ -741,6 +788,37 @@ mod tests {
     use crate::nodes::WorkflowPreset;
     use egui::Color32;
     use std::collections::HashMap;
+
+    #[test]
+    fn complete_first_frame_and_qnmr_preset_render_without_input_reentry() {
+        let mut app = NmrReadApp::default();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut NmrReadApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 850.),
+                )),
+                ..Default::default()
+            };
+            let painted = ctx.run_ui(input, |ui| app.render_studio_frame(ui));
+            assert!(!painted.shapes.is_empty());
+            assert!(app.eval.errors.is_empty());
+        };
+        frame(&mut app);
+        app.preset(WorkflowPreset::QnmrMixture);
+        frame(&mut app);
+        let (_, report) = app.active_report(nmr_core::ReportFormat::Json).unwrap();
+        let decoded: nmr_core::AnalyticalReport = serde_json::from_slice(&report).unwrap();
+        assert!(decoded.solvent.is_none());
+        assert!((decoded.qnmr.unwrap().purity_percent.unwrap() - 98.0).abs() < 0.05);
+        let json = app.workflow_json().unwrap();
+        assert!(json.contains("QnmrMixture") && !json.contains("purity_percent"));
+        app.preset(WorkflowPreset::EthanolIntegration);
+        frame(&mut app);
+        assert!(app.apply_workflow_bytes("saved.nmrflow.json", json.as_bytes()));
+        frame(&mut app);
+    }
 
     #[test]
     fn applied_phase_matches_preview_after_manual_or_automatic_processing() {

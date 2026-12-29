@@ -24,6 +24,9 @@ pub struct IntegralSettings {
     pub regions: Vec<Region>,
     pub opts: MeasureOptions,
     pub padding: f64,
+    /// Optional per-spectrum method. Never serialize calculated qNMR results.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qnmr: Option<nmr_core::QnmrMethod>,
 }
 
 impl Default for IntegralSettings {
@@ -32,11 +35,54 @@ impl Default for IntegralSettings {
             regions: Vec::new(),
             opts: MeasureOptions::default(),
             padding: 0.04,
+            qnmr: None,
         }
     }
 }
 
 impl IntegralSettings {
+    /// Synthetic target: 0.100 mmol standard, 0.098 mmol analyte in 0.700 mL.
+    pub fn qnmr_mixture() -> Self {
+        use nmr_core::{QnmrMethod, QnmrSignal};
+        let signal = |name: &str, protons: f64| QnmrSignal {
+            region: name.into(),
+            protons,
+        };
+        Self {
+            regions: [("S", 6.25), ("A1", 3.75), ("A2", 1.25)]
+                .into_iter()
+                .map(|(label, center)| Region {
+                    label: label.into(),
+                    from_ppm: center + 0.15,
+                    to_ppm: center - 0.15,
+                })
+                .collect(),
+            opts: MeasureOptions {
+                local_baseline: false,
+                reference: Some((0, 2.0)),
+                ..Default::default()
+            },
+            qnmr: Some(QnmrMethod {
+                standard: signal("S", 2.0),
+                standard_name: "Standard".into(),
+                standard_mw_g_mol: 100.0,
+                standard_mass_mg: 10.0,
+                standard_purity_fraction: 1.0,
+                standard_mass_rel: 0.002,
+                standard_purity_rel: 0.001,
+                analyte_name: "Analyte".into(),
+                analyte_mw_g_mol: 150.0,
+                sample_mass_mg: Some(15.0),
+                volume_ml: Some(0.7),
+                analyte_regions: vec![signal("A1", 2.0), signal("A2", 3.0)],
+                noise_ppm: Some([9.5, 8.5]),
+                solvent: None,
+                options: Default::default(),
+            }),
+            ..Default::default()
+        }
+    }
+
     pub fn ethanol() -> Self {
         Self {
             regions: [("CH3", 1.25, 1.11), ("CH2", 3.73, 3.57), ("OH", 4.92, 4.72)]
@@ -132,10 +178,14 @@ pub struct AnalysisSettings {
 
 impl AnalysisSettings {
     pub fn ethanol(graph: &WorkflowGraph) -> Self {
+        Self::integration_preset(graph, IntegralSettings::ethanol())
+    }
+
+    pub fn integration_preset(graph: &WorkflowGraph, settings: IntegralSettings) -> Self {
         let plot_id = graph
             .node_ids()
             .find(|(_, n)| matches!(n, NmrNode::SpectrumPlot1D { .. }))
-            .expect("Ethanol integration includes a 1D plot")
+            .expect("Integration presets include a 1D plot")
             .0
             .0;
         let mut s = Self {
@@ -143,7 +193,7 @@ impl AnalysisSettings {
             spectrum: Some(plot_id),
             ..Self::default()
         };
-        s.areas.insert(plot_id, IntegralSettings::ethanol());
+        s.areas.insert(plot_id, settings);
         s
     }
 }
@@ -172,6 +222,32 @@ pub fn evaluate_saved_integrals(
         out.insert(node_id, res);
     }
     out
+}
+
+/// Re-evaluate enabled internal-standard methods for each bound sample.
+pub fn evaluate_saved_qnmr(
+    eval: &EvalResults,
+    analysis: &AnalysisSettings,
+) -> BTreeMap<usize, Result<nmr_core::QnmrResult, String>> {
+    let mut results = BTreeMap::new();
+    for (&id, settings) in &analysis.areas {
+        let Some(method) = &settings.qnmr else {
+            continue;
+        };
+        let result = match eval.outputs.get(&NodeId(id)) {
+            Some(NodeOutput::D1(sig) | NodeOutput::Plot1D { signal: sig, .. }) => {
+                nmr_dsp::qnmr::evaluate_qnmr(
+                    sig,
+                    &settings.regions,
+                    settings.opts.local_baseline,
+                    method,
+                )
+            }
+            _ => Err(format!("Node #{id} has no 1D spectrum for qNMR.")),
+        };
+        results.insert(id, result);
+    }
+    results
 }
 
 /// Evaluate all saved 2D explorer peak-picking configurations.

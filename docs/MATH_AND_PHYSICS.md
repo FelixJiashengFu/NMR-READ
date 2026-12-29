@@ -2,7 +2,7 @@
 
 **English** · [简体中文](MATH_AND_PHYSICS.zh-CN.md) · [Architecture](ARCHITECTURE.md) · [← Back to README](../README.md)
 
-> The monograph derives the physical and numerical models used in `nmr-core`, `nmr-io`, and `nmr-dsp`. The [24 Python numerical checks](../scripts/verify_math.py) exercise selected invariants, and `cargo test --workspace` tests the Rust implementations. For a compiled CLI comparison of the ethanol benchmark, pass `--cli` to the Python script, as CI does.
+> The monograph derives the physical and numerical models used in `nmr-core`, `nmr-io`, and `nmr-dsp`. The [30 Python numerical checks](../scripts/verify_math.py) exercise selected invariants, and `cargo test --workspace` tests the Rust implementations. For a compiled CLI comparison of the ethanol benchmark, pass `--cli` to the Python script, as CI does.
 
 <p align="center">
   <img src="assets/nmr-physics-panels.svg" width="96%" alt="Computed NMR Physics and Numerical Principles: Kramers-Kronig half-dwell rule, Hankel singular value cliff, and Whittaker 4th-order Butterworth transfer">
@@ -647,7 +647,7 @@ Given deconvolved lines sorted by frequency in Hz, [`analyze_multiplets`](../cra
 
 ### 16.2 Quantitative NMR (qNMR) Purity & RSS Uncertainty
 
-[`compute_qnmr`](../crates/nmr-dsp/src/qnmr.rs) implements internal-standard quantitative purity and molar concentration with USP `<761>` SNR checks (`>= 150`) and solvent/impurity overlap auditing:
+For one resonance, the internal-standard mass fraction and its relative standard uncertainty follow from the independent input terms below.
 
 ```math
 \begin{aligned}
@@ -663,6 +663,8 @@ P_x &= \frac{I_x}{I_{\mathrm{std}}}\,\frac{N_{\mathrm{std}}}{N_x}\,\frac{M_x}{M_
 ```
 
 where $`I`$ is integrated signal area, $`N`$ is the number of contributing nuclei, $`M`$ is molar mass, $`m`$ is weighed mass, and $`P_{\mathrm{std}}`$ is certified standard purity.
+
+For multiple signals, average the individual molar ratios. With ratio rᵢ and relative area uncertainty uᵢ, the independent area term is √Σ(rᵢuᵢ)² / Σrᵢ. The calculation uses the larger of this value and the relative SEM across regions. The reference area, reference mass and certificate purity enter once each. The concentration budget replaces sample weighing with final volume. The default SNR threshold of 150 is advisory. [Assumptions, limitations and experimental references](VALIDATION.md)
 
 ---
 

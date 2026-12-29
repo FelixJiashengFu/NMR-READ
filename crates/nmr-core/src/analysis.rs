@@ -186,7 +186,7 @@ pub struct QnmrStandard {
     pub proton_count: f64,
     /// Integrated area of the standard peak/region.
     pub integral: f64,
-    /// Optional peak SNR for USP `<761>` `SNR >= 150` validation.
+    /// Optional linear peak SNR for a configurable quality warning.
     #[serde(default)]
     pub snr: Option<f64>,
     /// Relative weighing uncertainty fraction (default `0.002` = 0.2%).
@@ -218,7 +218,7 @@ pub struct QnmrAnalyte {
     pub ppm_high: Option<f64>,
     #[serde(default)]
     pub ppm_low: Option<f64>,
-    /// Optional analyte peak SNR for USP `<761>` quality checks.
+    /// Optional linear peak SNR for a configurable quality warning.
     #[serde(default)]
     pub snr: Option<f64>,
 }
@@ -246,7 +246,13 @@ pub struct QnmrResult {
     /// Individual region purity estimates (%) when averaging multiple analyte regions.
     #[serde(default)]
     pub per_region_purity_percent: Vec<f64>,
-    /// USP `<761>` SNR, balance, and solvent/impurity overlap warnings.
+    /// Relative uncertainty components, absent in earlier report files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::QnmrBudget>,
+    /// Present when computed directly from spectral windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<crate::QnmrAudit>,
+    /// Signal quality and potential impurity overlap warnings.
     #[serde(default)]
     pub warnings: Vec<QnmrWarning>,
 }
@@ -534,10 +540,12 @@ mod tests {
                 concentration_mm: Some(25.1),
                 concentration_uncertainty_mm: Some(0.1),
                 molar_ratio: 1.02,
+                budget: None,
+                audit: None,
                 per_region_purity_percent: vec![98.6, 98.8],
                 warnings: vec![QnmrWarning {
                     code: "SNR_OK".into(),
-                    message: "All signals exceed USP <761> SNR >= 150".into(),
+                    message: "All signals exceed the selected SNR threshold".into(),
                 }],
             }),
             dynamics: Some(DynamicsFitResult {

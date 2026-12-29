@@ -4,7 +4,6 @@
 use super::studio1d_compare::CompareStudioState;
 use super::studio1d_deconv::DeconvMultipletState;
 use super::studio1d_phase::PhaseRefState;
-use super::studio1d_qnmr::QnmrDrawerState;
 use super::studio1d_screen::ScreenStudioState;
 use crate::a11y;
 use egui::{Color32, Ui};
@@ -21,15 +20,17 @@ pub enum Studio1DMode {
     PhaseRef,
     #[default]
     IntegralsQnmr,
+    Qnmr,
     MultipletsGsd,
     Compare,
     Screen,
 }
 
 impl Studio1DMode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::PhaseRef,
         Self::IntegralsQnmr,
+        Self::Qnmr,
         Self::MultipletsGsd,
         Self::Compare,
         Self::Screen,
@@ -38,7 +39,8 @@ impl Studio1DMode {
     pub const fn label(self) -> &'static str {
         match self {
             Self::PhaseRef => "Phase & Ref",
-            Self::IntegralsQnmr => "Integrals & qNMR",
+            Self::IntegralsQnmr => "Integrals",
+            Self::Qnmr => "qNMR",
             Self::MultipletsGsd => "Multiplets & GSD",
             Self::Compare => "Compare",
             Self::Screen => "Screen",
@@ -46,16 +48,16 @@ impl Studio1DMode {
     }
 }
 
-/// Ephemeral interactive state for the 5 sub-modes of `1D Studio`.
+/// Ephemeral interactive state for the sub-modes of `1D Studio`.
 pub(super) struct Studio1DState {
     pub mode: Studio1DMode,
     pub overlay_enabled: bool,
     pub solvent: SolventId,
     source: Option<(usize, u64)>,
     analysis_solvent: SolventId,
+    source_mhz: Option<f64>,
     pub svg_theme: SvgTheme,
     pub phase: PhaseRefState,
-    pub qnmr: QnmrDrawerState,
     pub deconv: DeconvMultipletState,
     pub compare: CompareStudioState,
     pub screen: ScreenStudioState,
@@ -71,9 +73,9 @@ impl Default for Studio1DState {
             solvent: SolventId::CdCl3,
             source: None,
             analysis_solvent: SolventId::CdCl3,
+            source_mhz: None,
             svg_theme: SvgTheme::Light,
             phase: PhaseRefState::default(),
-            qnmr: QnmrDrawerState::default(),
             deconv: DeconvMultipletState::default(),
             compare: CompareStudioState::default(),
             screen: ScreenStudioState::default(),
@@ -87,7 +89,8 @@ impl Studio1DState {
     /// Called before rendering even the export menu, including on modes that
     /// do not run deconvolution or screening. Node IDs alone can be reused.
     pub fn sync_source(&mut self, node_id: usize, revision: u64, sig: &Signal1D) {
-        if self.source != Some((node_id, revision)) {
+        if self.source != Some((node_id, revision)) || self.source_mhz != sig.known_sf_mhz() {
+            self.source_mhz = sig.known_sf_mhz();
             let same_node = self.source.is_some_and(|(id, _)| id == node_id);
             self.invalidate();
             self.source = Some((node_id, revision));
@@ -102,6 +105,10 @@ impl Studio1DState {
             }
         }
         self.sync_solvent(sig);
+    }
+
+    pub fn owns_source(&self, id: usize) -> bool {
+        self.source.is_some_and(|(node, _)| node == id)
     }
 
     pub fn sync_solvent(&mut self, sig: &Signal1D) {

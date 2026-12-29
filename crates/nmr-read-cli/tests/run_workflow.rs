@@ -385,6 +385,7 @@ fn run_saved_integrals_and_batch_disambiguates_identical_basenames() {
                 ..Default::default()
             },
             padding: 0.04,
+            qnmr: None,
         },
     );
     let doc = WorkflowDocument::from_graph(g, analysis);

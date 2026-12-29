@@ -66,6 +66,9 @@ pub struct Analysis {
 
 pub enum Action {
     Export(String, Vec<u8>),
+    Error(String),
+    EditRegions,
+    QnmrDemo,
     Extract {
         plane: usize,
         axis: Axis,
@@ -92,6 +95,14 @@ pub enum Action {
 
 impl Analysis {
     pub fn from_settings(settings: AnalysisSettings) -> Self {
+        let mut studio1d = studio1d::Studio1DState::default();
+        if settings
+            .spectrum
+            .and_then(|id| settings.areas.get(&id))
+            .is_some_and(|s| s.qnmr.is_some())
+        {
+            studio1d.mode = Studio1DMode::Qnmr;
+        }
         Self {
             page: settings.page,
             spectrum: settings.spectrum,
@@ -107,7 +118,7 @@ impl Analysis {
                 .into_iter()
                 .map(|(id, s)| (id, explorer::Explorer::from_settings(s)))
                 .collect(),
-            studio1d: studio1d::Studio1DState::default(),
+            studio1d,
             dynamics: dynamics::DynamicsState::default(),
         }
     }
@@ -311,25 +322,24 @@ impl Analysis {
             }
             return None;
         }
-        if self.spectrum.is_none() {
-            self.spectrum = Some(choices[0].1);
-        }
         let prev_primary = self.spectrum;
-        let id = self.spectrum?;
-        if !choices.iter().any(|c| c.1 == id) {
-            self.spectrum = Some(choices[0].1);
-        }
-        let id = self.spectrum?;
-        let Some(sig) = extract_1d_signal(eval, id) else {
-            a11y::status_banner(
-                ui,
-                ("analysis_unavailable", false),
-                GOLD,
-                "Selected output unavailable. Check missing files or choose another source.",
-            );
-            return None;
+        let (id, sig) = self.active_studio_signal(ui, &choices, eval)?;
+        let calibrated = self
+            .selected_mhz()
+            .filter(|&mhz| sig.known_sf_mhz() != Some(mhz))
+            .map(|mhz| {
+                let mut s = sig.clone();
+                s.set_observe_frequency(mhz).map(|_| s)
+            })
+            .transpose();
+        let sig = match &calibrated {
+            Ok(Some(s)) => s,
+            Ok(None) => sig,
+            Err(e) => {
+                a11y::error_label(ui, e);
+                return None;
+            }
         };
-        a11y::clear_live_region(ui, ("analysis_unavailable", false));
         let revision = eval
             .output_versions
             .get(&NodeId(id))
@@ -346,17 +356,7 @@ impl Analysis {
             return None;
         }
 
-        // Sub-mode segmented bar
-        ui.horizontal_wrapped(|ui| {
-            for mode in Studio1DMode::ALL {
-                ui.selectable_value(&mut self.studio1d.mode, mode, mode.label());
-            }
-            if self.studio1d.mode == Studio1DMode::IntegralsQnmr {
-                ui.separator();
-                self.show_compare_bar_inline(ui, id, &choices);
-            }
-        });
-        ui.separator();
+        self.show_1d_modes(ui, id, &choices);
 
         let primary_name = choices
             .iter()
@@ -385,7 +385,11 @@ impl Analysis {
                             entry.trigger_auto_regions(sig);
                         }
                         let bounds = entry.region_bounds();
-                        let overlaps = self.studio1d.region_overlaps(sig, &bounds);
+                        let overlaps = if overlay_solvent.is_some() {
+                            self.studio1d.region_overlaps(sig, &bounds)
+                        } else {
+                            Vec::new()
+                        };
                         entry.show(
                             ui,
                             id,
@@ -394,8 +398,15 @@ impl Analysis {
                             &comparisons,
                             overlay_solvent,
                             &overlaps,
-                            &mut self.studio1d.qnmr,
                         )
+                    }
+                    Studio1DMode::Qnmr => {
+                        let areas = self.areas.entry(id).or_default();
+                        egui::ScrollArea::vertical()
+                            .id_salt(("qnmr", id))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| areas.show_qnmr(ui, sig))
+                            .inner
                     }
                     Studio1DMode::MultipletsGsd => {
                         let auto_run = std::mem::take(&mut self.studio1d.pending_gsd_run);
@@ -455,6 +466,44 @@ impl Analysis {
         header_action
     }
 
+    fn active_studio_signal<'a>(
+        &mut self,
+        ui: &mut Ui,
+        choices: &[(u8, usize, String, String)],
+        eval: &'a EvalResults,
+    ) -> Option<(usize, &'a Signal1D)> {
+        let id = self
+            .spectrum
+            .filter(|id| choices.iter().any(|c| c.1 == *id))
+            .unwrap_or(choices.first()?.1);
+        self.spectrum = Some(id);
+        let Some(sig) = extract_1d_signal(eval, id) else {
+            a11y::status_banner(
+                ui,
+                ("analysis_unavailable", false),
+                GOLD,
+                "Selected output unavailable. Check missing files or choose another source.",
+            );
+            return None;
+        };
+        a11y::clear_live_region(ui, ("analysis_unavailable", false));
+        Some((id, sig))
+    }
+
+    fn show_1d_modes(&mut self, ui: &mut Ui, id: usize, choices: &[(u8, usize, String, String)]) {
+        // Sub-mode segmented bar
+        ui.horizontal_wrapped(|ui| {
+            for mode in Studio1DMode::ALL {
+                ui.selectable_value(&mut self.studio1d.mode, mode, mode.label());
+            }
+            if self.studio1d.mode == Studio1DMode::IntegralsQnmr {
+                ui.separator();
+                self.show_compare_bar_inline(ui, id, choices);
+            }
+        });
+        ui.separator();
+    }
+
     fn show_1d_studio_header(
         &mut self,
         ui: &mut Ui,
@@ -499,13 +548,15 @@ impl Analysis {
                 action = Some(Action::Inspect(id));
             }
             ui.separator();
-            ui.checkbox(&mut self.studio1d.overlay_enabled, "Solvent/Impurity");
-            studio1d::solvent_combo(
-                ui,
-                ("studio1d_overlay_solvent", id),
-                &mut self.studio1d.solvent,
-                false,
-            );
+            if self.studio1d.mode != Studio1DMode::Qnmr {
+                ui.checkbox(&mut self.studio1d.overlay_enabled, "Solvent/Impurity");
+                studio1d::solvent_combo(
+                    ui,
+                    ("studio1d_overlay_solvent", id),
+                    &mut self.studio1d.solvent,
+                    false,
+                );
+            }
             self.studio1d.sync_solvent(sig);
             ui.separator();
             if a11y::action_button(ui, "Export SVG").clicked() {
@@ -519,8 +570,12 @@ impl Analysis {
                     (ReportFormat::Json, "Structured JSON (.json)"),
                 ] {
                     if ui.button(label).clicked() {
-                        let (name, bytes) = self.build_studio_report(id, sig, fmt);
-                        action = Some(Action::Export(name, bytes));
+                        action = Some(match self.build_studio_report(id, sig, fmt) {
+                            Ok((name, bytes)) => Action::Export(name, bytes),
+                            Err(e) => {
+                                Action::Error(format!("Check qNMR settings before exporting: {e}"))
+                            }
+                        });
                         ui.close();
                     }
                 }
@@ -529,7 +584,8 @@ impl Analysis {
         action
     }
 
-    fn build_studio_svg(&self, id: usize, sig: &Signal1D) -> Vec<u8> {
+    pub(crate) fn build_studio_svg(&self, id: usize, sig: &Signal1D) -> Vec<u8> {
+        let current = self.studio1d.owns_source(id);
         let regions = self
             .areas
             .get(&id)
@@ -540,8 +596,9 @@ impl Analysis {
             .deconv
             .deconv
             .as_ref()
-            .and_then(|r| r.as_ref().ok());
-        let multiplets = (!self.studio1d.deconv.multiplets.is_empty())
+            .and_then(|r| r.as_ref().ok())
+            .filter(|_| current);
+        let multiplets = (current && !self.studio1d.deconv.multiplets.is_empty())
             .then_some(self.studio1d.deconv.multiplets.as_slice());
         let opts = SvgOptions {
             theme: self.studio1d.svg_theme,
@@ -561,12 +618,18 @@ impl Analysis {
         )
     }
 
-    fn build_studio_report(
+    pub(crate) fn build_studio_report(
         &self,
         id: usize,
         sig: &Signal1D,
         fmt: ReportFormat,
-    ) -> (String, Vec<u8>) {
+    ) -> Result<(String, Vec<u8>), String> {
+        let qnmr = self
+            .areas
+            .get(&id)
+            .map(|a| a.qnmr_for_report(sig))
+            .transpose()?
+            .flatten();
         let integrals = self
             .areas
             .get(&id)
@@ -576,9 +639,26 @@ impl Analysis {
             .areas
             .get(&id)
             .map_or_else(Vec::new, |a| a.region_bounds());
-        let overlaps = self.studio1d.region_overlaps(sig, &bounds);
+        let current = self.studio1d.owns_source(id);
+        let assay = qnmr.as_ref().and_then(|r| r.audit.as_ref());
+        let solvent = if let Some(a) = assay {
+            a.method.solvent.map(|s| s.display_name().to_owned())
+        } else if current && self.studio1d.overlay_enabled {
+            Some(self.studio1d.solvent.display_name().to_owned())
+        } else {
+            sig.meta.solvent.clone()
+        };
+        // The qNMR audit already scopes warnings to the selected regions
+        // and the recorded assay solvent. Never attach the display default.
+        let use_screen =
+            current && assay.is_none_or(|a| a.method.solvent == Some(self.studio1d.solvent));
+        let overlaps = if use_screen && self.studio1d.overlay_enabled && assay.is_none() {
+            self.studio1d.region_overlaps(sig, &bounds)
+        } else {
+            Vec::new()
+        };
         let bundle = ReportBundle {
-            solvent: Some(self.studio1d.solvent.display_name().to_string()),
+            solvent,
             integrals,
             deconv: self
                 .studio1d
@@ -586,15 +666,26 @@ impl Analysis {
                 .deconv
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
+                .filter(|_| current)
                 .cloned(),
-            multiplets: self.studio1d.deconv.report.clone(),
-            qnmr: self.studio1d.qnmr.last_result.clone(),
-            screen_matches: self.studio1d.screen.matches.clone(),
+            multiplets: self
+                .studio1d
+                .deconv
+                .report
+                .as_ref()
+                .filter(|_| use_screen)
+                .cloned(),
+            qnmr,
+            screen_matches: if use_screen {
+                self.studio1d.screen.matches.clone()
+            } else {
+                Vec::new()
+            },
             overlap_warnings: overlaps,
             peaks: None,
             theme: self.studio1d.svg_theme,
         };
-        build_1d_report_bytes(sig, bundle, fmt)
+        Ok(build_1d_report_bytes(sig, bundle, fmt))
     }
 
     fn show_2d_explorer_page(
@@ -982,7 +1073,9 @@ mod tests {
             view.studio1d.sync_source(2, 42, &sig);
             assert!(view.studio1d.deconv.report.is_some());
             view.studio1d.sync_source(id, rev, &sig);
-            let (_, bytes) = view.build_studio_report(id, &sig, ReportFormat::Json);
+            let (_, bytes) = view
+                .build_studio_report(id, &sig, ReportFormat::Json)
+                .unwrap();
             let report: nmr_core::AnalyticalReport = serde_json::from_slice(&bytes).unwrap();
             assert!(report.multiplets.is_none() && report.deconv.is_none());
             assert!(report.screen_matches.is_empty() && report.qnmr.is_none());

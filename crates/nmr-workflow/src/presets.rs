@@ -7,7 +7,11 @@ use nmr_dsp::{BaselineMethod, SyntheticPreset};
 pub fn build_preset_graph(preset: WorkflowPreset) -> WorkflowGraph {
     let mut graph = WorkflowGraph::new();
     match preset {
-        WorkflowPreset::EthanolIntegration => build_ethanol_integration(&mut graph),
+        WorkflowPreset::EthanolIntegration => {
+            build_integration(&mut graph, SyntheticPreset::Ethanol);
+            add_cosy(&mut graph, 385.0);
+        }
+        WorkflowPreset::QnmrMixture => build_integration(&mut graph, SyntheticPreset::QnmrMixture),
         WorkflowPreset::EthanolDenoiseCompare => build_ethanol_denoise_compare(&mut graph),
         WorkflowPreset::PhaseAndBaseline => build_phase_and_baseline(&mut graph),
         WorkflowPreset::Cosy2D => add_cosy(&mut graph, 140.0),
@@ -21,16 +25,17 @@ fn connect(graph: &mut WorkflowGraph, from: NodeId, output: usize, to: NodeId, i
     graph.connect(OutPinId { node: from, output }, InPinId { node: to, input });
 }
 
-fn build_ethanol_integration(graph: &mut WorkflowGraph) {
+fn build_integration(graph: &mut WorkflowGraph, preset: SyntheticPreset) {
+    let qnmr = preset == SyntheticPreset::QnmrMixture;
     let source = graph.insert_node(
         NodePos::new(40.0, 100.0),
         NmrNode::Synthetic1D {
-            preset: SyntheticPreset::Ethanol,
+            preset,
             points: 16384,
             sf_mhz: 500.0,
             sw_ppm: 10.0,
-            carrier_ppm: 4.5,
-            noise_sigma: 0.0,
+            carrier_ppm: if qnmr { 5.0 } else { 4.5 },
+            noise_sigma: if qnmr { 0.0005 } else { 0.0 },
             seed: 42,
         },
     );
@@ -43,7 +48,12 @@ fn build_ethanol_integration(graph: &mut WorkflowGraph) {
     let plot = graph.insert_node(
         NodePos::new(570.0, 100.0),
         NmrNode::SpectrumPlot1D {
-            label: "Ethanol / 500 MHz".into(),
+            label: if qnmr {
+                "Synthetic qNMR / 500 MHz"
+            } else {
+                "Ethanol / 500 MHz"
+            }
+            .into(),
             visible: true,
             show_real: true,
             show_imag: false,
@@ -53,7 +63,6 @@ fn build_ethanol_integration(graph: &mut WorkflowGraph) {
     );
     connect(graph, source, 0, fft, 0);
     connect(graph, fft, 0, plot, 0);
-    add_cosy(graph, 385.0);
 }
 
 fn build_ethanol_denoise_compare(graph: &mut WorkflowGraph) {

@@ -1633,7 +1633,7 @@ def verify_28_qnmr_purity_and_rss(cli_bin: Path | None) -> None:
 
     def region_snr(hi: float, lo: float) -> float:
         mask = (ppm >= lo) & (ppm <= hi)
-        return float(np.max(np.abs(real_y[mask]))) / sigma
+        return float(np.max(real_y[mask])) / sigma
 
     def int_rel_u(snr_val: float) -> float:
         return max(1.0 / snr_val, 0.002)
@@ -1657,10 +1657,12 @@ def verify_28_qnmr_purity_and_rss(cli_bin: Path | None) -> None:
     u_i_std = int_rel_u(region_snr(6.55, 6.15))
     u_i_a1 = int_rel_u(region_snr(4.00, 3.60))
     u_i_a2 = int_rel_u(region_snr(1.50, 1.10))
-    u_i_ana = math.sqrt(u_i_a1**2 + u_i_a2**2) / 2.0
+    # Sensitivity of the arithmetic mean to each *absolute* area error.
+    # Shared standard terms do not shrink with the number of resonances.
+    u_i_ana = math.hypot(r1 * u_i_a1, r2 * u_i_a2) / (r1 + r2)
 
-    py_u_purity = py_purity * math.sqrt(u_m**2 + u_p**2 + u_m**2 + u_i_std**2 + u_i_ana**2 + sem_p_rel**2)
-    py_u_conc = py_conc * math.sqrt(u_m**2 + u_p**2 + u_v**2 + u_i_std**2 + u_i_ana**2 + sem_c_rel**2)
+    py_u_purity = py_purity * math.sqrt(u_m**2 + u_p**2 + u_m**2 + u_i_std**2 + max(u_i_ana, sem_p_rel)**2)
+    py_u_conc = py_conc * math.sqrt(u_m**2 + u_p**2 + u_v**2 + u_i_std**2 + max(u_i_ana, sem_c_rel)**2)
 
     cli_ok = True
     cli_detail = "; live CLI skipped"

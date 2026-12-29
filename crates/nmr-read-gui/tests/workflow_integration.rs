@@ -17,6 +17,7 @@ fn eval_empty(snarl: &Snarl<NmrNode>) -> nmr_read_gui::engine::EvalResults {
 fn all_workflow_presets_construct_evaluate_and_roundtrip_json() {
     let presets = [
         (WorkflowPreset::EthanolIntegration, 6, 4),
+        (WorkflowPreset::QnmrMixture, 3, 2),
         (WorkflowPreset::EthanolDenoiseCompare, 12, 12),
         (WorkflowPreset::PhaseAndBaseline, 8, 8),
         (WorkflowPreset::Cosy2D, 3, 2),

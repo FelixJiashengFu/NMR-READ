@@ -469,7 +469,7 @@ pub enum NmrNode {
         threshold_factor: f64,
         #[serde(default = "default_zf2")]
         zero_fill_factor: usize,
-        #[serde(default = "default_true")]
+        #[serde(default)]
         half_first_point: bool,
     },
 
@@ -1240,6 +1240,7 @@ pub enum NodeOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowPreset {
     EthanolIntegration,
+    QnmrMixture,
     EthanolDenoiseCompare,
     PhaseAndBaseline,
     Cosy2D,

@@ -138,6 +138,41 @@ pub fn export_qnmr_json(qnmr: &QnmrResult) -> Result<String> {
     serde_json::to_string_pretty(qnmr).map_err(NmrIoError::Json)
 }
 
+/// Audit table for an internal-standard measurement. Keep the original
+/// signed areas separate from the normalized molar ratios.
+pub fn export_qnmr_csv(result: &QnmrResult) -> String {
+    let mut out = String::from(
+        "role,region,ppm_high,ppm_low,protons,area,snr,area_rel_uncertainty,limit_sensitivity_percent,molar_ratio,purity_percent,concentration_mm\n",
+    );
+    let value = |v: Option<f64>| v.map(|x| x.to_string()).unwrap_or_default();
+    if let Some(audit) = &result.audit {
+        for (i, w) in audit.windows.iter().enumerate() {
+            let role = if i == 0 { "standard" } else { "analyte" };
+            let escaped = w.label.replace('"', "\"\"");
+            let prefix = if escaped.trim_start().starts_with(['=', '+', '-', '@']) {
+                "'"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "{role},\"{prefix}{escaped}\",{},{},{},{},{},{},{},{},{},{}",
+                w.ppm_high,
+                w.ppm_low,
+                w.proton_count,
+                w.integral,
+                value(w.snr),
+                w.area_rel_uncertainty,
+                value(w.limit_sensitivity_percent),
+                value(w.molar_ratio),
+                value(w.purity_percent),
+                value(w.concentration_mm)
+            );
+        }
+    }
+    out
+}
+
 /// Load a CSV/TSV spectrum or FID file (`x, real [, imag]`).
 #[expect(
     clippy::too_many_lines,
@@ -426,6 +461,8 @@ mod tests {
             concentration_mm: Some(15.0),
             concentration_uncertainty_mm: Some(0.08),
             molar_ratio: 1.01,
+            budget: None,
+            audit: None,
             per_region_purity_percent: vec![99.1, 99.14],
             warnings: vec![QnmrWarning {
                 code: "OK".into(),

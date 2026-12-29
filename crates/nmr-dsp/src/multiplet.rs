@@ -47,7 +47,9 @@ pub fn analyze_multiplets(
     if peaks.is_empty() {
         return Vec::new();
     }
-    let sf_mhz = sig.meta.axis.spectrometer_freq_mhz.max(1.0);
+    let Some(sf_mhz) = sig.known_sf_mhz() else {
+        return Vec::new();
+    };
     let global_median_fwhm = median_fwhm_hz(peaks);
 
     let mut groups: Vec<(Vec<&FittedPeak>, Option<&IntegralRegion>)> = Vec::new();

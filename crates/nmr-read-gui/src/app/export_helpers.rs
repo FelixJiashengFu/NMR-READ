@@ -124,7 +124,7 @@ pub(crate) fn build_1d_report_bytes(
     let report = AnalyticalReport {
         title: sig.meta.title.clone(),
         nucleus: sig.meta.axis.nucleus.clone(),
-        spectrometer_freq_mhz: sig.meta.axis.spectrometer_freq_mhz,
+        spectrometer_freq_mhz: sig.known_sf_mhz().unwrap_or(0.0),
         solvent: bundle.solvent.or_else(|| sig.meta.solvent.clone()),
         format_source: format!("{:?}", sig.meta.format),
         metadata,

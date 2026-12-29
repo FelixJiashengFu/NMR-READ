@@ -118,6 +118,7 @@ fn show_synthetic_1d_body(
                 SyntheticPreset::Ethanol,
                 SyntheticPreset::Ethylbenzene,
                 SyntheticPreset::TwoPeaks,
+                SyntheticPreset::QnmrMixture,
             ] {
                 if ui.selectable_value(preset, p, format!("{p:?}")).changed() {
                     changed = true;

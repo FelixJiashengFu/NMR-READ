@@ -1,7 +1,5 @@
 use super::NmrReadApp;
-use super::export_helpers::{
-    ReportBundle, build_1d_report_bytes, build_1d_svg_bytes, build_2d_svg_bytes,
-};
+use super::export_helpers::build_2d_svg_bytes;
 use super::io::trigger_save_bytes;
 use super::metadata::MetadataTarget;
 use super::viewer::NmrSnarlViewer;
@@ -22,6 +20,12 @@ use nmr_io::pipe::write_nmrpipe_1d;
 
 impl eframe::App for NmrReadApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_studio_frame(ui);
+    }
+}
+
+impl NmrReadApp {
+    pub(super) fn render_studio_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poll_async_loads();
         self.handle_dropped_files(&ctx);
@@ -176,23 +180,12 @@ impl NmrReadApp {
             .button("Export Active Spectrum -> Publication SVG (.svg)")
             .clicked()
         {
-            self.export_active_1d(
-                "spectrum.svg",
-                |sig| {
-                    build_1d_svg_bytes(
-                        sig,
-                        &SvgOptions {
-                            title: Some(sig.meta.title.clone()),
-                            ..Default::default()
-                        },
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                },
-                ctx,
-            );
+            match self.active_svg() {
+                Ok(bytes) => {
+                    trigger_save_bytes("spectrum.svg".into(), bytes, self.tx.clone(), ctx.clone())
+                }
+                Err(e) => self.status_msg = format!("Error: {e}"),
+            }
             ui.close();
         }
         if ui
@@ -255,14 +248,9 @@ impl NmrReadApp {
     }
 
     fn export_active_1d_report(&mut self, fmt: ReportFormat, ctx: &egui::Context) {
-        match self.first_visible_1d() {
-            Some(sig) => {
-                let (filename, bytes) = build_1d_report_bytes(&sig, ReportBundle::default(), fmt);
-                trigger_save_bytes(filename, bytes, self.tx.clone(), ctx.clone());
-            }
-            None => {
-                self.status_msg = "Nothing to export: no visible 1D spectrum".into();
-            }
+        match self.active_report(fmt) {
+            Ok((name, bytes)) => trigger_save_bytes(name, bytes, self.tx.clone(), ctx.clone()),
+            Err(e) => self.status_msg = format!("Error: {e}"),
         }
     }
 
@@ -285,6 +273,10 @@ impl NmrReadApp {
     }
 
     fn show_presets_menu(&mut self, ui: &mut Ui) {
+        if ui.button("qNMR · synthetic mixture (98% w/w)").clicked() {
+            self.preset(WorkflowPreset::QnmrMixture);
+            ui.close();
+        }
         if ui.button("Ethanol integration · 3:2:1").clicked() {
             self.preset(WorkflowPreset::EthanolIntegration);
             ui.close();
@@ -325,6 +317,11 @@ impl NmrReadApp {
             ui.spacing_mut().item_spacing.y = 7.;
             if let Some(action) = self.analysis.show(ui, &self.snarl, &self.eval) {
                 match action {
+                    Action::Error(message) => self.status_msg = format!("Error: {message}"),
+                    Action::EditRegions => self
+                        .analysis
+                        .set_studio_mode(crate::analysis::Studio1DMode::IntegralsQnmr),
+                    Action::QnmrDemo => self.preset(WorkflowPreset::QnmrMixture),
                     Action::Export(filename, bytes) => {
                         trigger_save_bytes(filename, bytes, self.tx.clone(), ctx.clone())
                     }

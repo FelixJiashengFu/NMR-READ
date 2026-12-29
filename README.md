@@ -2,13 +2,13 @@
 
 # NMR-READ
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.2.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.2.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.3.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.3.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
 
-NMR-READ reads, processes, deconvolves, and reports 1D, 2D, and pseudo-2D NMR data in pure Rust (zero C/Fortran FFI, native Desktop + browser WebAssembly). Explore spectra in the Studio with a TopSpin-style command palette (`Ctrl+K` / `/`), 5-mode **1D Studio**, dual-polarity contour **2D Explorer**, **Dynamics** (T₁/T₂/DOSY) studio, publication SVG/HTML reports, and a reusable node graph that runs identically in batch from the CLI.
+NMR-READ is a Rust workbench for 1D, 2D and pseudo-2D NMR. Open experiments in the desktop app or browser, inspect spectra and replay the same processing graph from the CLI.
 
-[![The 1D Integrals screen shows three enlarged ethanol signals, measured spacings and relative integrals](docs/assets/integrals.png)](docs/assets/integrals.png)
+[![Ethanol integration windows and multiplets](docs/assets/integrals.png)](docs/assets/integrals.png)
 
-**Try the 500 MHz ethanol demo.** Open [Web Studio](https://felixjiashengfu.github.io/NMR-READ/) or [download the standalone offline HTML](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-offline.html). The CH₃ integral is set to 3. Compare the CH₂ and OH areas, then switch to **2D Explorer** and click a COSY cross-peak. [Worked CLI examples](docs/ANALYSIS.md)
+**Try a known mixture.** In [Web Studio](https://felixjiashengfu.github.io/NMR-READ/) or the [offline HTML](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-offline.html), open **Presets → qNMR · synthetic mixture**. The targets are 98% w/w and 140 mM. Toggle **Local baseline** to see how the two estimates change. [Reproduce the calculation and review its limits](docs/VALIDATION.md)
 
 [Quick start](#quick-start) · [Workflows](#workflows) · [Supported formats](#supported-formats) · [Denoising benchmark](#denoising-benchmark) · [Math and architecture](#math-and-architecture) · [Verification](#verification)
 
@@ -20,10 +20,10 @@ Choose your platform and extract the archive. Each download contains both tools 
 
 | Platform | Architecture | Download |
 | --- | --- | --- |
-| **Windows** | `x86_64` | [`NMR-READ-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` | [`NMR-READ-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` | [`NMR-READ-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` | [`NMR-READ-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/NMR-READ-v0.2.0-linux-x86_64.tar.gz) |
+| **Windows** | `x86_64` | [`NMR-READ-v0.3.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` | [`NMR-READ-v0.3.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` | [`NMR-READ-v0.3.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` | [`NMR-READ-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-linux-x86_64.tar.gz) |
 
 - On **Windows**, double-click `nmr-read-gui.exe` or run `.\nmr-read.exe --help` in PowerShell from the extracted folder. The Studio needs an OpenGL-capable graphics driver.
 - On **macOS**, open `NMR-READ.app` in Finder or run `./nmr-read --help` in Terminal from the extracted folder.
@@ -33,13 +33,13 @@ The macOS app is signed ad hoc and ships without Developer ID signing or Apple n
 
 ### Verify an archive
 
-Compute your archive's SHA-256 and compare it with the line for the same filename. Substitute your filename if it differs from the example. [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.2.0/SHA256SUMS.txt)
+Compute your archive's SHA-256 and compare it with the line for the same filename. Substitute your filename if it differs from the example. [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/SHA256SUMS.txt)
 
 | Platform | Command |
 | --- | --- |
-| Windows (PowerShell) | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.2.0-windows-x86_64.zip` |
-| macOS | `shasum -a 256 NMR-READ-v0.2.0-macos-aarch64.tar.gz` |
-| Linux | `sha256sum NMR-READ-v0.2.0-linux-x86_64.tar.gz` |
+| Windows (PowerShell) | `Get-FileHash -Algorithm SHA256 NMR-READ-v0.3.0-windows-x86_64.zip` |
+| macOS | `shasum -a 256 NMR-READ-v0.3.0-macos-aarch64.tar.gz` |
+| Linux | `sha256sum NMR-READ-v0.3.0-linux-x86_64.tar.gz` |
 
 ### Try it in the browser
 
@@ -71,7 +71,7 @@ The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethano
 | --- | --- |
 | Drive via TopSpin commands | Press `Ctrl+K` or `/` (or click **⌘ Command**) from any page to run non-destructive DAG commands (`efp`, `ft`, `ht`, `apk`, `abs`, `airpls`, `lb <Hz>`, `si 32k`, `sref <solvent>`, `lp`, `solv`, `pp`, `int`, `gsd`, `mult`/`acs`, `xfb`, `t1`/`t2`/`dosy`, `svg`, `report`). |
 | Phase, Hilbert & auto-reference | In **1D Studio → Phase & Ref**, click to set pivot ppm, adjust live PH0/PH1 sliders or drag-phase, apply 1-click **Hilbert (`ht`)** on real-only `1r`/CSV/JCAMP data, and run **Smart Solvent Auto-Ref (`sref`)** seeded from `SOLVENT`. |
-| Integrate & qNMR purity | In **1D Studio → Integrals & qNMR**, pick or auto-detect regions with toggleable Mnova **integral S-curves**, edit names and **Ref** normalization, and open the **qNMR Purity & Concentration** drawer (RSS uncertainty, USP `<761>` SNR, and impurity overlap warnings). |
+| Integrate and quantify | In **1D Studio → Integrals**, select and label windows. Open **qNMR** to enter standard and sample details, review uncertainty and boundary sensitivity, then save the method with **Save Workflow**. |
 | Deconvolve & copy journal text | In **1D Studio → Multiplets & GSD**, run GSD + Lorentzian/Gaussian/Pseudo-Voigt fitting (component + sum + linked residual + $`R^2`$) and Hoye J-coupling tree brackets with 1-click **ACS / RSC / Angewandte / Nature** clipboard copy. |
 | Compare & screen compounds | In **1D Studio → Compare**, stack, overlay, or slant-waterfall multiple spectra with `Raw`/`MaxAbs`/`TotalArea`/`NoiseSigma` normalization and `A − B` difference + Pearson/Cosine similarity. In **Screen**, match residual solvents, lab impurities, and compounds with toggleable canvas markers. |
 | Explore 2D contours & volumes | In **2D Explorer**, toggle **Contour / Heatmap / Hybrid** dual-polarity Marching Squares contours (`*2` / `/2` scaling), flank the map with linked **top F2 and left F1 projections**, pick refined cross-peaks with box/elliptical volumes, extract F2/F1 slices, and export **2D SVG**. |
@@ -84,6 +84,7 @@ The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethano
 
 | Preset | What to inspect |
 | --- | --- |
+| **qNMR · synthetic mixture** | Match the known composition using one standard and two analyte signals. [Workflow file](docs/examples/qnmr.nmrflow.json) |
 | **Ethanol integration · 3:2:1** | The starting view combines a high-resolution synthetic spectrum and a synthetic COSY plane. |
 | **1H Ethanol: Noisy vs Wavelet vs Cadzow** | Toggle visibility on individual spectrum nodes to compare how denoising affects the CH₃ triplet and CH₂ quartet. |
 | **1H Ethylbenzene: Apod + Auto-Phase + arPLS Baseline** | Follow apodization, FFT, automatic phasing, and baseline correction along the graph. |
@@ -94,7 +95,7 @@ The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethano
 ### Process your own spectrum
 
 1. Drag in a supported file or ZIP, or use **File → Open File / ZIP / Workflow…**. On desktop, use **File → Open Bruker / Varian / Spinsolve Folder…** for unpacked experiment directories.
-2. Opening a dataset selects its analysis view. Time-domain inputs get an editable FFT preview, with 1D group-delay removal when indicated. **Workflow** keeps the raw source available. Add phase or baseline corrections and select their outputs in **1D Integrals**. Use **Reference 1D** to shift an observed line to its target ppm.
+2. Opening a dataset selects its analysis view. Time-domain inputs get an editable FFT preview, with 1D group-delay removal when indicated. **Workflow** keeps the raw source available. Add phase or baseline corrections and select their outputs in **1D Studio → Integrals**. Use **Reference 1D** to shift an observed line to its target ppm.
 3. Connect **Peak Picking** to a frequency-domain 1D spectrum. Open **File** to export the active 1D spectrum as CSV, JCAMP-DX, or NMRPipe, or save the peak table as CSV.
 4. Save the graph as `.nmrflow.json` to reuse it. Keep the source data alongside it and reopen the datasets when restoring a graph that references them.
 
@@ -147,12 +148,14 @@ Use `quantify --also` for multiple spectra and `analyze2d` for planes. [Examples
 | **JEOL Delta** | `.jdf` | 1D real/complex and supported 2D tiled real/two-component `f32`/`f64`, with `solvent` extraction and finiteness validation. Hypercomplex, >2D, and cropped axes are rejected. |
 | **NMRPipe** | `.fid`, `.ft1`, `.ft2` | 1D and 2D read/write (`write_nmrpipe_2d`, 2048B little-endian `fdata`). |
 | **Magritek Spinsolve** | `acqu.par` with `data.1d`, `fid.1d`, `spectrum.1d`, `spectrum_processed.1d`, or `nmr_fid.dx` | Supported little-endian 1D binary layouts and JCAMP-DX import. |
-| **Sparky UCSF** | `.ucsf` | Read and write tiled 2D spectra (`write_sparky_2d`, big-endian global + axis headers). |
+| **Sparky UCSF** | `.ucsf` | Tiled real 2D spectra. Both axes must be in the frequency domain for export. |
 | **JCAMP-DX** | `.dx`, `.jdx` | Import AFFN, ASDF (`SQZ`, `DIF`, `DUP`), and complex `NTUPLES`/`PAGE` data. Export 1D AFFN. |
 | **nmrML** | `.nmrML` | 1D Base64 data with optional zlib compression. Supports `Float32`, `Float64`, `Integer32`, `Integer64`, `Complex64`, `Complex128`, and legacy Java integer FIDs. |
 | **Tabular, vector & reports** | `.csv`, `.tsv`, `.svg`, `.html`, `.md`, `.zip`, `.nmrflow.json` | 1D CSV/TSV import/export, 1D/2D publication vector SVG, self-contained HTML5/Markdown/JSON reports, ZIP experiment bundles (incl. `nuslist`/`vdlist`/`vclist`/`difflist`), and v0.2/v0.3 workflow graphs. |
 
 Use `ppm` or `time_s` as the first column heading in CSV or TSV. Ascending ppm input is reversed together with the samples and any named `baseline` column. For headerless data, descending coordinates imply ppm and ascending coordinates imply seconds. [Byte layouts and decoding details](docs/ARCHITECTURE.md#2-九大波谱格式底层规范--multi-vendor-wire-specifications)
+
+Bare ppm CSV files can be integrated. For linewidths and couplings in Hz, pass `--sf-mhz` to `deconvolve` or `multiplets`, or set MHz in **Integrals**. Preserve the field and grid on export with **Spectrum + axis CSV**.
 
 ### Checks with acquired data
 
@@ -160,6 +163,7 @@ Local checks compared the CLI exports with independent decoders of these pinned 
 
 | Acquired dataset | Verified result | Upstream files |
 | --- | --- | --- |
+| Bruker MTBLS1 | All 32,768 complex FID samples and 65,536 complex spectral samples matched nmrglue. | [Fixtures and validation](docs/VALIDATION.md) |
 | IPB Hop, paired Varian and nmrML | Matching real and imaginary values for all 32,768 FID points in both encodings. | [Varian FID](https://github.com/nmrML/nmrML/tree/99b854e7dc61ca85fcae16a068691dde160fa012/examples/IPB_HopExample/FIDs/FAM013_AHTM.PROTON_04.fid) · [nmrML](https://github.com/nmrML/nmrML/blob/99b854e7dc61ca85fcae16a068691dde160fa012/examples/IPB_HopExample/nmrMLs.v2/FAM013_AHTM.PROTON_04.fid.nmrML) |
 | JEOL Rutin | 32,768 complex FID points matched the binary payload after applying the Delta imaginary-sign convention. | [JDF](https://github.com/cheminfo/jeol-data-test/blob/a1e6e83a08351bbbc6c392788de6f62c67c315ba/data/Rutin_3080ug200uL_DMSOd6_qHNMR_400MHz_Jeol.jdf) |
 | Spinsolve lyogel | 8,192 complex FID points and a 200 µs dwell interval matched the reference. | [Experiment folder](https://github.com/rserial/spinsolveproc/tree/d623cde9ac8fc675027b9f07b0fb4a84caac2800/examples/data/230213-131158%20Proton%20%28lyogel%29) |
@@ -217,7 +221,7 @@ The shared [`nmr-workflow`](crates/nmr-workflow) engine connects 32 typed nodes 
 
 ## Verification
 
-CI runs the native workspace tests on macOS, Linux, and Windows, compiles the Wasm frontend, and checks documentation math and links. The [Python reference suite](scripts/verify_math.py) covers 24 numerical checks. Passing `--cli` requires a numeric comparison with the specified executable. [CI runs](https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml)
+CI runs the native workspace tests on macOS, Linux, and Windows, compiles the Wasm frontend, and checks documentation math and links. The [Python reference suite](scripts/verify_math.py) covers 30 numerical checks. Passing `--cli` requires a numeric comparison with the specified executable. [CI runs](https://github.com/FelixJiashengFu/NMR-READ/actions/workflows/ci.yml)
 
 ```bash
 cargo test --locked --workspace
@@ -227,11 +231,13 @@ cargo check --locked -p nmr-read-gui --target wasm32-unknown-unknown --bin nmr-r
 # With NumPy, SciPy, and Matplotlib installed
 cargo build --locked --release -p nmr-read-cli
 python scripts/verify_math.py --cli target/release/nmr-read
+# With nmrglue 0.12
+python scripts/verify_interop.py --cli target/release/nmr-read
 python scripts/generate_visuals.py --svgs-only
 
 npm --prefix scripts ci
 node scripts/check_math.mjs README.md README.zh-CN.md docs/MATH_AND_PHYSICS.md \
-  docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md
+  docs/MATH_AND_PHYSICS.zh-CN.md docs/ARCHITECTURE.md docs/VALIDATION.md
 ```
 
 On Windows, use `target/release/nmr-read.exe` with `--cli`. Without `--cli`, the Python script checks the reference implementations and reports that the live comparison was skipped.

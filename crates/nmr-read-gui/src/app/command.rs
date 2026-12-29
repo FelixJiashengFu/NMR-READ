@@ -6,9 +6,7 @@
 //! or Studio page/export actions.
 
 use super::NmrReadApp;
-use super::export_helpers::{
-    ReportBundle, build_1d_report_bytes, build_1d_svg_bytes, build_2d_svg_bytes,
-};
+use super::export_helpers::build_2d_svg_bytes;
 use super::io::trigger_save_bytes;
 use crate::a11y;
 use crate::analysis::{Page, Studio1DMode};
@@ -120,6 +118,12 @@ pub(crate) const COMMAND_SPECS: &[CommandSpec] = &[
         summary: "Open 1D Studio Integrals & run automatic integration regions",
     },
     CommandSpec {
+        name: "qnmr",
+        usage: "qnmr [demo]",
+        category: "1D Analysis",
+        summary: "Open internal-standard analysis. 'qnmr demo' loads the 98% example graph.",
+    },
+    CommandSpec {
         name: "gsd",
         usage: "gsd",
         category: "1D Analysis",
@@ -191,6 +195,7 @@ pub enum ParsedCommand {
     Solv,
     Pp(Option<f64>),
     Int,
+    Qnmr { demo: bool },
     Gsd,
     Mult,
     Xfb,
@@ -311,6 +316,13 @@ pub fn parse_command(raw: &str) -> Result<ParsedCommand, String> {
             Ok(ParsedCommand::Pp(snr))
         }
         "int" => Ok(ParsedCommand::Int),
+        "qnmr" => match parts.get(1..) {
+            Some([]) => Ok(ParsedCommand::Qnmr { demo: false }),
+            Some([arg]) if arg.eq_ignore_ascii_case("demo") => {
+                Ok(ParsedCommand::Qnmr { demo: true })
+            }
+            _ => Err("Use qnmr or qnmr demo.".into()),
+        },
         "gsd" => Ok(ParsedCommand::Gsd),
         "mult" | "acs" => Ok(ParsedCommand::Mult),
         "xfb" => Ok(ParsedCommand::Xfb),
@@ -387,10 +399,13 @@ impl CommandPalette {
 
     /// Detect global `Ctrl+K` / `Cmd+K` or `/` (when no text field has keyboard focus).
     pub fn handle_global_shortcut(&mut self, ctx: &egui::Context) {
+        // input_mut holds the context write lock. Querying keyboard focus
+        // inside it would re-enter the same lock on every idle frame.
+        let wants_keyboard = ctx.egui_wants_keyboard_input();
         let open_hotkey = ctx.input_mut(|i| {
             i.consume_key(Modifiers::COMMAND, Key::K)
                 || i.consume_key(Modifiers::CTRL, Key::K)
-                || (!ctx.egui_wants_keyboard_input() && i.consume_key(Modifiers::NONE, Key::Slash))
+                || (!wants_keyboard && i.consume_key(Modifiers::NONE, Key::Slash))
         });
         if open_hotkey {
             if self.open {
@@ -827,6 +842,19 @@ pub(crate) fn execute_parsed_command(
             app.analysis.queue_auto_regions();
             Ok("Switched to 1D Studio Integrals (auto regions queued)".into())
         }
+        ParsedCommand::Qnmr { demo } => {
+            if demo {
+                app.preset(crate::nodes::WorkflowPreset::QnmrMixture);
+            }
+            app.analysis.page = Page::Integrals;
+            app.analysis.set_studio_mode(Studio1DMode::Qnmr);
+            Ok(if demo {
+                "Synthetic qNMR · 98% w/w · 140 mM"
+            } else {
+                "Internal-standard qNMR"
+            }
+            .into())
+        }
         ParsedCommand::Gsd => {
             app.analysis.page = Page::Integrals;
             app.analysis.set_studio_mode(Studio1DMode::MultipletsGsd);
@@ -1224,20 +1252,7 @@ fn execute_svg_export(app: &mut NmrReadApp, ctx: Option<&egui::Context>) -> Resu
         }
         return Ok("Exporting 2D publication SVG (spectrum-2d.svg)".into());
     }
-    let sig1d = app
-        .first_visible_1d()
-        .ok_or("No visible 1D spectrum to export as SVG")?;
-    let bytes = build_1d_svg_bytes(
-        &sig1d,
-        &SvgOptions {
-            title: Some(sig1d.meta.title.clone()),
-            ..Default::default()
-        },
-        None,
-        None,
-        None,
-        None,
-    );
+    let bytes = app.active_svg()?;
     if let Some(c) = ctx {
         trigger_save_bytes("spectrum-1d.svg".into(), bytes, app.tx.clone(), c.clone());
     }
@@ -1249,10 +1264,7 @@ fn execute_report_export(
     fmt: ReportFormat,
     ctx: Option<&egui::Context>,
 ) -> Result<String, String> {
-    let sig1d = app
-        .first_visible_1d()
-        .ok_or("No visible 1D spectrum to export as analytical report")?;
-    let (filename, bytes) = build_1d_report_bytes(&sig1d, ReportBundle::default(), fmt);
+    let (filename, bytes) = app.active_report(fmt)?;
     if let Some(c) = ctx {
         trigger_save_bytes(filename.clone(), bytes, app.tx.clone(), c.clone());
     }
@@ -1310,6 +1322,15 @@ mod tests {
             ParsedCommand::Pp(Some(8.5))
         );
         assert_eq!(parse_command("int").unwrap(), ParsedCommand::Int);
+        assert_eq!(
+            parse_command("qnmr").unwrap(),
+            ParsedCommand::Qnmr { demo: false }
+        );
+        assert_eq!(
+            parse_command("/qnmr demo").unwrap(),
+            ParsedCommand::Qnmr { demo: true }
+        );
+        assert!(parse_command("qnmr other").is_err());
         assert_eq!(parse_command("gsd").unwrap(), ParsedCommand::Gsd);
         assert_eq!(parse_command("acs").unwrap(), ParsedCommand::Mult);
         assert_eq!(parse_command("xfb").unwrap(), ParsedCommand::Xfb);

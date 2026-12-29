@@ -20,6 +20,15 @@ const IDX_FDF2QUADFLAG: usize = 56;
 const IDX_FDF1QUADFLAG: usize = 55;
 const IDX_FDF2CAR: usize = 66;
 const IDX_FDF1CAR: usize = 67;
+const IDX_FDF2CENTER: usize = 79;
+const IDX_FDF1CENTER: usize = 80;
+const IDX_FDF2APOD: usize = 95;
+const IDX_FDF2FTSIZE: usize = 96;
+const IDX_FDREALSIZE: usize = 97;
+const IDX_FDF1FTSIZE: usize = 98;
+const IDX_FDF2TDSIZE: usize = 386;
+const IDX_FDF1TDSIZE: usize = 387;
+const IDX_FDF1APOD: usize = 428;
 const IDX_FDSIZE: usize = 99;
 const IDX_FDF2SW: usize = 100;
 const IDX_FDF2ORIG: usize = 101;
@@ -155,16 +164,20 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         });
     }
 
-    let sf2 = if fdata[IDX_FDF2OBS] > 0.0 {
-        fdata[IDX_FDF2OBS] as f64
-    } else {
-        500.0
-    };
-    let sw2 = if fdata[IDX_FDF2SW] > 0.0 {
-        fdata[IDX_FDF2SW] as f64
-    } else {
-        6000.0
-    };
+    let sf2 = fdata[IDX_FDF2OBS] as f64;
+    let sw2 = fdata[IDX_FDF2SW] as f64;
+    if !sf2.is_finite()
+        || sf2 <= 0.0
+        || !sw2.is_finite()
+        || sw2 <= 0.0
+        || !fdata[IDX_FDF2CAR].is_finite()
+        || !fdata[IDX_FDF2ORIG].is_finite()
+    {
+        return Err(NmrIoError::Malformed {
+            format: "NMRPipe",
+            detail: "F2 requires finite OBS, SW, CAR and ORIG with positive OBS and SW.".into(),
+        });
+    }
     let car2 = fdata[IDX_FDF2CAR] as f64;
     let orig2 = fdata[IDX_FDF2ORIG] as f64;
     // ORIG is always a real coordinate (last sampled Hz); 0 is legitimate
@@ -182,7 +195,27 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
     vendor_params.insert("FDF2SW".into(), sw2.to_string());
     vendor_params.insert("FDF2OBS".into(), sf2.to_string());
 
+    for (label, index) in [
+        ("FDF2CENTER", IDX_FDF2CENTER),
+        ("FDF2TDSIZE", IDX_FDF2TDSIZE),
+        ("FDF2FTSIZE", IDX_FDF2FTSIZE),
+        ("FDF2CAR", IDX_FDF2CAR),
+        ("FDF2ORIG", IDX_FDF2ORIG),
+    ] {
+        vendor_params.insert(label.into(), fdata[index].to_string());
+    }
     let indirect_axis = if ndim >= 2 {
+        if !fdata[IDX_FDF1OBS].is_finite()
+            || !fdata[IDX_FDF1SW].is_finite()
+            || !fdata[IDX_FDF1ORIG].is_finite()
+            || !fdata[IDX_FDF1CAR].is_finite()
+            || ((transposed || f1_ft) && (fdata[IDX_FDF1SW] <= 0.0 || fdata[IDX_FDF1OBS] <= 0.0))
+        {
+            return Err(NmrIoError::Malformed {
+                format: "NMRPipe",
+                detail: "F1 has invalid frequency calibration.".into(),
+            });
+        }
         let sf1 = if fdata[IDX_FDF1OBS] > 0.0 {
             fdata[IDX_FDF1OBS] as f64
         } else {
@@ -375,6 +408,42 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
     }
 }
 
+// CENTER is the one-based carrier point. A cropped spectrum can have a
+// fractional or off-screen carrier, so keep it consistent with the stored
+// last point (ORIG), even for odd sizes and an explicit first-point offset.
+fn pipe_center(axis: &AxisMeta, n: usize) -> f32 {
+    if axis.offset_ppm.is_some() && n > 0 && axis.spectral_width_hz > 0.0 {
+        (1.0 + axis.index_to_hz(0, n) / axis.bin_width_hz(n)) as f32
+    } else {
+        (n / 2 + 1) as f32
+    }
+}
+
+fn write_sizes(
+    h: &mut [f32; FDATA_FLOATS],
+    direct: bool,
+    domain: Domain,
+    n: usize,
+    axis: &AxisMeta,
+    td: Option<usize>,
+) {
+    let (center, tdsize, ftsize, apod) = if direct {
+        h[IDX_FDREALSIZE] = n as f32;
+        (IDX_FDF2CENTER, IDX_FDF2TDSIZE, IDX_FDF2FTSIZE, IDX_FDF2APOD)
+    } else {
+        (IDX_FDF1CENTER, IDX_FDF1TDSIZE, IDX_FDF1FTSIZE, IDX_FDF1APOD)
+    };
+    h[center] = pipe_center(axis, n);
+    let time_points = td
+        .filter(|&x| x > 0)
+        .unwrap_or(if domain == Domain::Time { n } else { 0 });
+    h[tdsize] = time_points as f32;
+    h[apod] = time_points.min(n) as f32;
+    if domain == Domain::Frequency {
+        h[ftsize] = n as f32;
+    }
+}
+
 /// Serialize a [`Signal1D`] into standard little-endian NMRPipe format bytes.
 pub fn write_nmrpipe_1d(sig: &Signal1D) -> Vec<u8> {
     let mut fdata = [0f32; FDATA_FLOATS];
@@ -384,6 +453,15 @@ pub fn write_nmrpipe_1d(sig: &Signal1D) -> Vec<u8> {
     fdata[IDX_FDDIMCOUNT] = 1.0;
     fdata[IDX_FDDIMORDER1..IDX_FDDIMORDER1 + 4].copy_from_slice(&[2.0, 1.0, 3.0, 4.0]);
     fdata[IDX_FDSIZE] = sig.len() as f32;
+    let td = ["NMR_READ_TD_SIZE", "FDF2TDSIZE"].iter().find_map(|key| {
+        sig.meta
+            .vendor_params
+            .get(*key)?
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+    });
+    write_sizes(&mut fdata, true, sig.domain, sig.len(), &sig.meta.axis, td);
     fdata[IDX_FDSPECNUM] = 1.0;
     fdata[IDX_FDQUADFLAG] = 0.0;
     fdata[IDX_FDF2QUADFLAG] = 0.0; // complex
@@ -465,6 +543,8 @@ pub fn write_nmrpipe_2d(sig: &Signal2D) -> Result<Vec<u8>> {
     fdata[IDX_FDDIMORDER1..IDX_FDDIMORDER1 + 4].copy_from_slice(&[2.0, 1.0, 3.0, 4.0]);
     fdata[IDX_FDTRANSPOSED] = 0.0;
     fdata[IDX_FDSIZE] = sig.cols as f32;
+    write_sizes(&mut fdata, true, sig.f2_domain, sig.cols, f2, None);
+    write_sizes(&mut fdata, false, sig.f1_domain, sig.rows, f1, None);
     fdata[IDX_FDSPECNUM] = sig.rows as f32;
     fdata[IDX_FDF1QUADFLAG] = 1.0;
     fdata[IDX_FDF2QUADFLAG] = if all_real { 1.0 } else { 0.0 };
@@ -724,6 +804,46 @@ mod tests {
         assert_eq!(sig.data[3].re, 4.);
         bytes[IDX_FDF2QUADFLAG * 4..IDX_FDF2QUADFLAG * 4 + 4].copy_from_slice(&0f32.to_le_bytes());
         assert!(load_nmrpipe_bytes("tp-indirect-quadrature.ft2", &bytes).is_err());
+    }
+
+    #[test]
+    fn pipe_reports_real_grid_and_time_or_transform_sizes() {
+        for (n, domain) in [
+            (7, Domain::Time),
+            (8, Domain::Time),
+            (7, Domain::Frequency),
+            (8, Domain::Frequency),
+        ] {
+            let mut sig = Signal1D::new(
+                vec![Complex64::default(); n],
+                domain,
+                AcquisitionParams::default(),
+            );
+            sig.meta.axis.spectrometer_freq_mhz = 500.0;
+            sig.meta.axis.spectral_width_hz = 5000.0;
+            sig.meta.axis.carrier_ppm = 4.0;
+            sig.meta.axis.offset_ppm = (domain == Domain::Frequency).then_some(9.5);
+            let mut bytes = write_nmrpipe_1d(&sig);
+            let (_, h) = detect_pipe_endian(&bytes).unwrap();
+            assert_eq!(h[IDX_FDREALSIZE], n as f32);
+            let (td, ft) = if domain == Domain::Time {
+                (n, 0)
+            } else {
+                (0, n)
+            };
+            assert_eq!(h[IDX_FDF2TDSIZE], td as f32);
+            assert_eq!(h[IDX_FDF2FTSIZE], ft as f32);
+            let orig = h[IDX_FDF2CAR] * h[IDX_FDF2OBS]
+                - h[IDX_FDF2SW] * (n as f32 - h[IDX_FDF2CENTER]) / n as f32;
+            assert!((orig - h[IDX_FDF2ORIG]).abs() < 1e-3);
+            let rt = load_nmrpipe_bytes("dim.ft1", &bytes)
+                .unwrap()
+                .into_1d()
+                .unwrap();
+            assert_eq!(rt.known_sf_mhz(), Some(500.0));
+            bytes[IDX_FDF2OBS * 4..IDX_FDF2OBS * 4 + 4].copy_from_slice(&0f32.to_le_bytes());
+            assert!(load_nmrpipe_bytes("unknown.ft1", &bytes).is_err());
+        }
     }
 
     #[test]

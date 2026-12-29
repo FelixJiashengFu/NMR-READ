@@ -2,7 +2,7 @@
 
 [English](MATH_AND_PHYSICS.md) · **简体中文** · [系统架构](ARCHITECTURE.md) · [← 返回 README](../README.zh-CN.md)
 
-> 本文推导 `nmr-core`、`nmr-io` 和 `nmr-dsp` 所采用的物理与数值模型。[24 项 Python 数值检验](../scripts/verify_math.py) 覆盖其中的关键不变量，`cargo test --workspace` 则运行 Rust 实现的测试。可用 `--cli` 指定编译后的可执行文件，对比乙醇基准结果。CI 也按此方式运行。
+> 本文推导 `nmr-core`、`nmr-io` 和 `nmr-dsp` 所采用的物理与数值模型。[30 项 Python 数值检验](../scripts/verify_math.py) 覆盖其中的关键不变量，`cargo test --workspace` 则运行 Rust 实现的测试。可用 `--cli` 指定编译后的可执行文件，对比乙醇基准结果。CI 也按此方式运行。
 
 <p align="center">
   <img src="assets/nmr-physics-panels.zh.svg" width="96%" alt="NMR-READ 核心核磁共振物理与数值原理图解：Kramers-Kronig 半采样首点规则、乙醇 Hankel 奇异值断崖与 arPLS 四阶巴特沃斯传递函数">
@@ -639,7 +639,7 @@ V_k(x) &= A_k \left[
 
 ### 16.2 内标定量核磁（qNMR）纯度与 RSS 误差合成
 
-[`compute_qnmr`](../crates/nmr-dsp/src/qnmr.rs) 计算内标法纯度与摩尔浓度，并集成 USP `<761>` 信噪比校验（$`\ge 150`$）与溶剂/杂质峰重叠预警：
+内标定量按下式计算单一区间的质量分数及相对标准不确定度。各项假定相互独立。
 
 ```math
 \begin{aligned}
@@ -655,6 +655,8 @@ P_x &= \frac{I_x}{I_{\mathrm{std}}}\,\frac{N_{\mathrm{std}}}{N_x}\,\frac{M_x}{M_
 ```
 
 其中 $`I`$ 为积分面积，$`N`$ 为质子数，$`M`$ 为摩尔质量，$`m`$ 为称样质量，$`P_{\mathrm{std}}`$ 为标准品认证纯度。
+
+多区间计算采用各段摩尔比的算术平均。设第 i 段摩尔比为 rᵢ，面积相对标准不确定度为 uᵢ，待测信号的合成相对项为 √Σ(rᵢuᵢ)² / Σrᵢ。程序取此值与区间相对均值标准误差中的较大者。内标面积、内标质量和认证纯度只各计一次。浓度计算使用体积项替代样品称量项。默认 SNR 阈值 150 仅用于提醒。[定量模型、局限与实验依据](VALIDATION.md)
 
 ---
 

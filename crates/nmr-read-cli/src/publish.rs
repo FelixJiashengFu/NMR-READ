@@ -8,7 +8,7 @@ use nmr_dsp::contour::{ContourOptions, extract_contours_2d};
 use nmr_dsp::deconv::{GsdOptions, deconvolve_1d};
 use nmr_dsp::measure::{MeasureOptions, auto_regions, quantify};
 use nmr_dsp::multiplet::{
-    MultipletOptions, analyze_multiplets_from_signal, format_multiplet_report,
+    MultipletOptions, analyze_multiplets, analyze_multiplets_from_signal, format_multiplet_report,
 };
 use nmr_dsp::pick_peaks;
 use nmr_dsp::plane::{Axis, PlaneConfig, Projection, pick_peaks_2d, projection};
@@ -135,26 +135,22 @@ impl ExportSvg {
                     .then(|| pick_peaks(&sig, 5.0, 4, false).peaks);
                 let regs = (self.integrals && sig.domain == Domain::Frequency)
                     .then(|| auto_integral_regions(&sig));
-                let mults = if self.multiplets && sig.domain == Domain::Frequency {
-                    Some(analyze_multiplets_from_signal(
-                        &sig,
-                        &MultipletOptions::default(),
-                    )?)
-                } else {
-                    None
-                };
-                let dc = if self.deconv && sig.domain == Domain::Frequency {
+                // A combined component/multiplet export needs a single fit.
+                let dc = if (self.deconv || self.multiplets) && sig.domain == Domain::Frequency {
                     Some(deconvolve_1d(&sig, &GsdOptions::default())?)
                 } else {
                     None
                 };
+                let mults = dc.as_ref().filter(|_| self.multiplets).map(|fit| {
+                    analyze_multiplets(&sig, &fit.peaks, None, &MultipletOptions::default())
+                });
                 export_svg_1d(
                     &sig,
                     &opts,
                     pks.as_deref(),
                     regs.as_deref(),
                     mults.as_deref(),
-                    dc.as_ref(),
+                    dc.as_ref().filter(|_| self.deconv),
                 )
             }
             LoadedDataset::D2(sig2) => {
@@ -253,8 +249,12 @@ impl Report {
         } else {
             None
         };
-        let mult_list =
-            analyze_multiplets_from_signal(&sig, &MultipletOptions::default()).unwrap_or_default();
+        let opts = MultipletOptions::default();
+        let mult_list = if let Some(fit) = &deconv {
+            analyze_multiplets(&sig, &fit.peaks, None, &opts)
+        } else {
+            analyze_multiplets_from_signal(&sig, &opts).unwrap_or_default()
+        };
         let multiplets = (!mult_list.is_empty()).then(|| {
             format_multiplet_report(
                 &mult_list,
@@ -319,7 +319,7 @@ impl Report {
         let report = AnalyticalReport {
             title: sig.meta.title.clone(),
             nucleus: sig.meta.axis.nucleus.clone(),
-            spectrometer_freq_mhz: sig.meta.axis.spectrometer_freq_mhz,
+            spectrometer_freq_mhz: sig.known_sf_mhz().unwrap_or(0.0),
             solvent,
             format_source: format!("{:?}", sig.meta.format),
             metadata,

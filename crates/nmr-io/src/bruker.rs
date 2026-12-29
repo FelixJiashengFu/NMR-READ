@@ -1201,6 +1201,10 @@ fn build_bruker_axis(
         .get("O1")
         .and_then(|s| s.parse::<f64>().ok())
         .map(|o1_hz| o1_hz / sf)
+        .or_else(|| {
+            let n = parse_bruker_usize(procs?, "SI").filter(|&size| size > 0)?;
+            Some(offset_ppm? - (n / 2) as f64 * sw_hz / (n as f64 * sf))
+        })
         .unwrap_or(5.0);
     AxisMeta {
         nucleus,

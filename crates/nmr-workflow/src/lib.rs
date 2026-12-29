@@ -10,7 +10,7 @@ pub mod presets;
 
 pub use analysis::{
     AnalysisPage, AnalysisSettings, ExplorerSettings, IntegralSettings, OverlayLayer,
-    evaluate_saved_explorers, evaluate_saved_integrals,
+    evaluate_saved_explorers, evaluate_saved_integrals, evaluate_saved_qnmr,
 };
 pub use engine::{
     EvalResults, evaluate_document, evaluate_graph, evaluate_graph_incremental,

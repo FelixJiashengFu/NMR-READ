@@ -246,6 +246,107 @@ fn write_html_multiplets(out: &mut String, mult: &MultipletReport) {
     out.push_str("</section>\n");
 }
 
+const QNMR_NOTES: &str = "Estimated 1σ uncertainties assume independent preparation inputs. The standard is shared across regions. The larger of propagated area error and regional SEM enters the mean. Verify acquisition, relaxation, baseline, peak isolation and preparation independently.";
+
+fn qnmr_notes(q: &QnmrResult) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(a) = &q.audit {
+        let m = &a.method;
+        let standard = format!(
+            "{} · {:.5} mg · {:.5} g/mol · {:.4}% purity",
+            m.standard_name,
+            m.standard_mass_mg,
+            m.standard_mw_g_mol,
+            100.0 * m.standard_purity_fraction
+        );
+        let mut sample = format!("{} · {:.5} g/mol", m.analyte_name, m.analyte_mw_g_mol);
+        if let Some(mass) = m.sample_mass_mg {
+            let _ = write!(sample, " · {:.5} mg sample", mass);
+        }
+        if let Some(volume) = m.volume_ml {
+            let _ = write!(sample, " · {:.5} mL final volume", volume);
+        }
+        notes.push(format!("Internal standard   {standard}"));
+        notes.push(format!("Analyte   {sample}"));
+        let baseline = if a.local_baseline {
+            "linear endpoint subtraction"
+        } else {
+            "no local subtraction"
+        };
+        let noise = m.noise_ppm.map_or_else(
+            || "global first differences".to_string(),
+            |[hi, lo]| format!("sample SD at {hi:.4}–{lo:.4} ppm"),
+        );
+        let solvent = m.solvent.map_or("off", |id| id.display_name());
+        let sigma = a
+            .noise_sigma
+            .map_or_else(|| "unavailable".into(), |v| format!("{v:.4e}"));
+        notes.push(format!("Baseline · {baseline}. Noise · {noise} (σ {sigma}). SNR warning below {:.1}. Impurity library · {solvent}.",m.options.min_snr));
+        if m.options.standard_area_rel.is_none() || m.options.analyte_area_rel.is_none() {
+            notes.push("Unspecified area uncertainties use the larger of 1/SNR and 0.2%, with 0.5% assumed if SNR is unavailable. Replace estimates with repeatability data when available.".into());
+        }
+        notes.push(format!("Limit sensitivity is the maximum area change when both endpoints move one bin ({:.6} ppm) inward or outward.",a.bin_width_ppm));
+    }
+    if let Some(b) = &q.budget {
+        let mut parts = Vec::new();
+        for (name, fraction) in [
+            ("standard mass", Some(b.standard_mass_rel)),
+            ("standard purity", Some(b.standard_purity_rel)),
+            ("standard area", Some(b.standard_area_rel)),
+            ("sample mass", b.sample_mass_rel),
+            ("volume", b.volume_rel),
+            ("analyte areas", Some(b.propagated_area_rel)),
+            ("regional SEM", b.region_sem_rel),
+            ("analyte mean", Some(b.analyte_mean_rel)),
+        ] {
+            if let Some(u) = fraction {
+                parts.push(format!("{name} {:.4}%", 100.0 * u));
+            }
+        }
+        notes.push(format!("Relative uncertainty · {}", parts.join(" · ")));
+        if let Some(rsd) = b.region_rsd_percent {
+            notes.push(format!("Regional RSD · {rsd:.4}%"));
+        }
+        notes.push(QNMR_NOTES.into());
+    }
+    notes
+}
+
+const AUDIT_COLUMNS: [&str; 10] = [
+    "Role",
+    "Region",
+    "ppm limits",
+    "H",
+    "Area",
+    "SNR",
+    "Area u (%)",
+    "Sensitivity (%)",
+    "Purity (%)",
+    "mM",
+];
+
+fn audit_rows(a: &nmr_core::QnmrAudit) -> impl Iterator<Item = [String; 10]> + '_ {
+    a.windows.iter().enumerate().map(|(i, w)| {
+        let number = |v: Option<f64>| v.map_or_else(|| "—".into(), |v| format!("{v:.4}"));
+        [
+            if i == 0 {
+                "Standard".into()
+            } else {
+                "Analyte".into()
+            },
+            w.label.clone(),
+            format!("{:.4}–{:.4}", w.ppm_high, w.ppm_low),
+            w.proton_count.to_string(),
+            format!("{:.6e}", w.integral),
+            w.snr.map_or_else(|| "—".into(), |s| format!("{s:.1}")),
+            format!("{:.4}", 100.0 * w.area_rel_uncertainty),
+            number(w.limit_sensitivity_percent),
+            number(w.purity_percent),
+            number(w.concentration_mm),
+        ]
+    })
+}
+
 fn write_html_qnmr(out: &mut String, qnmr: &QnmrResult) {
     out.push_str(
         "<section class=\"card\"><h2>Quantitative NMR (qNMR) Assay</h2><div class=\"kpis\">\n",
@@ -275,7 +376,24 @@ fn write_html_qnmr(out: &mut String, qnmr: &QnmrResult) {
         "<div class=\"kpi\"><div class=\"lbl\">Molar Ratio (A/S)</div><div class=\"val\">{:.4}</div></div></div>",
         qnmr.molar_ratio
     );
-    if !qnmr.per_region_purity_percent.is_empty() {
+    if let Some(a) = &qnmr.audit {
+        out.push_str("<div style=\"overflow-x:auto\"><table><thead><tr>");
+        for title in AUDIT_COLUMNS {
+            let _ = write!(out, "<th>{title}</th>");
+        }
+        out.push_str("</tr></thead><tbody>");
+        for row in audit_rows(a) {
+            out.push_str("<tr>");
+            for value in row {
+                let _ = write!(out, "<td>{}</td>", escape_html(&value));
+            }
+            out.push_str("</tr>");
+        }
+        out.push_str("</tbody></table></div>\n");
+        for note in qnmr_notes(qnmr) {
+            let _ = writeln!(out, "<p>{}</p>", escape_html(&note));
+        }
+    } else if !qnmr.per_region_purity_percent.is_empty() {
         let parts: Vec<String> = qnmr
             .per_region_purity_percent
             .iter()
@@ -499,11 +617,15 @@ fn export_report_markdown(report: &AnalyticalReport) -> String {
     };
     let _ = writeln!(out, "# {title}\n");
     let _ = writeln!(out, "- **Nucleus**: {}", report.nucleus);
-    let _ = writeln!(
-        out,
-        "- **Spectrometer Frequency**: {:.2} MHz",
-        report.spectrometer_freq_mhz
-    );
+    if report.spectrometer_freq_mhz.is_finite() && report.spectrometer_freq_mhz > 0.0 {
+        let _ = writeln!(
+            out,
+            "- **Spectrometer frequency**: {:.2} MHz",
+            report.spectrometer_freq_mhz
+        );
+    } else {
+        out.push_str("- **Spectrometer frequency**: unknown\n");
+    }
     if let Some(solv) = report.solvent.as_deref().filter(|s| !s.is_empty()) {
         let _ = writeln!(out, "- **Solvent**: {solv}");
     }
@@ -620,8 +742,28 @@ fn write_md_qnmr(out: &mut String, qnmr: &QnmrResult) {
         let _ = writeln!(out, "- **Concentration**: {c:.3} mM{unc}");
     }
     let _ = writeln!(out, "- **Molar Ratio (A/S)**: {:.4}", qnmr.molar_ratio);
+    if let Some(a) = &qnmr.audit {
+        let _ = writeln!(
+            out,
+            "\n| {} |\n|{}|",
+            AUDIT_COLUMNS.join(" | "),
+            ["---"; AUDIT_COLUMNS.len()].join("|")
+        );
+        for row in audit_rows(a) {
+            let _ = writeln!(out, "| {} |", row.map(|s| escape_md_cell(&s)).join(" | "));
+        }
+        out.push('\n');
+        for note in qnmr_notes(qnmr) {
+            let _ = writeln!(out, "- {}", escape_md_cell(&note));
+        }
+    }
     for w in &qnmr.warnings {
-        let _ = writeln!(out, "- **Warning [{}]**: {}", w.code, w.message);
+        let _ = writeln!(
+            out,
+            "- **Warning [{}]**: {}",
+            w.code,
+            escape_md_cell(&w.message)
+        );
     }
     out.push('\n');
 }
@@ -791,9 +933,11 @@ mod tests {
                 concentration_mm: Some(24.5),
                 concentration_uncertainty_mm: Some(0.12),
                 molar_ratio: 1.04,
+                budget: None,
+                audit: None,
                 per_region_purity_percent: vec![98.7, 98.8],
                 warnings: vec![QnmrWarning {
-                    code: "USP_761_SNR".into(),
+                    code: "LOW_SNR".into(),
                     message: "Peak SNR < 150".into(),
                 }],
             }),
@@ -849,7 +993,7 @@ mod tests {
         assert!(html.contains("Ethanol &lt;1H&gt; &amp; Assay"));
         assert!(html.contains("Note &lt;script&gt;"));
         assert!(html.contains("98.75%"));
-        assert!(html.contains("USP_761_SNR"));
+        assert!(html.contains("LOW_SNR"));
         assert!(html.contains("DOSY Bipolar LED"));
     }
 

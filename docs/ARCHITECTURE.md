@@ -61,9 +61,9 @@ flowchart LR
 | [`crates/nmr-core`](../crates/nmr-core) | 复数/超复数信号容器（`Signal1D`/`Signal2D`/`HyperComplex4Quad`/`Pseudo2DAxis`）、化学位移定标、Fulmer/Gottlieb 溶剂与杂质库、反卷积/多重峰/qNMR/动力学模型及质控指标 | `num-complex`, `serde` |
 | [`crates/nmr-io`](../crates/nmr-io) | `VirtualTree` 虚拟目录树、9 大厂商波谱格式解析（含 Bruker `FnMODE`/`nuslist`/`vdlist`/`vclist`/`difflist` 与 Varian 2D）、NMRPipe/Sparky 2D 写出、1D/2D 出版级矢量 SVG 与离线 HTML5/MD/JSON 报告 | `quick-xml`, `base64`, `zip` (`zlib-rs`), `thiserror` |
 | [`crates/nmr-dsp`](../crates/nmr-dsp) | 2D 正交超复数处理、Hilbert 变换、Burg/SVD/TLS 线性预测、NUS IST、溶剂抑制、Traficante/airPLS/Bernstein、GSD+Voigt 反卷积、Hoye 多重峰树、qNMR、化合物筛查、Marching Squares 等高线、T1/T2/DOSY 拟合、SWT 与无矩阵 Cadzow | `rustfft`, `faer` (`default-features = false`) |
-| [`crates/nmr-workflow`](../crates/nmr-workflow) | 桌面、浏览器与 CLI 共享的类型安全 DAG 求值引擎（32 类节点、6 类端口、`Arc` 增量缓存、6 套内置预设与 `.nmrflow.json` 持久化） | `nmr-core`, `nmr-io`, `nmr-dsp`, `serde_json` |
+| [`crates/nmr-workflow`](../crates/nmr-workflow) | 桌面、浏览器与 CLI 共享的类型安全 DAG 求值引擎（32 类节点、6 类端口、`Arc` 增量缓存、7 套内置预设与 `.nmrflow.json` 持久化） | `nmr-core`, `nmr-io`, `nmr-dsp`, `serde_json` |
 | [`crates/nmr-read-cli`](../crates/nmr-read-cli) | 17 个命令行子命令：`inspect`、`process`、`run`、`convert`、`integrate`、`quantify`、`analyze2d`、`deconvolve`、`multiplets`、`qnmr`、`reference`、`screen`、`compare`、`dynamics`、`export-svg`、`report`、`benchmark` | `clap`, `nmr-workflow` |
-| [`crates/nmr-read-gui`](../crates/nmr-read-gui) | 商业级桌面/Wasm 工作台：全局 TopSpin 命令面板（`Ctrl+K`/`/`）、节点图画布、五模式 `1D Studio`、双极性等高线与联动投影 `2D Explorer` 及 `Dynamics` 动力学工作台 | `eframe`, `egui_plot`, `egui-snarl`, `rfd`, `nmr-workflow` |
+| [`crates/nmr-read-gui`](../crates/nmr-read-gui) | 桌面/Wasm 工作台：全局 TopSpin 命令面板（`Ctrl+K`/`/`）、节点图画布、六模式 `1D Studio`、双极性等高线与联动投影 `2D Explorer` 及 `Dynamics` 动力学工作台 | `eframe`, `egui_plot`, `egui-snarl`, `rfd`, `nmr-workflow` |
 
 ---
 
@@ -87,7 +87,7 @@ flowchart LR
 
 ## 3. 类型安全节点图求值引擎 · Typed DAG Node-Graph Engine
 
-共享工作流库 [`crates/nmr-workflow`](../crates/nmr-workflow) 为桌面端、Wasm32 浏览器和 CLI 提供统一、编译期类型检查的 DAG 处理引擎（共 **32 类节点**，**6 套内置预设**，向后兼容 v0.2 `.nmrflow.json`）：
+共享工作流库 [`crates/nmr-workflow`](../crates/nmr-workflow) 为桌面端、Wasm32 浏览器和 CLI 提供统一、编译期类型检查的 DAG 处理引擎（共 **32 类节点**，**7 套内置预设**，向后兼容 v0.2 `.nmrflow.json`）：
 
 1. **六类强类型端口（`PinKind`）**：
    - **`Signal1D` (`1D`)**：1D 时域 FID 或频域复数谱（含 `AxisMeta`、溶剂元数据与可选基线数组）。
@@ -98,12 +98,12 @@ flowchart LR
    - **`Dynamics` (`DY`)**：伪二维 $`T_1`$ / $`T_2`$ / DOSY 非线性衰减拟合曲线与参数误差表。
 2. **增量 `Arc` 缓存求值与视口轨迹缓存**：
    - 显式 `visited` + `visiting` DFS 拓扑排序，遇环报告 `"Cycle detected in node graph"` 且不崩溃；节点级确定性哈希键复用 `Arc<NodeOutput>`，仅重算受参数或上游变更影响的分支。
-   - 前端 `nmr-read-gui` 维护视口 `TraceCache` 与按等高线层级合批的多段线缓冲（`O(levels)` 绘制调用），保证桌面与 Wasm32 下 60 FPS 交互与即时响应 TopSpin 命令面板（`Ctrl+K` / `/`）。
+   - 前端 `nmr-read-gui` 维护视口 `TraceCache` 与按等高线层级合批的多段线缓冲（`O(levels)` 绘制调用），减少桌面与 Wasm32 下的重复绘制，支持命令面板（`Ctrl+K` / `/`）。
    - **32 类节点分组**：
      - **数据源（5）**：`Synthetic1D`、`Synthetic2DCosy`、`SyntheticPseudo2D`、`LoadedDataset1D`、`LoadedDataset2D`
      - **调理、重建与傅里叶（11）**：`RemoveDigitalFilter`、`DcOffset`、`Apodization`（含 `Traficante`/`TraficanteSnr`）、`ZeroFill`（含 `target_len`）、`LinearPrediction`、`NusReconstruct`、`SolventSuppress`、`Fft1D`、`Ifft1D`、`HilbertTransform`、`Fft2D`（含全正交模式与 4 象限相位）
      - **去噪、校正与比较（8）**：`WaveletDenoise`、`CadzowDenoise`、`SavitzkyGolay`、`PhaseCorrect`、`BaselineCorrect`（含 `arPLS`/`airPLS`/`Bernstein`）、`Reference1D`、`AutoReference1D`、`CompareSpectra`
-     - **解析与可视化（8）**：`PeakPick`、`Deconvolve1D`、`MultipletAnalyze`、`DynamicsFit`、`CompareMetrics`、`Slice2D`、`SpectrumPlot1D`、`HeatmapPlot2D`（`Heatmap`/`Contour`/`Hybrid` + 联动投影）
+     - **解析与可视化（8）**：`PeakPick`、`Deconvolve1D`、`MultipletAnalyze`、`DynamicsFit`、`CompareMetrics`、`Trace2D`、`SpectrumPlot1D`、`HeatmapPlot2D`（`Heatmap`/`Contour`/`Hybrid` + 联动投影）
 
 ---
 

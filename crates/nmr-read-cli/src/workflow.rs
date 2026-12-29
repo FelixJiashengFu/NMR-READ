@@ -8,7 +8,7 @@ use nmr_io::pipe::write_nmrpipe_1d;
 use nmr_io::{LoadedDataset, load_from_path};
 use nmr_workflow::{
     EvalResults, NodeId, NodeOutput, WorkflowDocument, evaluate_document, evaluate_saved_explorers,
-    evaluate_saved_integrals,
+    evaluate_saved_integrals, evaluate_saved_qnmr,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -98,6 +98,8 @@ struct SampleReport {
     metrics: Vec<MetricsNodeSummary>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     integrals: BTreeMap<usize, Vec<Measurement>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    qnmr: BTreeMap<usize, nmr_core::QnmrResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     explorers_2d: Vec<Explorer2DSummary>,
 }
@@ -468,6 +470,7 @@ fn execute_sample(
             peaks: Vec::new(),
             metrics: Vec::new(),
             integrals: BTreeMap::new(),
+            qnmr: BTreeMap::new(),
             explorers_2d: Vec::new(),
         };
     }
@@ -492,6 +495,15 @@ fn execute_sample(
         }
     }
 
+    let mut qnmr = BTreeMap::new();
+    for (id, result) in evaluate_saved_qnmr(&eval, &doc.analysis) {
+        match result {
+            Ok(value) => {
+                qnmr.insert(id, value);
+            }
+            Err(e) => errors.push(format!("qNMR node #{id}: {e}")),
+        }
+    }
     let explorer_results = evaluate_saved_explorers(&eval, &doc.analysis);
     let mut explorer_reports = Vec::new();
     for (node_id, res) in explorer_results {
@@ -511,6 +523,7 @@ fn execute_sample(
             peaks: Vec::new(),
             metrics: Vec::new(),
             integrals: BTreeMap::new(),
+            qnmr: BTreeMap::new(),
             explorers_2d: Vec::new(),
         };
     }
@@ -561,6 +574,16 @@ fn execute_sample(
             pending_writes.push((dir.join(name), measurements_csv(rows).into_bytes()));
         }
 
+        for (id, result) in &qnmr {
+            let stem = if qnmr.len() == 1 {
+                job.stem.clone()
+            } else {
+                format!("{}_node{id}", job.stem)
+            };
+            let name = format!("{stem}_qnmr.csv");
+            exported_files.push(name.clone());
+            pending_writes.push((dir.join(name), nmr_io::export_qnmr_csv(result).into_bytes()));
+        }
         let multi_exp = explorer_reports.len() > 1;
         for (node_id, report) in &explorer_reports {
             let name = if multi_exp {
@@ -626,6 +649,7 @@ fn execute_sample(
         peaks,
         metrics,
         integrals,
+        qnmr,
         explorers_2d,
     }
 }
@@ -655,6 +679,32 @@ fn combined_integrals_csv(samples: &[SampleReport]) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+fn combined_qnmr_csv(samples: &[SampleReport]) -> Option<String> {
+    let mut out = String::new();
+    for sample in samples {
+        for (id, r) in &sample.qnmr {
+            if out.is_empty() {
+                out.push_str("sample,node_id,molar_ratio,purity_percent,purity_u_percent,concentration_mm,concentration_u_mm,region_rsd_percent,warnings\n");
+            }
+            let value = |v: Option<f64>| v.map(|x| x.to_string()).unwrap_or_default();
+            let codes: BTreeSet<_> = r.warnings.iter().map(|w| w.code.as_str()).collect();
+            let _ = writeln!(
+                out,
+                "{},{id},{},{},{},{},{},{},{}",
+                sample.sample,
+                r.molar_ratio,
+                value(r.purity_percent),
+                value(r.purity_uncertainty_percent),
+                value(r.concentration_mm),
+                value(r.concentration_uncertainty_mm),
+                value(r.budget.as_ref().and_then(|b| b.region_rsd_percent)),
+                codes.into_iter().collect::<Vec<_>>().join(" | ")
+            );
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn print_text_summary(summary: &RunSummary, out_dir: Option<&Path>) {
     println!(
         "Workflow: {} | {}/{} succeeded{}",
@@ -677,6 +727,16 @@ fn print_text_summary(summary: &RunSummary, out_dir: Option<&Path>) {
                 s.source,
                 s.metrics.len()
             );
+            for (id, res) in &s.qnmr {
+                println!(
+                    "    qNMR #{id} | molar ratio {:.6} | {} warnings",
+                    res.molar_ratio,
+                    res.warnings.len()
+                );
+                for warning in &res.warnings {
+                    println!("    [{}] {}", warning.code, warning.message);
+                }
+            }
         } else {
             println!(
                 "  [error] {} ({}): {}",
@@ -756,6 +816,9 @@ impl Run {
             pending_writes.push((dir.join("summary.json"), summary_json));
             if let Some(csv) = combined_integrals_csv(&summary.samples) {
                 pending_writes.push((dir.join("integrals_summary.csv"), csv.into_bytes()));
+            }
+            if let Some(csv) = combined_qnmr_csv(&summary.samples) {
+                pending_writes.push((dir.join("qnmr_summary.csv"), csv.into_bytes()));
             }
             let all_inputs: Vec<&PathBuf> = std::iter::once(&self.workflow)
                 .chain(self.inputs.iter())

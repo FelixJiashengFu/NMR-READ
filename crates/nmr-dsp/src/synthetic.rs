@@ -11,6 +11,8 @@ pub enum SyntheticPreset {
     Ethylbenzene,
     /// Simple 2-peak diagnostic Lorentzian pair.
     TwoPeaks,
+    /// Three resolved signals from a known-ratio internal-standard mixture.
+    QnmrMixture,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +99,18 @@ pub fn preset_multiplets(preset: SyntheticPreset) -> Vec<MultipletPeak> {
                 multiplicity_n: 1,
             },
         ],
+        // A 2H reference singlet plus an ethyl-like quartet and triplet.
+        // The two areas per H each encode 0.098 / 0.100 molar equivalents.
+        SyntheticPreset::QnmrMixture => [(6.25, 2.0, 0), (3.75, 1.96, 3), (1.25, 2.94, 2)]
+            .into_iter()
+            .map(|(shift_ppm, amplitude, multiplicity_n)| MultipletPeak {
+                shift_ppm,
+                amplitude,
+                t2_seconds: 0.2,
+                j_hz: if multiplicity_n == 0 { 0.0 } else { 7.0 },
+                multiplicity_n,
+            })
+            .collect(),
         SyntheticPreset::TwoPeaks => vec![
             MultipletPeak {
                 shift_ppm: 2.15,

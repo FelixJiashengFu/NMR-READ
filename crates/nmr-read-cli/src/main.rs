@@ -5,6 +5,7 @@ mod output;
 mod plane;
 mod process;
 mod publish;
+mod qnmr;
 mod spectral;
 mod workflow;
 
@@ -112,7 +113,7 @@ enum Commands {
     /// Automated Hoye J-tree multiplet analysis and ACS/RSC/Angewandte/Nature journal text export
     Multiplets(analytics::Multiplets),
     /// Internal-standard quantitative NMR (qNMR) purity (%) and molar concentration (mM) assay
-    Qnmr(analytics::Qnmr),
+    Qnmr(qnmr::Qnmr),
     /// Smart solvent auto-referencing (sref) with optional lab impurity screening
     Reference(spectral::Reference),
     /// Compound and laboratory impurity spectral signature screening

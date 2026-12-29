@@ -33,8 +33,10 @@ pub fn estimate_noise_sigma(values: &[f64]) -> f64 {
     if diffs.len() < 3 {
         return 0.0;
     }
-    diffs.sort_by(|a, b| a.total_cmp(b));
-    let median_abs_diff = diffs[diffs.len() / 2];
+    // Select the same upper median in linear time. Repeated interactive
+    // measurements only need this order statistic, not a fully sorted trace.
+    let middle = diffs.len() / 2;
+    let median_abs_diff = *diffs.select_nth_unstable_by(middle, f64::total_cmp).1;
     // For i.i.d. N(0, sigma^2), y[i+1] - y[i] ~ N(0, 2*sigma^2),
     // so MAD / 0.67448975 = sqrt(2) * sigma.
     median_abs_diff / (0.67448975 * std::f64::consts::SQRT_2)

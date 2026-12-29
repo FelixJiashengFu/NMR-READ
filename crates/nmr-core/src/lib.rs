@@ -4,6 +4,8 @@
 pub mod analysis;
 pub mod metrics;
 pub mod peaks;
+pub mod qnmr;
+pub use qnmr::{QnmrAudit, QnmrBudget, QnmrMethod, QnmrOptions, QnmrSignal, QnmrWindow};
 pub mod signal;
 pub mod solvents;
 #[cfg(test)]

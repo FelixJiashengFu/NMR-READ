@@ -348,10 +348,10 @@ fn render_1d_header(
             escape_xml(t)
         );
     }
-    let mut sub = format!(
-        "{} NMR ({:.1} MHz",
-        sig.meta.axis.nucleus, sig.meta.axis.spectrometer_freq_mhz
-    );
+    let freq = sig
+        .known_sf_mhz()
+        .map_or_else(|| "frequency unknown".to_owned(), |v| format!("{v:.1} MHz"));
+    let mut sub = format!("{} NMR ({freq}", sig.meta.axis.nucleus);
     if let Some(solv) = sig.meta.solvent.as_deref().filter(|s| !s.trim().is_empty()) {
         let _ = write!(sub, ", {solv}");
     }

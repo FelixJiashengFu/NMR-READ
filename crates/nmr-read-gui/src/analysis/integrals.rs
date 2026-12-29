@@ -1,5 +1,5 @@
 use super::studio1d::{draw_solvent_impurity_markers, impurity_tooltip_suffix};
-use super::studio1d_qnmr::QnmrDrawerState;
+use super::studio1d_qnmr::QnmrPanel;
 use super::{
     Action, CYAN, CompareSpectrum, GOLD, MINT, observe_frequency, spectrum_plot, trace_styled,
 };
@@ -10,6 +10,7 @@ use egui_plot::{
     HoverPosition, Legend, Line, LineStyle, PlotBounds, PlotPoint, PlotPoints, Span, Text, VLine,
 };
 use nmr_core::{IntegralRegion, OverlapWarning, Signal1D, SolventId};
+use nmr_core::{QnmrMethod, QnmrResult};
 use nmr_dsp::measure::{
     MeasureOptions, Measurement, Region, auto_regions, batch_measurements_csv, check_batch_axis,
     measurements_csv, quantify,
@@ -34,6 +35,10 @@ pub(super) struct Integrals {
     regions: Vec<Region>,
     pub(super) opts: MeasureOptions,
     padding: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qnmr: Option<QnmrMethod>,
+    #[serde(skip)]
+    panel: QnmrPanel,
     #[serde(skip)]
     new_from_ppm: f64,
     #[serde(skip)]
@@ -49,7 +54,7 @@ pub(super) struct Integrals {
     #[serde(skip)]
     cached_compare: Option<Vec<CompareCache>>,
     #[serde(skip)]
-    undo: Option<(Vec<Region>, MeasureOptions)>,
+    undo: Option<(Vec<Region>, MeasureOptions, Option<QnmrMethod>)>,
     #[serde(skip)]
     notice: String,
     #[serde(skip)]
@@ -76,6 +81,8 @@ impl Default for Integrals {
             regions: Vec::new(),
             opts: MeasureOptions::default(),
             padding: 0.04,
+            qnmr: None,
+            panel: QnmrPanel::default(),
             new_from_ppm: 2.0,
             new_to_ppm: 1.0,
             start: None,
@@ -242,6 +249,7 @@ impl Integrals {
             regions: settings.regions,
             opts: settings.opts,
             padding: settings.padding,
+            qnmr: settings.qnmr,
             ..Default::default()
         }
     }
@@ -251,10 +259,34 @@ impl Integrals {
             regions: self.regions.clone(),
             opts: self.opts,
             padding: self.padding,
+            qnmr: self.qnmr.clone(),
         }
     }
 
+    pub fn qnmr_for_report(&self, sig: &Signal1D) -> Result<Option<QnmrResult>, String> {
+        self.qnmr
+            .as_ref()
+            .map(|m| nmr_dsp::qnmr::evaluate_qnmr(sig, &self.regions, self.opts.local_baseline, m))
+            .transpose()
+    }
+
+    pub fn show_qnmr(&mut self, ui: &mut Ui, sig: &Signal1D) -> Option<Action> {
+        let old = self.opts.local_baseline;
+        let action = self.panel.show(
+            ui,
+            sig,
+            &self.regions,
+            &mut self.opts.local_baseline,
+            &mut self.qnmr,
+        );
+        if old != self.opts.local_baseline {
+            self.invalidate_results();
+        }
+        action
+    }
+
     pub fn invalidate(&mut self) {
+        self.panel.invalidate();
         self.cached = None;
         self.cached_compare = None;
         self.cached_compare_ids.clear();
@@ -267,18 +299,26 @@ impl Integrals {
     }
 
     fn invalidate_results(&mut self) {
+        self.panel.invalidate();
         self.cached = None;
         self.cached_compare = None;
     }
 
     fn remember(&mut self) {
-        self.undo = Some((self.regions.clone(), self.opts));
+        self.undo = Some((self.regions.clone(), self.opts, self.qnmr.clone()));
         self.invalidate();
     }
 
     fn remove(&mut self, index: usize) {
         self.remember();
-        self.regions.remove(index);
+        let removed = self.regions.remove(index);
+        if let Some(m) = &mut self.qnmr {
+            if m.standard.region == removed.label.trim() {
+                m.standard.region.clear();
+            }
+            m.analyte_regions
+                .retain(|s| s.region != removed.label.trim());
+        }
         self.opts.reference = self.opts.reference.and_then(|(i, n)| match i.cmp(&index) {
             std::cmp::Ordering::Equal => None,
             std::cmp::Ordering::Greater => Some((i - 1, n)),
@@ -332,6 +372,7 @@ impl Integrals {
         match auto_regions(s, self.opts.snr, self.padding) {
             Ok(v) if !v.is_empty() => {
                 self.remember();
+                self.qnmr = None;
                 self.regions = v;
                 self.opts.reference = None;
                 self.selected_region = None;
@@ -368,7 +409,6 @@ impl Integrals {
         comparisons: &[CompareSpectrum<'_>],
         overlay_solvent: Option<SolventId>,
         overlaps: &[OverlapWarning],
-        qnmr: &mut QnmrDrawerState,
     ) -> Option<Action> {
         if s.len() < 2 {
             ui.label("Integration requires at least two samples.");
@@ -450,11 +490,6 @@ impl Integrals {
 
         self.show_table(ui, &primary_result, overlaps);
 
-        if let Ok(rows) = &primary_result
-            && let Some(q_action) = qnmr.show(ui, s, rows, overlaps)
-        {
-            download = Some(q_action);
-        }
         download
     }
 
@@ -472,7 +507,8 @@ impl Integrals {
                 match auto_regions(s, self.opts.snr, self.padding) {
                     Ok(v) if !v.is_empty() => {
                         self.remember();
-                        self.regions = v;
+                        self.qnmr = None;
+            self.regions = v;
                         self.opts.reference = None;
                         self.selected_region = None;
                     }
@@ -563,6 +599,7 @@ impl Integrals {
                 .clicked()
             {
                 self.remember();
+                self.qnmr = None;
                 self.regions.clear();
                 self.opts.reference = None;
                 self.selected_region = None;
@@ -570,9 +607,10 @@ impl Integrals {
             if ui
                 .add_enabled(self.undo.is_some(), egui::Button::new("Undo list edit"))
                 .clicked()
-                && let Some((prior, opts)) = self.undo.take()
+                && let Some((prior, opts, method)) = self.undo.take()
             {
                 self.regions = prior;
+                self.qnmr = method;
                 self.opts = opts;
                 self.invalidate();
             }
@@ -1080,6 +1118,7 @@ impl Integrals {
                                 if sel_resp.clicked() {
                                     self.selected_region = if is_selected { None } else { Some(i) };
                                 }
+                                let old_label = r.label.trim().to_owned();
                                 let edit = a11y::labeled_text_edit(
                                     ui,
                                     egui::TextEdit::singleline(&mut r.label).desired_width(94.),
@@ -1089,6 +1128,11 @@ impl Integrals {
                                     self.selected_region = Some(i);
                                 }
                                 row_hovered |= edit.hovered();
+                                if edit.changed() && let Some(m) = &mut self.qnmr {
+                                    for signal in std::iter::once(&mut m.standard).chain(&mut m.analyte_regions) {
+                                        if signal.region == old_label { signal.region = r.label.trim().to_owned(); }
+                                    }
+                                }
                                 changed |= edit.changed();
                                 let r_lo = r.from_ppm.min(r.to_ppm);
                                 let r_hi = r.from_ppm.max(r.to_ppm);

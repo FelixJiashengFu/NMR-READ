@@ -33,7 +33,7 @@ pub mod virtual_fs;
 pub use error::{NmrIoError, Result};
 pub use export::{
     export_axis_csv, export_csv, export_deconv_csv, export_multiplets_csv, export_peaks_csv,
-    export_qnmr_json, load_csv_str,
+    export_qnmr_csv, export_qnmr_json, load_csv_str,
 };
 pub use pipe::{load_nmrpipe_bytes, looks_like_nmrpipe, write_nmrpipe_1d, write_nmrpipe_2d};
 pub use report::export_report;

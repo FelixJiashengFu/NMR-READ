@@ -50,6 +50,9 @@ fn validate_spectrum(sig: &Signal1D, opts: &GsdOptions) -> Result<Vec<f64>, Stri
     if sig.domain != Domain::Frequency || sig.len() < 5 {
         return Err("Deconvolution requires a frequency-domain 1D spectrum (>= 5 points).".into());
     }
+    if sig.known_sf_mhz().is_none() {
+        return Err("Linewidths and couplings in Hz require a known observing frequency. Supply --sf-mhz, set MHz in Integrals, or use an axis CSV.".into());
+    }
     if !opts.snr_threshold.is_finite()
         || opts.snr_threshold < 0.0
         || !opts.min_max_ratio.is_finite()

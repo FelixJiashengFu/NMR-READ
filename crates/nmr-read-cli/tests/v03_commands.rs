@@ -545,3 +545,177 @@ fn export_svg_and_analytical_reports_html_md_json() {
             .is_some_and(|s| s.starts_with("<svg "))
     );
 }
+
+fn qnmr_args() -> Vec<&'static str> {
+    vec![
+        "qnmr",
+        "sample.csv",
+        "--std-from",
+        "6.4",
+        "--std-to",
+        "6.1",
+        "--std-mw",
+        "100",
+        "--std-mass",
+        "10",
+        "--std-purity",
+        "100",
+        "--std-h",
+        "2",
+        "--analyte-region",
+        "3.6:3.9",
+        "--analyte-region",
+        "1.4:1.1",
+        "--analyte-mw",
+        "150",
+        "--analyte-mass",
+        "15",
+        "--analyte-volume",
+        "0.7",
+        "--analyte-h",
+        "2",
+        "--analyte-h",
+        "3",
+        "--noise-region",
+        "9.5:8.5",
+        "--std-mass-u-pct",
+        "0.03",
+        "--sample-mass-u-pct",
+        "0.4",
+        "--local-baseline",
+        "--json",
+    ]
+}
+
+#[test]
+fn qnmr_saved_method_replays_on_different_spectra_and_exports_audit() {
+    let f = CliFixture::new("assay");
+    for (name, ratio) in [("sample.csv", 0.98), ("dilute.csv", 0.49)] {
+        f.write_lorentzian_spec(
+            name,
+            &[
+                (6.25, 2.0, 0.03),
+                (3.75, 2.0 * ratio, 0.03),
+                (1.25, 3.0 * ratio, 0.03),
+            ],
+        );
+    }
+    let mut args = qnmr_args();
+    args.extend([
+        "--out-workflow",
+        "method.nmrflow.json",
+        "--out-report",
+        "report.html",
+        "--out-csv",
+        "audit.csv",
+    ]);
+    let direct: serde_json::Value = serde_json::from_slice(&f.run_ok(&args).stdout).unwrap();
+    assert!((direct["purity_percent"].as_f64().unwrap() - 98.0).abs() < 0.02);
+    assert!((direct["concentration_mm"].as_f64().unwrap() - 140.0).abs() < 0.03);
+    assert_eq!(direct["audit"]["windows"].as_array().unwrap().len(), 3);
+    assert_eq!(direct["budget"]["sample_mass_rel"], 0.004);
+    assert_eq!(direct["budget"]["standard_mass_rel"], 0.0003);
+    let html = fs::read_to_string(f.0.join("report.html")).unwrap();
+    for expected in [
+        "<svg",
+        "Sensitivity (%)",
+        "Internal standard",
+        "Regional RSD",
+        "0.4000%",
+    ] {
+        assert!(html.contains(expected), "missing {expected}");
+    }
+    let csv = fs::read_to_string(f.0.join("audit.csv")).unwrap();
+    assert_eq!(csv.lines().count(), 4);
+    assert!(csv.contains("standard,") && csv.contains("analyte,"));
+    let method = fs::read_to_string(f.0.join("method.nmrflow.json")).unwrap();
+    assert!(!method.contains("purity_percent") && !method.contains("noise_sigma"));
+    let batch: serde_json::Value = serde_json::from_slice(
+        &f.run_ok(&[
+            "run",
+            "method.nmrflow.json",
+            "sample.csv",
+            "dilute.csv",
+            "--out-dir",
+            "out",
+            "--json",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    let rows = batch["samples"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (i, expected) in [98.0_f64, 49.0].into_iter().enumerate() {
+        let value = &rows[i]["qnmr"]["0"];
+        assert!((value["purity_percent"].as_f64().unwrap() - expected).abs() < 0.02);
+        if i == 0 {
+            for key in [
+                "purity_percent",
+                "purity_uncertainty_percent",
+                "concentration_mm",
+                "concentration_uncertainty_mm",
+                "molar_ratio",
+            ] {
+                assert!(
+                    (direct[key].as_f64().unwrap() - value[key].as_f64().unwrap()).abs() < 1e-10
+                );
+            }
+        }
+    }
+    let table = fs::read_to_string(f.0.join("out/qnmr_summary.csv")).unwrap();
+    assert_eq!(table.lines().count(), 3);
+    assert_eq!(
+        fs::read_to_string(f.0.join("out/sample_qnmr.csv")).unwrap(),
+        csv
+    );
+}
+
+#[test]
+fn qnmr_rejects_clipped_duplicate_unresolved_or_invalid_regions_without_partial_files() {
+    let f = CliFixture::new("assay-errors");
+    f.write_lorentzian_spec(
+        "sample.csv",
+        &[(6.25, 2.0, 0.03), (3.75, 2.0, 0.03), (1.25, 3.0, 0.03)],
+    );
+    for (original, replacement, expected) in [
+        ("3.6:3.9", "6.4:6.1", "Overlapping"),
+        ("1.4:1.1", "3.6:3.7", "Overlapping"),
+        ("9.5:8.5", "3.8:3.7", "Overlapping"),
+        ("9.5:8.5", "9.500:9.49", "16 signal-free"),
+        ("6.4", "12.0", "fully cover"),
+        ("3.6:3.9", "3.7:3.7", "distinct"),
+        ("3.6:3.9", "3.75:3.751", "three sampled"),
+        ("6.4", "NaN", "finite"),
+    ] {
+        let mut args = qnmr_args();
+        *args.iter_mut().find(|v| **v == original).unwrap() = replacement;
+        args.extend(["--out-report", "invalid.html", "--out-csv", "bad.csv"]);
+        let result = f.run(&args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(expected),
+            "{args:?}: {stderr}"
+        );
+        assert!(!f.0.join("bad.csv").exists() && !f.0.join("invalid.html").exists());
+    }
+    let mut args = qnmr_args();
+    args.extend(["--out-report", "sample.csv", "--out-csv", "bad.csv"]);
+    let before = fs::read(f.0.join("sample.csv")).unwrap();
+    assert!(!f.run(&args).status.success());
+    assert_eq!(fs::read(f.0.join("sample.csv")).unwrap(), before);
+    assert!(!f.0.join("bad.csv").exists());
+}
+
+#[test]
+fn ppm_only_input_does_not_create_fictitious_500_mhz_couplings() {
+    let f = CliFixture::new("field");
+    f.write_lorentzian_spec("known.csv", &[(6.40, 150.0, 0.012), (6.42, 150.0, 0.012)]);
+    let known = fs::read_to_string(f.0.join("known.csv")).unwrap();
+    fs::write(f.0.join("plain.csv"), known.split_once('\n').unwrap().1).unwrap();
+    let request = f.run(&["multiplets", "plain.csv", "--json"]);
+    assert!(!request.status.success());
+    assert!(String::from_utf8_lossy(&request.stderr).contains("--sf-mhz"));
+    let out = f.run_ok(&["multiplets", "plain.csv", "--sf-mhz", "400", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["spectrometer_freq_mhz"], 400.0);
+}

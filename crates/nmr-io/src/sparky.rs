@@ -13,6 +13,23 @@ struct UcsfAxis {
     xmtr_ppm: f64,
 }
 
+impl UcsfAxis {
+    fn calibrated(&self) -> AxisMeta {
+        // UCSF defines the first coordinate at xmtr_freq + SW/(2*SF).
+        // NMR-READ instead centers bin floor(n/2). These differ by half
+        // a bin on odd grids. Preserve the stored xmtr separately below.
+        let width = self.sw / self.sf;
+        let first = self.xmtr_ppm + 0.5 * width;
+        AxisMeta {
+            nucleus: self.nucleus.clone(),
+            spectrometer_freq_mhz: self.sf,
+            spectral_width_hz: self.sw,
+            offset_ppm: Some(first),
+            carrier_ppm: first - (self.npoints / 2) as f64 * width / self.npoints as f64,
+        }
+    }
+}
+
 /// Parse a 2D Sparky UCSF (`.ucsf`) tiled binary file in pure Rust.
 ///
 /// Big-Endian layout: 180-byte file header + `naxis` × 128-byte axis headers + tiled `f32` matrix.
@@ -150,23 +167,14 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
             comment
         },
         format: NmrFormat::SparkyUcsf,
-        axis: AxisMeta {
-            nucleus: axes[1].nucleus.clone(),
-            spectrometer_freq_mhz: axes[1].sf,
-            spectral_width_hz: axes[1].sw,
-            offset_ppm: None,
-            carrier_ppm: axes[1].xmtr_ppm,
-        },
-        indirect_axis: Some(AxisMeta {
-            nucleus: axes[0].nucleus.clone(),
-            spectrometer_freq_mhz: axes[0].sf,
-            spectral_width_hz: axes[0].sw,
-            offset_ppm: None,
-            carrier_ppm: axes[0].xmtr_ppm,
-        }),
+        axis: axes[1].calibrated(),
+        indirect_axis: Some(axes[0].calibrated()),
         group_delay: None,
         num_scans: 1,
-        vendor_params: BTreeMap::new(),
+        vendor_params: BTreeMap::from([
+            ("w1.xmtr_freq".into(), axes[0].xmtr_ppm.to_string()),
+            ("w2.xmtr_freq".into(), axes[1].xmtr_ppm.to_string()),
+        ]),
         ..Default::default()
     };
 
@@ -237,8 +245,12 @@ fn write_sparky_2d_with_tiles(sig: &Signal2D, brow: usize, bcol: usize) -> Resul
         .and_then(|v| v.checked_add(tile_words.checked_mul(4)?))
         .ok_or_else(|| malformed("UCSF output buffer size overflows".into()))?;
 
+    let seek_pos = i32::try_from(total_bytes).map_err(|_| {
+        malformed("UCSF byte count exceeds the signed 32-bit seek_pos field".into())
+    })?;
     let mut out = vec![0u8; 180 + 2 * 128];
-    out.reserve(total_bytes - out.len());
+    out.try_reserve_exact(total_bytes - out.len())
+        .map_err(|_| malformed("Cannot allocate the UCSF matrix".into()))?;
 
     // 180-byte big-endian global header
     out[0..8].copy_from_slice(b"UCSF NMR");
@@ -248,6 +260,7 @@ fn write_sparky_2d_with_tiles(sig: &Signal2D, brow: usize, bcol: usize) -> Resul
     out[13] = 2; // version
     out[14..22].copy_from_slice(b"NMR-READ");
     write_fixed_ascii(&mut out[49..129], &sig.meta.title);
+    out[132..136].copy_from_slice(&seek_pos.to_be_bytes());
 
     // Axis 0 (F1 indirect) at 180..308, Axis 1 (F2 direct) at 308..436
     write_ucsf_axis_header(&mut out[180..308], f1, sig.rows, brow)?;
@@ -292,10 +305,7 @@ fn write_ucsf_axis_header(
     npoints: usize,
     bsize: usize,
 ) -> Result<()> {
-    let xmtr = match axis.offset_ppm {
-        Some(o) => o - (npoints / 2) as f64 * axis.bin_width_ppm(npoints),
-        None => axis.carrier_ppm,
-    };
+    let xmtr = axis.index_to_ppm(0, npoints) - 0.5 * axis.sw_ppm();
     let sf = axis.spectrometer_freq_mhz as f32;
     let sw = axis.spectral_width_hz as f32;
     let xmtr_f32 = xmtr as f32;
@@ -457,7 +467,23 @@ mod tests {
             write_sparky_2d(&sig).unwrap(),
             write_sparky_2d_with_tiles(&sig, 2, 3).unwrap(),
         ] {
+            assert_eq!(
+                i32::from_be_bytes(bytes[132..136].try_into().unwrap()) as usize,
+                bytes.len()
+            );
             let loaded = load_ucsf_bytes("rt.ucsf", &bytes).unwrap();
+            for (n, before, after) in [
+                (sig.cols, &sig.meta.axis, &loaded.meta.axis),
+                (
+                    sig.rows,
+                    sig.meta.indirect_axis.as_ref().unwrap(),
+                    loaded.meta.indirect_axis.as_ref().unwrap(),
+                ),
+            ] {
+                for i in 0..n {
+                    assert!((before.index_to_ppm(i, n) - after.index_to_ppm(i, n)).abs() < 1e-5);
+                }
+            }
             assert_eq!((loaded.rows, loaded.cols), (3, 5));
             assert_eq!(loaded.meta.title, "HSQC RoundTrip");
             assert_eq!(loaded.meta.axis.nucleus, "1H");

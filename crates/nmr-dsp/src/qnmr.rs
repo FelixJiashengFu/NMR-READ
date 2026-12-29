@@ -1,15 +1,11 @@
-//! Quantitative NMR (qNMR) purity (%) and molar concentration (mM) calculator
-//! with Root-Sum-of-Squares (RSS) 1σ uncertainty propagation, USP `<761>` SNR auditing,
-//! multi-region dispersion statistics, and solvent/impurity overlap checks.
+//! Internal-standard proton qNMR. Regional observations share the same
+//! standard, weighing and preparation. Only independent area terms average down.
 
-use nmr_core::{OverlapWarning, QnmrAnalyte, QnmrResult, QnmrStandard, QnmrWarning};
-
-/// USP `<761>` recommended minimum peak signal-to-noise ratio for quantitative NMR assays.
-const USP_761_MIN_SNR: f64 = 150.0;
-/// Default relative integration uncertainty when SNR is not explicitly supplied.
-const DEFAULT_INTEGRAL_REL_UNCERTAINTY: f64 = 0.005;
-/// Typical volumetric NMR solution preparation relative uncertainty (0.5%).
-const DEFAULT_VOLUME_REL_UNCERTAINTY: f64 = 0.005;
+mod spectrum;
+use nmr_core::{
+    OverlapWarning, QnmrAnalyte, QnmrBudget, QnmrOptions, QnmrResult, QnmrStandard, QnmrWarning,
+};
+pub use spectrum::evaluate_qnmr;
 
 fn validate_positive(val: f64, label: &str) -> Result<(), String> {
     if !val.is_finite() || val <= 0.0 {
@@ -47,6 +43,15 @@ fn validate_inputs(std: &QnmrStandard, analytes: &[QnmrAnalyte]) -> Result<(), S
         } else {
             format!("Analyte '{}'", a.name)
         };
+        let first = &analytes[0];
+        if first.mw_g_mol != a.mw_g_mol
+            || first.mass_mg != a.mass_mg
+            || first.volume_ml != a.volume_ml
+        {
+            return Err(
+                "All regions must describe one analyte in the same sample and solution.".into(),
+            );
+        }
         validate_positive(a.mw_g_mol, &format!("{tag} molar mass"))?;
         validate_positive(a.proton_count, &format!("{tag} proton count"))?;
         validate_positive(a.integral, &format!("{tag} integral"))?;
@@ -56,187 +61,207 @@ fn validate_inputs(std: &QnmrStandard, analytes: &[QnmrAnalyte]) -> Result<(), S
         if let Some(v) = a.volume_ml {
             validate_positive(v, &format!("{tag} solution volume (mL)"))?;
         }
+        match (a.ppm_high, a.ppm_low) {
+            (None, None) => {}
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x != y => {}
+            _ => return Err(format!("{tag} needs two distinct finite limits.")),
+        }
         if let Some(s) = a.snr
             && (!s.is_finite() || s < 0.0)
         {
             return Err(format!("{tag} SNR must be finite and non-negative."));
         }
     }
+    let windows: Vec<_> = analytes
+        .iter()
+        .filter_map(|a| Some((a.ppm_high?, a.ppm_low?)))
+        .collect();
+    validate_separation(&windows)?;
     Ok(())
 }
 
-fn integral_rel_uncertainty(snr: Option<f64>) -> f64 {
-    match snr {
+fn validate_separation(windows: &[(f64, f64)]) -> Result<(), String> {
+    let mut sorted: Vec<_> = windows.iter().map(|&(x, y)| (x.min(y), x.max(y))).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in sorted.windows(2) {
+        let [(lo, hi), (next_lo, next_hi)] = [pair[0], pair[1]];
+        if next_lo < hi {
+            return Err(format!(
+                "Overlapping qNMR windows {hi:.5}–{lo:.5} and {next_hi:.5}–{next_lo:.5} ppm. Use separate standard, analyte and noise regions."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn area_rel(snr: Option<f64>, supplied: Option<f64>) -> f64 {
+    supplied.unwrap_or_else(|| match snr {
         Some(s) if s > 0.0 => (1.0 / s).max(0.002),
         Some(_) => 0.5,
-        None => DEFAULT_INTEGRAL_REL_UNCERTAINTY,
+        None => 0.005,
+    })
+}
+
+fn warn(code: &str, message: String) -> QnmrWarning {
+    QnmrWarning {
+        code: code.into(),
+        message,
     }
 }
 
-fn mean_and_sample_std(vals: &[f64]) -> (f64, f64) {
-    let n = vals.len();
-    let mean = vals.iter().sum::<f64>() / n as f64;
-    if n < 2 {
-        return (mean, 0.0);
+fn check_snr(
+    warnings: &mut Vec<QnmrWarning>,
+    name: &str,
+    snr: Option<f64>,
+    limit: f64,
+    standard: bool,
+) {
+    match snr {
+        Some(s) if s < limit => warnings.push(warn(
+            if standard { "LOW_STANDARD_SNR" } else { "LOW_ANALYTE_SNR" },
+            format!("{name} peak SNR {s:.1} is below the selected threshold {limit:.1}.")
+        )),
+        None => warnings.push(warn("SNR_UNAVAILABLE", format!("Cannot estimate SNR for {name}. Verify the noise region and supplied area uncertainty."))),
+        _ => {}
     }
-    let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
-    (mean, var.sqrt())
 }
 
-fn region_intersects(a: &QnmrAnalyte, w: &OverlapWarning) -> bool {
-    let (Some(hi), Some(lo)) = (a.ppm_high, a.ppm_low) else {
-        return false;
-    };
-    let a_lo = lo.min(hi);
-    let a_hi = lo.max(hi);
-    let w_lo = w.region_ppm_low.min(w.region_ppm_high);
-    let w_hi = w.region_ppm_low.max(w.region_ppm_high);
-    (w.contaminant_ppm >= a_lo && w.contaminant_ppm <= a_hi) || (a_lo <= w_hi && w_lo <= a_hi)
+fn check_options(opts: &QnmrOptions) -> Result<(), String> {
+    validate_positive(opts.min_snr, "SNR threshold")?;
+    for u in [
+        Some(opts.sample_mass_rel),
+        Some(opts.volume_rel),
+        opts.standard_area_rel,
+        opts.analyte_area_rel,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !u.is_finite() || u < 0.0 {
+            return Err("Relative uncertainties must be finite non-negative fractions.".into());
+        }
+    }
+    Ok(())
 }
 
-/// Compute internal-standard qNMR mass-% purity, molar concentration (mM),
-/// molar ratio, multi-region dispersion, RSS 1σ uncertainties, and QC warnings.
+/// Compute results from already-integrated positive areas with example uncertainty
+/// assumptions. Use evaluate_qnmr for interval validation against a spectrum.
 pub fn compute_qnmr(
     std: &QnmrStandard,
     analytes: &[QnmrAnalyte],
-    overlap_warnings: &[OverlapWarning],
+    overlaps: &[OverlapWarning],
+) -> Result<QnmrResult, String> {
+    compute_qnmr_with_options(std, analytes, overlaps, &QnmrOptions::default())
+}
+
+/// Propagate independent contributions about the arithmetic mean ratio. The
+/// same preparation and standard occur only once, regardless of region count.
+pub fn compute_qnmr_with_options(
+    std: &QnmrStandard,
+    analytes: &[QnmrAnalyte],
+    overlaps: &[OverlapWarning],
+    opts: &QnmrOptions,
 ) -> Result<QnmrResult, String> {
     validate_inputs(std, analytes)?;
-
-    // Standard moles in mmol: mg / (g/mol) = mmol
-    let n_std_mmol = (std.mass_mg * std.purity_fraction) / std.mw_g_mol;
-    let std_norm_int = std.integral / std.proton_count;
-    let u_i_std = integral_rel_uncertainty(std.snr);
-
-    let mut molar_ratios = Vec::with_capacity(analytes.len());
-    let mut purities = Vec::new();
-    let mut concs = Vec::new();
-    let mut analyte_int_uncertainties = Vec::with_capacity(analytes.len());
+    check_options(opts)?;
+    let n_std = std.mass_mg * std.purity_fraction / std.mw_g_mol;
+    let std_norm = std.integral / std.proton_count;
+    let standard_area_rel = area_rel(std.snr, opts.standard_area_rel);
     let mut warnings = Vec::new();
-
-    if let Some(s) = std.snr
-        && s < USP_761_MIN_SNR
-    {
-        warnings.push(QnmrWarning {
-            code: "USP761_STD_SNR".into(),
-            message: format!(
-                "Internal standard '{}' SNR ({s:.1}) is below USP <761> threshold ({USP_761_MIN_SNR:.0}).",
-                std.name
-            ),
-        });
-    }
-
+    check_snr(&mut warnings, &std.name, std.snr, opts.min_snr, true);
+    let mut ratios = Vec::with_capacity(analytes.len());
+    let mut purities = Vec::new();
+    let mut abs_area_rss = 0.0_f64;
+    let first = &analytes[0];
     for a in analytes {
-        let ratio = (a.integral / a.proton_count) / std_norm_int;
-        let n_a_mmol = ratio * n_std_mmol;
-        molar_ratios.push(ratio);
-        analyte_int_uncertainties.push(integral_rel_uncertainty(a.snr));
-
-        if let Some(mass_a_mg) = a.mass_mg {
-            let purity_pct = 100.0 * (n_a_mmol * a.mw_g_mol) / mass_a_mg;
-            purities.push(purity_pct);
+        let r = (a.integral / a.proton_count) / std_norm;
+        validate_positive(r, "Molar ratio")?;
+        ratios.push(r);
+        abs_area_rss = abs_area_rss.hypot(r * area_rel(a.snr, opts.analyte_area_rel));
+        if let Some(mass) = a.mass_mg {
+            let purity = 100.0 * r * n_std * a.mw_g_mol / mass;
+            validate_positive(purity, "Calculated purity")?;
+            purities.push(purity);
         }
-        if let Some(vol_ml) = a.volume_ml {
-            // mmol / mL = mol / L = 1000 mM
-            let conc_mm = 1000.0 * n_a_mmol / vol_ml;
-            concs.push(conc_mm);
-        }
-        if let Some(s) = a.snr
-            && s < USP_761_MIN_SNR
-        {
-            warnings.push(QnmrWarning {
-                code: "USP761_ANALYTE_SNR".into(),
-                message: format!(
-                    "Analyte '{}' SNR ({s:.1}) is below USP <761> threshold ({USP_761_MIN_SNR:.0}).",
-                    a.name
-                ),
-            });
-        }
+        check_snr(&mut warnings, &a.name, a.snr, opts.min_snr, false);
     }
-
-    let molar_ratio = molar_ratios.iter().sum::<f64>() / molar_ratios.len() as f64;
-    // Averaging k independent analyte regions reduces random integration noise by 1/sqrt(k).
-    let u_i_ana = (analyte_int_uncertainties.iter().map(|u| u * u).sum::<f64>()).sqrt()
-        / analyte_int_uncertainties.len() as f64;
-
-    let (purity_percent, purity_uncertainty_percent) = if purities.is_empty() {
-        (None, None)
-    } else {
-        let (mean_p, sd_p) = mean_and_sample_std(&purities);
-        let sem_rel = if purities.len() >= 2 && mean_p > 0.0 {
-            let rsd_pct = 100.0 * sd_p / mean_p;
-            if rsd_pct > 2.0 {
-                warnings.push(QnmrWarning {
-                    code: "REGION_DISPERSION".into(),
-                    message: format!(
-                        "Multi-region qNMR purity RSD ({rsd_pct:.2}%) exceeds 2.0%; inspect phase, baseline, or overlaps."
-                    ),
-                });
-            }
-            (sd_p / (purities.len() as f64).sqrt()) / mean_p
-        } else {
-            0.0
-        };
-        if mean_p > 102.0 {
-            warnings.push(QnmrWarning {
-                code: "PURITY_OVER_100".into(),
-                message: format!(
-                    "Calculated purity ({mean_p:.2}%) exceeds 102%; check proton counts, weighing, or overlapping signals."
-                ),
-            });
-        }
-        let u_rel = (std.mass_rel_uncertainty.powi(2)
-            + std.purity_rel_uncertainty.powi(2)
-            + std.mass_rel_uncertainty.powi(2)
-            + u_i_std.powi(2)
-            + u_i_ana.powi(2)
-            + sem_rel.powi(2))
-        .sqrt();
-        (Some(mean_p), Some(mean_p * u_rel))
-    };
-
-    let (concentration_mm, concentration_uncertainty_mm) = if concs.is_empty() {
-        (None, None)
-    } else {
-        let (mean_c, sd_c) = mean_and_sample_std(&concs);
-        let sem_rel = if concs.len() >= 2 && mean_c > 0.0 {
-            (sd_c / (concs.len() as f64).sqrt()) / mean_c
-        } else {
-            0.0
-        };
-        let u_rel = (std.mass_rel_uncertainty.powi(2)
-            + std.purity_rel_uncertainty.powi(2)
-            + DEFAULT_VOLUME_REL_UNCERTAINTY.powi(2)
-            + u_i_std.powi(2)
-            + u_i_ana.powi(2)
-            + sem_rel.powi(2))
-        .sqrt();
-        (Some(mean_c), Some(mean_c * u_rel))
-    };
-
-    for ow in overlap_warnings {
-        let matched = analytes
+    let n = ratios.len() as f64;
+    let total = ratios.iter().sum::<f64>();
+    let molar_ratio = total / n;
+    validate_positive(molar_ratio, "Mean molar ratio")?;
+    let propagated_area_rel = abs_area_rss / total;
+    let rsd = (ratios.len() > 1).then(|| {
+        let residual_norm = ratios
             .iter()
-            .find(|a| region_intersects(a, ow))
-            .map(|a| format!(" (analyte '{}')", a.name))
-            .unwrap_or_default();
-        warnings.push(QnmrWarning {
-            code: "IMPURITY_OVERLAP".into(),
-            message: format!(
-                "{}{} [{} {} at {:.2} ppm]",
-                ow.message, matched, ow.contaminant_name, ow.contaminant_group, ow.contaminant_ppm
-            ),
-        });
+            .fold(0.0_f64, |s, r| s.hypot(r / molar_ratio - 1.0));
+        residual_norm / (n - 1.0).sqrt()
+    });
+    let region_sem_rel = rsd.map(|sd| sd / n.sqrt());
+    // Dispersion includes integration noise. Adding both variances in full
+    // counts it twice. Use the larger estimate and expose both for review.
+    let analyte_mean_rel = propagated_area_rel.max(region_sem_rel.unwrap_or(0.0));
+    let region_rsd_percent = rsd.map(|sd| 100.0 * sd);
+    if let Some(v) = region_rsd_percent.filter(|v| *v > 2.0) {
+        warnings.push(warn("REGION_DISPERSION",format!("Regional molar ratios have {v:.2}% RSD. Check assignments, phase, baseline and overlap.")));
     }
-
+    let common = std
+        .mass_rel_uncertainty
+        .hypot(std.purity_rel_uncertainty)
+        .hypot(standard_area_rel)
+        .hypot(analyte_mean_rel);
+    let purity_percent = first
+        .mass_mg
+        .map(|m| 100.0 * molar_ratio * n_std * first.mw_g_mol / m);
+    let concentration_mm = first.volume_ml.map(|v| 1000.0 * molar_ratio * n_std / v);
+    let purity_uncertainty_percent = purity_percent.map(|p| p * common.hypot(opts.sample_mass_rel));
+    let concentration_uncertainty_mm = concentration_mm.map(|c| c * common.hypot(opts.volume_rel));
+    if !common.is_finite()
+        || !propagated_area_rel.is_finite()
+        || [purity_percent, concentration_mm]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v <= 0.0)
+        || [purity_uncertainty_percent, concentration_uncertainty_mm]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite())
+    {
+        return Err(
+            "qNMR calculation exceeded the numerical range. Check units and inputs.".into(),
+        );
+    }
+    if let Some(p) = purity_percent.filter(|v| *v > 100.0) {
+        warnings.push(warn("PURITY_OVER_100",format!("Calculated purity {p:.2}% exceeds 100%. Check proton counts, weighing and signal isolation.")));
+    }
+    for ow in overlaps {
+        warnings.push(warn(
+            "IMPURITY_OVERLAP",
+            format!(
+                "Possible interference near {:.3} ppm. {}",
+                ow.contaminant_ppm, ow.message
+            ),
+        ));
+    }
     Ok(QnmrResult {
-        purity_percent,
-        purity_uncertainty_percent,
-        concentration_mm,
-        concentration_uncertainty_mm,
         molar_ratio,
+        purity_percent,
+        concentration_mm,
+        purity_uncertainty_percent,
+        concentration_uncertainty_mm,
         per_region_purity_percent: purities,
         warnings,
+        budget: Some(QnmrBudget {
+            standard_area_rel,
+            standard_mass_rel: std.mass_rel_uncertainty,
+            standard_purity_rel: std.purity_rel_uncertainty,
+            sample_mass_rel: first.mass_mg.map(|_| opts.sample_mass_rel),
+            volume_rel: first.volume_ml.map(|_| opts.volume_rel),
+            propagated_area_rel,
+            region_sem_rel,
+            region_rsd_percent,
+            analyte_mean_rel,
+        }),
+        audit: None,
     })
 }
 
@@ -300,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn qnmr_flags_usp761_snr_dispersion_and_impurity_overlap() {
+    fn qnmr_flags_low_snr_dispersion_and_impurity_overlap() {
         let mut std = sample_standard();
         std.snr = Some(120.0);
         let a1 = QnmrAnalyte {
@@ -335,10 +360,90 @@ mod tests {
         };
         let res = compute_qnmr(&std, &[a1, a2], &[overlap]).unwrap();
         assert_eq!(res.per_region_purity_percent.len(), 2);
-        assert!(res.warnings.iter().any(|w| w.code == "USP761_STD_SNR"));
-        assert!(res.warnings.iter().any(|w| w.code == "USP761_ANALYTE_SNR"));
+        assert!(res.warnings.iter().any(|w| w.code == "LOW_STANDARD_SNR"));
+        assert!(res.warnings.iter().any(|w| w.code == "LOW_ANALYTE_SNR"));
         assert!(res.warnings.iter().any(|w| w.code == "REGION_DISPERSION"));
         assert!(res.warnings.iter().any(|w| w.code == "IMPURITY_OVERLAP"));
+    }
+
+    #[test]
+    fn mean_propagates_shared_and_independent_uncertainties_separately() {
+        let mut std = sample_standard();
+        std.mass_rel_uncertainty = 0.001;
+        std.purity_rel_uncertainty = 0.003;
+        let a = QnmrAnalyte {
+            name: "A".into(),
+            mw_g_mol: 100.0,
+            mass_mg: Some(12.0),
+            volume_ml: Some(0.6),
+            proton_count: 2.0,
+            integral: 200.0,
+            ppm_high: Some(4.2),
+            ppm_low: Some(4.0),
+            snr: Some(800.0),
+        };
+        let b = QnmrAnalyte {
+            name: "B".into(),
+            proton_count: 1.0,
+            integral: 100.0,
+            ppm_high: Some(3.0),
+            ppm_low: Some(2.8),
+            ..a.clone()
+        };
+        let opts = QnmrOptions {
+            sample_mass_rel: 0.007,
+            volume_rel: 0.01,
+            standard_area_rel: Some(0.004),
+            analyte_area_rel: Some(0.012),
+            ..Default::default()
+        };
+        let result = compute_qnmr_with_options(&std, &[a.clone(), b.clone()], &[], &opts).unwrap();
+        let common =
+            0.001f64.powi(2) + 0.003f64.powi(2) + 0.004f64.powi(2) + 0.012f64.powi(2) / 2.0;
+        let p_rel = result.purity_uncertainty_percent.unwrap() / result.purity_percent.unwrap();
+        let c_rel = result.concentration_uncertainty_mm.unwrap() / result.concentration_mm.unwrap();
+        assert!((p_rel - (common + 0.007f64.powi(2)).sqrt()).abs() < 1e-12);
+        assert!((c_rel - (common + 0.010f64.powi(2)).sqrt()).abs() < 1e-12);
+        let mut high = b;
+        high.integral = 120.0;
+        let result = compute_qnmr_with_options(&std, &[a, high], &[], &opts).unwrap();
+        let budget = result.budget.unwrap();
+        assert!((budget.propagated_area_rel - 0.012 * 1.0f64.hypot(1.2) / 2.2).abs() < 1e-12);
+        assert!((budget.analyte_mean_rel - 0.1 / 1.1).abs() < 1e-12);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.code == "REGION_DISPERSION")
+        );
+    }
+
+    #[test]
+    fn rejects_inconsistent_specimens_and_numerical_overflow() {
+        let std = sample_standard();
+        let a = QnmrAnalyte {
+            name: "R".into(),
+            mw_g_mol: 120.0,
+            mass_mg: Some(10.0),
+            volume_ml: None,
+            proton_count: 1.0,
+            integral: 100.0,
+            ppm_high: None,
+            ppm_low: None,
+            snr: None,
+        };
+        let mut b = a.clone();
+        b.mass_mg = None;
+        assert!(compute_qnmr(&std, &[a.clone(), b], &[]).is_err());
+        let invalid = QnmrOptions {
+            sample_mass_rel: -0.1,
+            ..Default::default()
+        };
+        assert!(compute_qnmr_with_options(&std, std::slice::from_ref(&a), &[], &invalid).is_err());
+        let mut huge = a;
+        huge.integral = f64::MAX;
+        huge.mw_g_mol = 1e12;
+        assert!(compute_qnmr(&std, &[huge], &[]).is_err());
     }
 
     #[test]
