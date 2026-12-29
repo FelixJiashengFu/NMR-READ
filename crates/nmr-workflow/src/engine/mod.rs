@@ -1487,6 +1487,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing integration fixture spanning the complete workflow"
+    )]
     fn wave3_new_1d_and_2d_nodes_execute_and_memoize_cleanly() {
         use crate::nodes::SyntheticPseudo2DKind;
         use nmr_core::{

@@ -438,6 +438,10 @@ fn encode_1d(sig: &Signal1D, format: ExportFormat) -> (&'static str, Vec<u8>) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Existing workflow runner combines evaluation and exports"
+)]
 fn execute_sample(
     doc: &WorkflowDocument,
     job: &SampleJob,

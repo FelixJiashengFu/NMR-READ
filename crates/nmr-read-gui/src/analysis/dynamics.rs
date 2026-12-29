@@ -305,6 +305,10 @@ impl DynamicsState {
         self.dosy_contours.clear();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing Studio view couples drawing, interaction and accessibility"
+    )]
     fn show_curves_and_array(
         &mut self,
         ui: &mut Ui,

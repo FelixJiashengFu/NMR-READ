@@ -1204,6 +1204,10 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
         true
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing Studio view couples drawing, interaction and accessibility"
+    )]
     fn show_body(
         &mut self,
         node_id: NodeId,

@@ -98,6 +98,10 @@ fn read_fdata_str(bytes: &[u8], start_idx: usize, count_floats: usize) -> String
 }
 
 /// Load a 1D or 2D NMRPipe binary buffer (`.fid`, `.ft1`, `.ft2`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy NMRPipe binary loader; remove once 1D and 2D decoding paths are split"
+)]
 pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
     let (endian, fdata) = detect_pipe_endian(bytes).ok_or_else(|| NmrIoError::Malformed {
         format: "NMRPipe",

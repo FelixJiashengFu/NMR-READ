@@ -2,12 +2,12 @@
 import getpass
 import json
 import os
-from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
 import time
 import zipfile
+from pathlib import Path
 
 from package_release import PLATFORMS, validate_binary
 

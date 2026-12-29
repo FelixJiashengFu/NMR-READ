@@ -100,6 +100,10 @@ fn try_map_in_d1(
 
 /// Execute a single validated node and return its produced output, recording
 /// any runtime node error in `ctx.results.errors`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Existing exhaustive node dispatch shared by the CLI and Studio"
+)]
 pub(super) fn execute_node(
     node_id: NodeId,
     node: &NmrNode,

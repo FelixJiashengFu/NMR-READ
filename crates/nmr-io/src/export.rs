@@ -139,6 +139,10 @@ pub fn export_qnmr_json(qnmr: &QnmrResult) -> Result<String> {
 }
 
 /// Load a CSV/TSV spectrum or FID file (`x, real [, imag]`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy CSV/TSV parser; remove once header and row parsing are split"
+)]
 pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
     let malformed = |detail: String| NmrIoError::Malformed {
         format: "CSV/TSV",

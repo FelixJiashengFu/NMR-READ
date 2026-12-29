@@ -555,6 +555,10 @@ impl Explorer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing Studio view couples drawing, interaction and accessibility"
+    )]
     fn show_2d_viewport_and_table(
         &mut self,
         ui: &mut Ui,

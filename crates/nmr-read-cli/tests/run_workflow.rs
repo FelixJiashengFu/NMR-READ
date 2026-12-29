@@ -50,6 +50,10 @@ fn wire(g: &mut WorkflowGraph, src: NodeId, dst: NodeId, input: usize) {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Existing integration fixture spanning the complete workflow"
+)]
 fn run_1d_conditioning_manual_phase_and_poly_baseline_matches_studio() {
     let f = Fixture::new("1d_conditioning");
 

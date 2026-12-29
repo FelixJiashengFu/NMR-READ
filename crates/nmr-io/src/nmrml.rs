@@ -7,6 +7,10 @@ use quick_xml::events::Event;
 use std::collections::BTreeMap;
 
 /// Parse an open standard `nmrML` XML document containing `<fidData>` or `<spectrumDataArray>`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy nmrML XML parser; remove once XML traversal and array decoding are split"
+)]
 pub fn load_nmrml_str(filename: &str, xml: &str) -> Result<Signal1D> {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();

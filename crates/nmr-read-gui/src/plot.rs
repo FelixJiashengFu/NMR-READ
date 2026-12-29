@@ -389,6 +389,10 @@ pub fn show_plot_dock(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Existing Studio view couples drawing, interaction and accessibility"
+)]
 fn show_1d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     let mut plots_1d: Vec<_> = eval
         .outputs
@@ -670,6 +674,10 @@ fn show_1d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Existing Studio view couples drawing, interaction and accessibility"
+)]
 fn show_2d_plot(ui: &mut Ui, eval: &EvalResults, state: &mut PlotViewState) {
     // Deterministic layer ordering by node ID so overlay appearance never flickers across frames.
     let mut plots_2d: Vec<_> = eval

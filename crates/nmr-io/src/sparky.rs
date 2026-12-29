@@ -4,6 +4,15 @@ use nmr_core::{AcquisitionParams, AxisMeta, Domain, NmrFormat, Signal2D};
 use num_complex::Complex64;
 use std::collections::BTreeMap;
 
+struct UcsfAxis {
+    nucleus: String,
+    npoints: usize,
+    bsize: usize,
+    sf: f64,
+    sw: f64,
+    xmtr_ppm: f64,
+}
+
 /// Parse a 2D Sparky UCSF (`.ucsf`) tiled binary file in pure Rust.
 ///
 /// Big-Endian layout: 180-byte file header + `naxis` × 128-byte axis headers + tiled `f32` matrix.
@@ -38,15 +47,6 @@ pub fn load_ucsf_bytes(filename: &str, bytes: &[u8]) -> Result<Signal2D> {
         return Err(NmrIoError::UnsupportedFormat(format!(
             "Sparky UCSF currently expects 2D (found {naxis} axes)"
         )));
-    }
-
-    struct UcsfAxis {
-        nucleus: String,
-        npoints: usize,
-        bsize: usize,
-        sf: f64,
-        sw: f64,
-        xmtr_ppm: f64,
     }
 
     let malformed = |detail: String| NmrIoError::Malformed {

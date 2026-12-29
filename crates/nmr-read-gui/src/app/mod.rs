@@ -1230,6 +1230,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing integration fixture spanning the complete workflow"
+    )]
     fn accesskit_tree_exposes_workflow_integrals_and_explorer_semantics() {
         use egui::accesskit::{Live, Role};
 

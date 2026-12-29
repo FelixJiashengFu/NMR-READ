@@ -597,6 +597,10 @@ impl Integrals {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing Studio view couples drawing, interaction and accessibility"
+    )]
     fn show_main_plot(
         &mut self,
         ui: &mut Ui,
@@ -1003,6 +1007,10 @@ impl Integrals {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Existing Studio view couples drawing, interaction and accessibility"
+    )]
     fn show_table(
         &mut self,
         ui: &mut Ui,

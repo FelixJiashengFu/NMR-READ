@@ -12,3 +12,6 @@ nmr-io = { path = "../nmr-io" }
 nmr-dsp = { path = "../nmr-dsp" }
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true
