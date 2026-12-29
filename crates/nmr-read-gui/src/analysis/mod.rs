@@ -547,8 +547,8 @@ impl Analysis {
             {
                 action = Some(Action::Inspect(id));
             }
-            ui.separator();
             if self.studio1d.mode != Studio1DMode::Qnmr {
+                ui.separator();
                 ui.checkbox(&mut self.studio1d.overlay_enabled, "Solvent/Impurity");
                 studio1d::solvent_combo(
                     ui,

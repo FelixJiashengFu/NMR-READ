@@ -6,7 +6,7 @@
 
 NMR-READ 是一款用 Rust 编写的核磁共振数据工作台。桌面端和浏览器可查看一维谱、二维相关谱及伪二维实验。命令行可重放同一份处理图，批量计算积分、内标定量和弛豫参数。
 
-[![乙醇合成谱的积分区间和多重峰](docs/assets/integrals.png)](docs/assets/integrals.png)
+[![内标定量示例，包含三个积分窗、纯度、浓度和边界敏感度](docs/assets/qnmr.png)](docs/assets/qnmr.png)
 
 **试算已知配比。** 在[网页工作台](https://felixjiashengfu.github.io/NMR-READ/)或[单文件离线版](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-offline.html)中，打开 **Presets → qNMR · synthetic mixture**。目标值为 98% 和 140 mM。勾选 **Local baseline**，看扣除基线如何影响两个待测峰的面积。[复算步骤和适用范围](docs/VALIDATION.md)
 
@@ -93,6 +93,8 @@ Ubuntu 的原生 CI 构建会预先安装 `libgtk-3-dev`、`libxkbcommon-dev` �
 | **2D COSY FFT & Heatmap** | 在 F1/F2 热图中查看对角峰和成对的交叉峰。 |
 | **Phase-Sensitive 2D States-TPPI & Contours** | 体验超复数 States-TPPI 正交解码与双极性 Marching Squares 等高线。 |
 | **Pseudo-2D T1 / DOSY Dynamics** | 在合成伪二维阵列上运行非线性弛豫与扩散自动拟合。 |
+
+[![乙醇合成谱的积分区间和多重峰](docs/assets/integrals.png)](docs/assets/integrals.png)
 
 ### 处理自己的谱图
 

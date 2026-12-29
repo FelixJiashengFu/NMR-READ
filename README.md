@@ -6,7 +6,7 @@
 
 NMR-READ is a Rust workbench for 1D, 2D and pseudo-2D NMR. Open experiments in the desktop app or browser, inspect spectra and replay the same processing graph from the CLI.
 
-[![Ethanol integration windows and multiplets](docs/assets/integrals.png)](docs/assets/integrals.png)
+[![Synthetic internal-standard assay with three windows, purity, concentration and boundary sensitivity](docs/assets/qnmr.png)](docs/assets/qnmr.png)
 
 **Try a known mixture.** In [Web Studio](https://felixjiashengfu.github.io/NMR-READ/) or the [offline HTML](https://github.com/FelixJiashengFu/NMR-READ/releases/download/v0.3.0/NMR-READ-v0.3.0-offline.html), open **Presets → qNMR · synthetic mixture**. The targets are 98% w/w and 140 mM. Toggle **Local baseline** to see how the two estimates change. [Reproduce the calculation and review its limits](docs/VALIDATION.md)
 
@@ -91,6 +91,8 @@ The ethanol denoising preset in **Presets** branches from a synthetic ¹H ethano
 | **2D COSY FFT & Heatmap** | Inspect the diagonal and symmetric cross-peaks in the F1/F2 heatmap. |
 | **Phase-Sensitive 2D States-TPPI & Contours** | Inspect hypercomplex States-TPPI quadrature decoding and dual-polarity Marching Squares contours. |
 | **Pseudo-2D T1 / DOSY Dynamics** | Run automated nonlinear relaxation/diffusion fitting on synthetic pseudo-2D arrays. |
+
+[![Ethanol integration windows and multiplets](docs/assets/integrals.png)](docs/assets/integrals.png)
 
 ### Process your own spectrum
 

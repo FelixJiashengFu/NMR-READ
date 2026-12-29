@@ -1105,6 +1105,9 @@ impl Integrals {
                             });
                             let mut row_hovered = false;
                             ui.horizontal(|ui| {
+                                // A Grid can initially offer just the title width, hiding
+                                // CH3 vs CH2 unless an adjacent warning badge grows the cell.
+                                ui.set_min_width(156.0);
                                 let marker = if is_selected { "●" } else { "○" };
                                 let sel_resp = ui.selectable_label(is_selected, marker);
                                 a11y::set_accessible_name(
