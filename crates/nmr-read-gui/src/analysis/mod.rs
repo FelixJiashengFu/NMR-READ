@@ -3,8 +3,8 @@
 //! while rebuilding derived visual artifacts lazily after graph evaluations.
 
 mod dynamics;
-mod explorer;
-mod integrals;
+pub mod explorer;
+pub mod integrals;
 mod studio1d;
 mod studio1d_compare;
 mod studio1d_deconv;
@@ -41,6 +41,14 @@ const COMPARE_PALETTE: &[Color32] = &[
     Color32::from_rgb(156, 204, 101),
     Color32::from_rgb(255, 213, 79),
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OutputChoice {
+    pub rank: u8,
+    pub id: usize,
+    pub display: String,
+    pub name: String,
+}
 
 pub(super) struct CompareSpectrum<'a> {
     pub id: usize,
@@ -144,6 +152,114 @@ impl Analysis {
 
     pub fn selected_mhz(&self) -> Option<f64> {
         self.areas.get(&self.spectrum?)?.opts.sf_mhz
+    }
+
+    pub fn integrals(&self, id: usize) -> Option<&integrals::Integrals> {
+        self.areas.get(&id)
+    }
+
+    pub fn integrals_mut(&mut self, id: usize) -> &mut integrals::Integrals {
+        self.areas.entry(id).or_default()
+    }
+
+    pub fn explorer(&self, id: usize) -> Option<&explorer::Explorer> {
+        self.maps.get(&id)
+    }
+
+    pub fn explorer_mut(&mut self, id: usize) -> &mut explorer::Explorer {
+        self.maps.entry(id).or_default()
+    }
+
+    pub fn format_output_name(node: &NmrNode, rank: u8, label: &str) -> String {
+        match node {
+            NmrNode::LoadedDataset1D { dataset_key } | NmrNode::LoadedDataset2D { dataset_key } => {
+                dataset_key.clone()
+            }
+            _ if rank == 2 => format!("{} / {label}", node.title()),
+            _ => label.to_owned(),
+        }
+    }
+
+    pub fn frequency_1d_choices(graph: &Snarl<NmrNode>, eval: &EvalResults) -> Vec<OutputChoice> {
+        let mut choices = Vec::new();
+        for (id, output) in &eval.outputs {
+            let (rank, label) = match output {
+                NodeOutput::Plot1D {
+                    label,
+                    visible,
+                    signal,
+                    ..
+                } if signal.domain == Domain::Frequency => (u8::from(!visible), label.as_str()),
+                NodeOutput::D1(s) if s.domain == Domain::Frequency => (2, s.meta.title.as_str()),
+                _ => continue,
+            };
+            if let Some(node) = graph.get_node(*id) {
+                let name = Self::format_output_name(node, rank, label);
+                choices.push(OutputChoice {
+                    rank,
+                    id: id.0,
+                    display: format!("#{}   {name}", id.0),
+                    name,
+                });
+            }
+        }
+        choices.sort_unstable();
+        choices
+    }
+
+    pub fn frequency_2d_choices(graph: &Snarl<NmrNode>, eval: &EvalResults) -> Vec<OutputChoice> {
+        let mut choices = Vec::new();
+        for (id, output) in &eval.outputs {
+            let (rank, label) = match output {
+                NodeOutput::Plot2D {
+                    label,
+                    visible,
+                    matrix,
+                    ..
+                } if matrix.f1_domain == Domain::Frequency
+                    && matrix.f2_domain == Domain::Frequency =>
+                {
+                    (u8::from(!visible), label.as_str())
+                }
+                NodeOutput::D2(s)
+                    if s.f1_domain == Domain::Frequency && s.f2_domain == Domain::Frequency =>
+                {
+                    (2, s.meta.title.as_str())
+                }
+                _ => continue,
+            };
+            if let Some(node) = graph.get_node(*id) {
+                let name = Self::format_output_name(node, rank, label);
+                choices.push(OutputChoice {
+                    rank,
+                    id: id.0,
+                    display: format!("#{}   {name}", id.0),
+                    name,
+                });
+            }
+        }
+        choices.sort_unstable();
+        choices
+    }
+
+    pub fn resolve_1d_selection(&mut self, choices: &[OutputChoice]) -> Option<usize> {
+        let id = self
+            .spectrum
+            .filter(|id| choices.iter().any(|c| c.id == *id))
+            .unwrap_or(choices.first()?.id);
+        self.spectrum = Some(id);
+        Some(id)
+    }
+
+    pub fn resolve_2d_selection(&mut self, choices: &[OutputChoice]) -> Option<usize> {
+        if self.plane.is_none() {
+            self.plane = choices.first().map(|c| c.id);
+        }
+        self.selected_2d_choice(choices)
+    }
+
+    pub fn selected_2d_choice(&self, choices: &[OutputChoice]) -> Option<usize> {
+        self.plane.filter(|id| choices.iter().any(|c| c.id == *id))
     }
 
     pub fn set_studio_mode(&mut self, mode: Studio1DMode) {
@@ -310,7 +426,7 @@ impl Analysis {
         graph: &Snarl<NmrNode>,
         eval: &EvalResults,
     ) -> Option<Action> {
-        let choices = collect_1d_choices(graph, eval);
+        let choices = Self::frequency_1d_choices(graph, eval);
         if choices.is_empty() {
             ui.add_space(18.);
             ui.heading("No frequency spectrum");
@@ -360,8 +476,8 @@ impl Analysis {
 
         let primary_name = choices
             .iter()
-            .find(|c| c.1 == id)
-            .map_or_else(|| format!("#{id}"), |c| c.3.clone());
+            .find(|c| c.id == id)
+            .map_or_else(|| format!("#{id}"), |c| c.name.clone());
         let overlay_solvent = self
             .studio1d
             .overlay_enabled
@@ -422,11 +538,11 @@ impl Analysis {
                     Studio1DMode::Compare => {
                         let all_candidates: Vec<studio1d_compare::SpectrumCandidate<'_>> = choices
                             .iter()
-                            .filter_map(|(_, cid, _, name)| {
-                                extract_1d_signal(eval, *cid).map(|s| {
+                            .filter_map(|c| {
+                                extract_1d_signal(eval, c.id).map(|s| {
                                     studio1d_compare::SpectrumCandidate {
-                                        id: *cid,
-                                        label: format!("#{cid} {name}"),
+                                        id: c.id,
+                                        label: format!("#{} {}", c.id, c.name),
                                         signal: s,
                                     }
                                 })
@@ -469,14 +585,10 @@ impl Analysis {
     fn active_studio_signal<'a>(
         &mut self,
         ui: &mut Ui,
-        choices: &[(u8, usize, String, String)],
+        choices: &[OutputChoice],
         eval: &'a EvalResults,
     ) -> Option<(usize, &'a Signal1D)> {
-        let id = self
-            .spectrum
-            .filter(|id| choices.iter().any(|c| c.1 == *id))
-            .unwrap_or(choices.first()?.1);
-        self.spectrum = Some(id);
+        let id = self.resolve_1d_selection(choices)?;
         let Some(sig) = extract_1d_signal(eval, id) else {
             a11y::status_banner(
                 ui,
@@ -490,7 +602,7 @@ impl Analysis {
         Some((id, sig))
     }
 
-    fn show_1d_modes(&mut self, ui: &mut Ui, id: usize, choices: &[(u8, usize, String, String)]) {
+    fn show_1d_modes(&mut self, ui: &mut Ui, id: usize, choices: &[OutputChoice]) {
         // Sub-mode segmented bar
         ui.horizontal_wrapped(|ui| {
             for mode in Studio1DMode::ALL {
@@ -509,7 +621,7 @@ impl Analysis {
         ui: &mut Ui,
         id: usize,
         sig: &Signal1D,
-        choices: &[(u8, usize, String, String)],
+        choices: &[OutputChoice],
     ) -> Option<Action> {
         let mut action = None;
         ui.add_space(4.0);
@@ -518,8 +630,8 @@ impl Analysis {
             ui.separator();
             let label = choices
                 .iter()
-                .find(|c| Some(c.1) == self.spectrum)
-                .map_or("Select a spectrum", |c| c.2.as_str());
+                .find(|c| Some(c.id) == self.spectrum)
+                .map_or("Select a spectrum", |c| c.display.as_str());
             a11y::labeled_combo_box(
                 ui,
                 ("analysis_source", false),
@@ -527,8 +639,8 @@ impl Analysis {
                 label,
                 Some(245.0),
                 |ui| {
-                    for (_, cid, name, _) in choices {
-                        ui.selectable_value(&mut self.spectrum, Some(*cid), name);
+                    for choice in choices {
+                        ui.selectable_value(&mut self.spectrum, Some(choice.id), &choice.display);
                     }
                 },
             );
@@ -694,7 +806,7 @@ impl Analysis {
         graph: &Snarl<NmrNode>,
         eval: &EvalResults,
     ) -> Option<Action> {
-        let choices = collect_2d_choices(graph, eval);
+        let choices = Self::frequency_2d_choices(graph, eval);
         if choices.is_empty() {
             ui.add_space(18.);
             ui.heading("No frequency plane");
@@ -706,9 +818,7 @@ impl Analysis {
             }
             return None;
         }
-        if self.plane.is_none() {
-            self.plane = Some(choices[0].1);
-        }
+        let _ = self.resolve_2d_selection(&choices);
         let mut header_action = None;
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -716,8 +826,8 @@ impl Analysis {
             ui.separator();
             let label = choices
                 .iter()
-                .find(|c| Some(c.1) == self.plane)
-                .map_or("Select a spectrum", |c| c.2.as_str());
+                .find(|c| Some(c.id) == self.plane)
+                .map_or("Select a spectrum", |c| c.display.as_str());
             a11y::labeled_combo_box(
                 ui,
                 ("analysis_source", true),
@@ -725,8 +835,8 @@ impl Analysis {
                 label,
                 Some(278.0),
                 |ui| {
-                    for (_, id, name, _) in &choices {
-                        ui.selectable_value(&mut self.plane, Some(*id), name);
+                    for choice in &choices {
+                        ui.selectable_value(&mut self.plane, Some(choice.id), &choice.display);
                     }
                 },
             );
@@ -749,16 +859,17 @@ impl Analysis {
             }
         });
         ui.separator();
-        let id = self.plane?;
-        if !choices.iter().any(|c| c.1 == id) {
-            a11y::status_banner(
-                ui,
-                ("analysis_unavailable", true),
-                GOLD,
-                "Selected output unavailable. Check missing files or choose another source.",
-            );
+        let Some(id) = self.selected_2d_choice(&choices) else {
+            if self.plane.is_some() {
+                a11y::status_banner(
+                    ui,
+                    ("analysis_unavailable", true),
+                    GOLD,
+                    "Selected output unavailable. Check missing files or choose another source.",
+                );
+            }
             return header_action;
-        }
+        };
         a11y::clear_live_region(ui, ("analysis_unavailable", true));
         let body_action = ui
             .push_id(("analysis", true, id), |ui| {
@@ -769,16 +880,16 @@ impl Analysis {
                 };
                 let primary_label = choices
                     .iter()
-                    .find(|c| c.1 == id)
-                    .map_or("Primary", |c| c.2.as_str());
+                    .find(|c| c.id == id)
+                    .map_or("Primary", |c| c.display.as_str());
                 let overlay_candidates: Vec<explorer::OverlayCandidate<'_>> = choices
                     .iter()
-                    .filter(|c| c.1 != id)
-                    .filter_map(|(_, oid, name, _)| match eval.outputs.get(&NodeId(*oid)) {
+                    .filter(|c| c.id != id)
+                    .filter_map(|c| match eval.outputs.get(&NodeId(c.id)) {
                         Some(NodeOutput::D2(m) | NodeOutput::Plot2D { matrix: m, .. }) => {
                             Some(explorer::OverlayCandidate {
-                                id: *oid,
-                                label: name.as_str(),
+                                id: c.id,
+                                label: c.display.as_str(),
                                 matrix: m.as_ref(),
                             })
                         }
@@ -798,11 +909,11 @@ impl Analysis {
         &mut self,
         ui: &mut Ui,
         primary_id: usize,
-        choices: &[(u8, usize, String, String)],
+        choices: &[OutputChoice],
     ) {
         let addable: Vec<_> = choices
             .iter()
-            .filter(|c| c.1 != primary_id && !self.compare_spectra.contains(&c.1))
+            .filter(|c| c.id != primary_id && !self.compare_spectra.contains(&c.id))
             .collect();
         if addable.is_empty() && self.compare_spectra.is_empty() {
             return;
@@ -817,9 +928,9 @@ impl Analysis {
                 "+ Add...",
                 Some(140.0),
                 |ui| {
-                    for (_, cid, display, _) in &addable {
-                        if ui.selectable_label(false, display).clicked() {
-                            self.compare_spectra.push(*cid);
+                    for choice in &addable {
+                        if ui.selectable_label(false, &choice.display).clicked() {
+                            self.compare_spectra.push(choice.id);
                         }
                     }
                 },
@@ -829,8 +940,8 @@ impl Analysis {
             let color = COMPARE_PALETTE[idx % COMPARE_PALETTE.len()];
             let label = choices
                 .iter()
-                .find(|c| c.1 == cid)
-                .map_or_else(|| format!("#{cid}"), |c| c.3.clone());
+                .find(|c| c.id == cid)
+                .map_or_else(|| format!("#{cid}"), |c| c.name.clone());
             ui.colored_label(color, "●");
             ui.small(label);
             if ui
@@ -858,73 +969,9 @@ fn extract_1d_signal(eval: &EvalResults, id: usize) -> Option<&Signal1D> {
     }
 }
 
-fn collect_1d_choices(
-    graph: &Snarl<NmrNode>,
-    eval: &EvalResults,
-) -> Vec<(u8, usize, String, String)> {
-    let mut choices = Vec::new();
-    for (id, output) in &eval.outputs {
-        let (rank, label) = match output {
-            NodeOutput::Plot1D {
-                label,
-                visible,
-                signal,
-                ..
-            } if signal.domain == Domain::Frequency => (u8::from(!visible), label.as_str()),
-            NodeOutput::D1(s) if s.domain == Domain::Frequency => (2, s.meta.title.as_str()),
-            _ => continue,
-        };
-        if let Some(node) = graph.get_node(*id) {
-            let name = match node {
-                NmrNode::LoadedDataset1D { dataset_key } => dataset_key.clone(),
-                _ if rank == 2 => format!("{} / {label}", node.title()),
-                _ => label.to_owned(),
-            };
-            choices.push((rank, id.0, format!("#{}   {name}", id.0), name));
-        }
-    }
-    choices.sort_unstable();
-    choices
-}
-
-fn collect_2d_choices(
-    graph: &Snarl<NmrNode>,
-    eval: &EvalResults,
-) -> Vec<(u8, usize, String, String)> {
-    let mut choices = Vec::new();
-    for (id, output) in &eval.outputs {
-        let (rank, label) = match output {
-            NodeOutput::Plot2D {
-                label,
-                visible,
-                matrix,
-                ..
-            } if matrix.f1_domain == Domain::Frequency && matrix.f2_domain == Domain::Frequency => {
-                (u8::from(!visible), label.as_str())
-            }
-            NodeOutput::D2(s)
-                if s.f1_domain == Domain::Frequency && s.f2_domain == Domain::Frequency =>
-            {
-                (2, s.meta.title.as_str())
-            }
-            _ => continue,
-        };
-        if let Some(node) = graph.get_node(*id) {
-            let name = match node {
-                NmrNode::LoadedDataset2D { dataset_key } => dataset_key.clone(),
-                _ if rank == 2 => format!("{} / {label}", node.title()),
-                _ => label.to_owned(),
-            };
-            choices.push((rank, id.0, format!("#{}   {name}", id.0), name));
-        }
-    }
-    choices.sort_unstable();
-    choices
-}
-
 fn build_compare_spectra<'a>(
     eval: &'a EvalResults,
-    choices: &[(u8, usize, String, String)],
+    choices: &[OutputChoice],
     compare_ids: &[usize],
 ) -> Vec<CompareSpectrum<'a>> {
     compare_ids
@@ -933,8 +980,8 @@ fn build_compare_spectra<'a>(
         .map(|(idx, &cid)| {
             let name = choices
                 .iter()
-                .find(|c| c.1 == cid)
-                .map_or_else(|| format!("#{cid}"), |c| c.3.clone());
+                .find(|c| c.id == cid)
+                .map_or_else(|| format!("#{cid}"), |c| c.name.clone());
             CompareSpectrum {
                 id: cid,
                 name,
@@ -1121,5 +1168,221 @@ mod tests {
         analysis.invalidate(&graph);
         assert_eq!(analysis.spectrum, None);
         assert_eq!(analysis.compare_spectra, vec![keep]);
+    }
+
+    #[test]
+    fn frequency_1d_choices_filter_rank_format_and_resolve_selection() {
+        use std::sync::Arc;
+
+        let mut graph = Snarl::new();
+        let mut eval = EvalResults::default();
+        let meta = AcquisitionParams {
+            title: "Ethanol".into(),
+            ..Default::default()
+        };
+        let freq_sig = Arc::new(Signal1D::new(
+            vec![Complex64::new(1.0, 0.0); 8],
+            Domain::Frequency,
+            meta.clone(),
+        ));
+        let time_sig = Arc::new(Signal1D::new(
+            vec![Complex64::new(1.0, 0.0); 8],
+            Domain::Time,
+            meta,
+        ));
+
+        let id_time = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let id_raw_fft = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::Fft1D {
+                half_first_point: true,
+            },
+        );
+        let id_dataset = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::LoadedDataset1D {
+                dataset_key: "sample_a.jdx".into(),
+            },
+        );
+        let id_hidden_plot = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::SpectrumPlot1D {
+                label: "Hidden Plot".into(),
+                visible: false,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+            },
+        );
+        let id_visible_plot = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::SpectrumPlot1D {
+                label: "Visible Plot".into(),
+                visible: true,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+            },
+        );
+
+        eval.outputs
+            .insert(id_time, NodeOutput::D1(Arc::clone(&time_sig)));
+        eval.outputs
+            .insert(id_raw_fft, NodeOutput::D1(Arc::clone(&freq_sig)));
+        eval.outputs
+            .insert(id_dataset, NodeOutput::D1(Arc::clone(&freq_sig)));
+        eval.outputs.insert(
+            id_hidden_plot,
+            NodeOutput::Plot1D {
+                label: "Hidden Plot".into(),
+                visible: false,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+                signal: Arc::clone(&freq_sig),
+                peaks: None,
+            },
+        );
+        eval.outputs.insert(
+            id_visible_plot,
+            NodeOutput::Plot1D {
+                label: "Visible Plot".into(),
+                visible: true,
+                show_real: true,
+                show_imag: false,
+                show_magnitude: false,
+                show_baseline: false,
+                signal: Arc::clone(&freq_sig),
+                peaks: None,
+            },
+        );
+
+        let choices = Analysis::frequency_1d_choices(&graph, &eval);
+        // Time-domain signal must be excluded; visible plot (rank 0) < hidden plot (rank 1) < raw outputs (rank 2).
+        let ids: Vec<usize> = choices.iter().map(|c| c.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                id_visible_plot.0,
+                id_hidden_plot.0,
+                id_raw_fft.0,
+                id_dataset.0,
+            ]
+        );
+        assert_eq!(choices[0].name, "Visible Plot");
+        assert_eq!(choices[1].name, "Hidden Plot");
+        assert_eq!(choices[2].name, "1D FFT / Ethanol");
+        assert_eq!(choices[3].name, "sample_a.jdx");
+        assert_eq!(
+            choices[3].display,
+            format!("#{}   sample_a.jdx", id_dataset.0)
+        );
+
+        // Selection resolution: None -> first choice; missing id -> falls back to first choice; valid id -> kept.
+        let mut analysis = Analysis::default();
+        assert_eq!(analysis.resolve_1d_selection(&[]), None);
+        assert_eq!(
+            analysis.resolve_1d_selection(&choices),
+            Some(id_visible_plot.0)
+        );
+        assert_eq!(analysis.spectrum, Some(id_visible_plot.0));
+
+        analysis.spectrum = Some(id_dataset.0);
+        assert_eq!(analysis.resolve_1d_selection(&choices), Some(id_dataset.0));
+
+        analysis.spectrum = Some(99_999);
+        assert_eq!(
+            analysis.resolve_1d_selection(&choices),
+            Some(id_visible_plot.0)
+        );
+        assert_eq!(analysis.spectrum, Some(id_visible_plot.0));
+    }
+
+    #[test]
+    fn frequency_2d_choices_filter_rank_format_and_missing_selection() {
+        use nmr_core::Signal2D;
+        use std::sync::Arc;
+
+        let mut graph = Snarl::new();
+        let mut eval = EvalResults::default();
+        let meta = AcquisitionParams {
+            title: "COSY".into(),
+            ..Default::default()
+        };
+        let freq_2d = Arc::new(Signal2D::new(
+            4,
+            4,
+            vec![Complex64::new(1.0, 0.0); 16],
+            Domain::Frequency,
+            Domain::Frequency,
+            meta.clone(),
+        ));
+        let mixed_2d = Arc::new(Signal2D::new(
+            4,
+            4,
+            vec![Complex64::new(1.0, 0.0); 16],
+            Domain::Time,
+            Domain::Frequency,
+            meta,
+        ));
+
+        let id_mixed = graph.insert_node(egui::pos2(0.0, 0.0), NmrNode::default_fft_2d());
+        let id_raw = graph.insert_node(egui::pos2(0.0, 0.0), NmrNode::default_fft_2d());
+        let id_ds = graph.insert_node(
+            egui::pos2(0.0, 0.0),
+            NmrNode::LoadedDataset2D {
+                dataset_key: "hsqc.ucsf".into(),
+            },
+        );
+        let id_plot = graph.insert_node(egui::pos2(0.0, 0.0), NmrNode::default_heatmap_plot_2d());
+
+        eval.outputs
+            .insert(id_mixed, NodeOutput::D2(Arc::clone(&mixed_2d)));
+        eval.outputs
+            .insert(id_raw, NodeOutput::D2(Arc::clone(&freq_2d)));
+        eval.outputs
+            .insert(id_ds, NodeOutput::D2(Arc::clone(&freq_2d)));
+        eval.outputs.insert(
+            id_plot,
+            NodeOutput::Plot2D {
+                label: "COSY Heatmap".into(),
+                visible: true,
+                use_magnitude: true,
+                floor_pct: 2.0,
+                ceil_pct: 100.0,
+                scale: crate::plot::IntensityScale::Linear,
+                opacity: 1.0,
+                view_mode: nmr_workflow::Plot2DMode::Contour,
+                contour_levels: 12,
+                contour_factor: 1.4,
+                contour_floor_pct: 5.0,
+                show_projections: true,
+                matrix: Arc::clone(&freq_2d),
+            },
+        );
+
+        let choices = Analysis::frequency_2d_choices(&graph, &eval);
+        let ids: Vec<usize> = choices.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![id_plot.0, id_raw.0, id_ds.0]);
+        assert_eq!(choices[0].name, "COSY Heatmap");
+        assert_eq!(choices[1].name, "2D FFT / COSY");
+        assert_eq!(choices[2].name, "hsqc.ucsf");
+
+        // None defaults to first choice; stale selection reports None without overwriting self.plane.
+        let mut analysis = Analysis::default();
+        assert_eq!(analysis.resolve_2d_selection(&choices), Some(id_plot.0));
+        assert_eq!(analysis.plane, Some(id_plot.0));
+
+        analysis.plane = Some(99_999);
+        assert_eq!(analysis.resolve_2d_selection(&choices), None);
+        assert_eq!(analysis.plane, Some(99_999));
     }
 }

@@ -31,9 +31,9 @@ struct CompareCache {
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Integrals {
+pub struct Integrals {
     regions: Vec<Region>,
-    pub(super) opts: MeasureOptions,
+    pub opts: MeasureOptions,
     padding: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     qnmr: Option<QnmrMethod>,
@@ -361,6 +361,155 @@ impl Integrals {
         }
     }
 
+    pub fn regions(&self) -> &[Region] {
+        &self.regions
+    }
+
+    pub fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.is_some()
+    }
+
+    pub fn has_cached_measurements(&self) -> bool {
+        self.cached.is_some()
+    }
+
+    pub fn clear_regions(&mut self) {
+        self.remember();
+        self.qnmr = None;
+        self.regions.clear();
+        self.opts.reference = None;
+        self.selected_region = None;
+    }
+
+    pub fn undo_list_edit(&mut self) -> bool {
+        if let Some((prior, opts, method)) = self.undo.take() {
+            self.regions = prior;
+            self.qnmr = method;
+            self.opts = opts;
+            self.invalidate();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn select_reference(&mut self, index: usize) -> bool {
+        if index >= self.regions.len() {
+            return false;
+        }
+        self.opts.reference = Some((index, self.opts.reference.map_or(1., |(_, n)| n)));
+        self.invalidate_results();
+        true
+    }
+
+    pub fn unlink_reference(&mut self) -> bool {
+        if self.opts.reference.take().is_some() {
+            self.invalidate_results();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_observe_frequency_override(&mut self, sf_mhz: Option<f64>) {
+        if self.opts.sf_mhz != sf_mhz {
+            self.opts.sf_mhz = sf_mhz;
+            self.invalidate_results();
+        }
+    }
+
+    pub fn ensure_measurements(&mut self, s: &Signal1D) -> Result<Vec<Measurement>, String> {
+        self.cached
+            .get_or_insert_with(|| quantify(s, &self.regions, &self.opts))
+            .clone()
+    }
+
+    pub(super) fn sync_compare_cache(&mut self, s: &Signal1D, comparisons: &[CompareSpectrum<'_>]) {
+        let compare_ids: Vec<usize> = comparisons.iter().map(|c| c.id).collect();
+        if compare_ids != self.cached_compare_ids {
+            self.cached_compare_ids = compare_ids;
+            self.cached_compare = None;
+            self.trace_cache.clear();
+            self.detail_cache.clear();
+        }
+        if self.cached_compare.is_none() && !comparisons.is_empty() {
+            self.cached_compare = Some(evaluate_comparisons(
+                s,
+                &self.regions,
+                &self.opts,
+                comparisons,
+            ));
+        }
+    }
+
+    pub fn export_spectrum_csv(&mut self, s: &Signal1D) -> Option<Action> {
+        let mut copy = s.clone();
+        if let Some(sf) = self.opts.sf_mhz
+            && let Err(e) = copy.set_observe_frequency(sf)
+        {
+            self.notice = e.into();
+            return None;
+        }
+        Some(Action::Export(
+            "spectrum.csv".into(),
+            nmr_io::export::export_axis_csv(&copy).into_bytes(),
+        ))
+    }
+
+    fn export_samples<'a>(
+        &'a self,
+        primary_name: &'a str,
+        rows: &'a [Measurement],
+    ) -> Vec<(&'a str, &'a [Measurement])> {
+        let mut export_samples: Vec<(&str, &[Measurement])> = vec![(primary_name, rows)];
+        if let Some(entries) = &self.cached_compare {
+            for entry in entries {
+                if entry.compatible
+                    && let Ok(cmp_rows) = &entry.result
+                {
+                    export_samples.push((entry.name.as_str(), cmp_rows.as_slice()));
+                }
+            }
+        }
+        export_samples
+    }
+
+    pub fn build_integrals_csv_export(&self, primary_name: &str, rows: &[Measurement]) -> Action {
+        let export_samples = self.export_samples(primary_name, rows);
+        let csv = if export_samples.len() > 1 {
+            batch_measurements_csv(&export_samples)
+        } else {
+            measurements_csv(rows)
+        };
+        Action::Export("integrals.csv".into(), csv.into_bytes())
+    }
+
+    pub fn build_integrals_json_export(
+        &self,
+        id: usize,
+        primary_name: &str,
+        s: &Signal1D,
+        rows: &[Measurement],
+    ) -> Action {
+        let export_samples = self.export_samples(primary_name, rows);
+        let bytes = if export_samples.len() > 1 {
+            multi_source_json(&export_samples)
+        } else {
+            let report = serde_json::json!({
+                "source": s.meta.title,
+                "node": id,
+                "settings": self.opts,
+                "measurements": rows,
+            });
+            serde_json::to_vec_pretty(&report).unwrap_or_default()
+        };
+        Action::Export("integrals.json".into(), bytes)
+    }
+
     pub fn region_bounds(&self) -> Vec<(f64, f64)> {
         self.regions
             .iter()
@@ -400,7 +549,7 @@ impl Integrals {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn show(
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         id: usize,
@@ -429,14 +578,7 @@ impl Integrals {
         } else {
             a11y::clear_live_region(ui, ("integrals_notice", id));
         }
-        if self.cached_compare.is_none() && !comparisons.is_empty() {
-            self.cached_compare = Some(evaluate_comparisons(
-                s,
-                &self.regions,
-                &self.opts,
-                comparisons,
-            ));
-        }
+        self.sync_compare_cache(s, comparisons);
         if let Some(entries) = &self.cached_compare {
             for entry in entries {
                 if let Some(err) = &entry.axis_error {
@@ -473,10 +615,7 @@ impl Integrals {
         if self.cached.is_none() {
             ui.ctx().request_repaint();
         }
-        let primary_result = self
-            .cached
-            .get_or_insert_with(|| quantify(s, &self.regions, &self.opts))
-            .clone();
+        let primary_result = self.ensure_measurements(s);
 
         if let Some(export_action) =
             self.show_summary_and_export(ui, id, primary_name, s, &primary_result)
@@ -504,20 +643,7 @@ impl Integrals {
                 "Replace regions with merged windows around positive lines. Undo restores the previous list.",
             );
             if auto_resp.clicked() {
-                match auto_regions(s, self.opts.snr, self.padding) {
-                    Ok(v) if !v.is_empty() => {
-                        self.remember();
-                        self.qnmr = None;
-            self.regions = v;
-                        self.opts.reference = None;
-                        self.selected_region = None;
-                    }
-                    Ok(_) => {
-                        self.notice =
-                            "No lines detected. Lower the threshold or check phasing.".into()
-                    }
-                    Err(e) => self.notice = e,
-                }
+                self.trigger_auto_regions(s);
             }
             ui.add(
                 DragValue::new(&mut self.opts.snr)
@@ -541,6 +667,7 @@ impl Integrals {
             ui.checkbox(&mut self.show_step_curves, "Integral S-curves");
             observe_frequency(ui, &mut self.opts.sf_mhz);
             ui.separator();
+            let mut unlink_ref = false;
             if let Some((_, value)) = &mut self.opts.reference {
                 ui.add(
                     DragValue::new(value)
@@ -549,10 +676,13 @@ impl Integrals {
                         .prefix("Ref = "),
                 );
                 if a11y::action_button(ui, "Unlink").clicked() {
-                    self.opts.reference = None;
+                    unlink_ref = true;
                 }
             } else {
                 ui.weak("Select a Ref row to normalize");
+            }
+            if unlink_ref {
+                self.unlink_reference();
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -598,34 +728,16 @@ impl Integrals {
                 .add_enabled(!self.regions.is_empty(), egui::Button::new("Clear"))
                 .clicked()
             {
-                self.remember();
-                self.qnmr = None;
-                self.regions.clear();
-                self.opts.reference = None;
-                self.selected_region = None;
+                self.clear_regions();
             }
             if ui
                 .add_enabled(self.undo.is_some(), egui::Button::new("Undo list edit"))
                 .clicked()
-                && let Some((prior, opts, method)) = self.undo.take()
             {
-                self.regions = prior;
-                self.qnmr = method;
-                self.opts = opts;
-                self.invalidate();
+                self.undo_list_edit();
             }
             if ui.button("Spectrum + axis CSV").clicked() {
-                let mut copy = s.clone();
-                if let Some(sf) = self.opts.sf_mhz
-                    && let Err(e) = copy.set_observe_frequency(sf)
-                {
-                    self.notice = e.into();
-                    return;
-                }
-                download = Some(Action::Export(
-                    "spectrum.csv".into(),
-                    nmr_io::export::export_axis_csv(&copy).into_bytes(),
-                ));
+                download = self.export_spectrum_csv(s);
             }
         });
         if old != self.opts {
@@ -840,39 +952,11 @@ impl Integrals {
             ui.strong(format!("{} regions", self.regions.len()));
             if let Ok(rows) = primary_result {
                 a11y::clear_live_region(ui, ("integrals_error", id));
-                let mut export_samples: Vec<(&str, &[Measurement])> =
-                    vec![(primary_name, rows.as_slice())];
-                if let Some(entries) = &self.cached_compare {
-                    for entry in entries {
-                        if entry.compatible
-                            && let Ok(cmp_rows) = &entry.result
-                        {
-                            export_samples.push((entry.name.as_str(), cmp_rows.as_slice()));
-                        }
-                    }
-                }
-                let multi = export_samples.len() > 1;
                 if a11y::action_button(ui, "Export CSV").clicked() {
-                    let csv = if multi {
-                        batch_measurements_csv(&export_samples)
-                    } else {
-                        measurements_csv(rows)
-                    };
-                    download = Some(Action::Export("integrals.csv".into(), csv.into_bytes()));
+                    download = Some(self.build_integrals_csv_export(primary_name, rows));
                 }
                 if a11y::action_button(ui, "Export JSON").clicked() {
-                    let bytes = if multi {
-                        multi_source_json(&export_samples)
-                    } else {
-                        let report = serde_json::json!({
-                            "source": s.meta.title,
-                            "node": id,
-                            "settings": self.opts,
-                            "measurements": rows,
-                        });
-                        serde_json::to_vec_pretty(&report).unwrap_or_default()
-                    };
-                    download = Some(Action::Export("integrals.json".into(), bytes));
+                    download = Some(self.build_integrals_json_export(id, primary_name, s, rows));
                 }
                 ui.weak(
                     "Signed area in intensity × ppm. Patterns and line spacings are estimates.",
@@ -1056,6 +1140,7 @@ impl Integrals {
         overlaps: &[OverlapWarning],
     ) {
         let mut changed = false;
+        let mut select_ref = None;
         let mut remove = None;
         self.hovered_region = None;
         let compare_headers: Vec<(String, Color32)> = self
@@ -1098,9 +1183,7 @@ impl Integrals {
                                 )
                                 .clicked()
                                 {
-                                    self.opts.reference =
-                                        Some((i, self.opts.reference.map_or(1., |(_, n)| n)));
-                                    changed = true;
+                                    select_ref = Some(i);
                                 }
                             });
                             let mut row_hovered = false;
@@ -1278,6 +1361,9 @@ impl Integrals {
                         }
                     });
             });
+        if let Some(i) = select_ref {
+            self.select_reference(i);
+        }
         if changed {
             self.invalidate_results();
         }
@@ -1559,5 +1645,154 @@ mod tests {
         assert_eq!(a.regions[0].label, "R1");
         assert_eq!(a.regions[0].from_ppm, 1.35);
         assert_eq!(a.regions[0].to_ppm, 1.1);
+    }
+
+    #[test]
+    fn auto_regions_empty_notice_clear_and_undo_restore_state() {
+        use nmr_dsp::{SyntheticPreset, fft_1d, generate_synthetic_fid};
+
+        let ethanol = fft_1d(
+            &generate_synthetic_fid(SyntheticPreset::Ethanol, 2048, 500.0, 10.0, 4.5, 0.0, 7),
+            true,
+        );
+        let mut integ = Integrals::default();
+        integ.trigger_auto_regions(&ethanol);
+        assert!(!integ.regions().is_empty());
+        assert!(integ.notice().is_empty());
+        assert!(integ.can_undo());
+
+        let detected_count = integ.regions().len();
+        assert!(integ.select_reference(0));
+        assert_eq!(integ.opts.reference, Some((0, 1.0)));
+
+        // Clearing saves undo snapshot and empties regions & reference.
+        integ.clear_regions();
+        assert!(integ.regions().is_empty());
+        assert_eq!(integ.opts.reference, None);
+        assert!(integ.can_undo());
+
+        // Undo restores regions and reference from before clear.
+        assert!(integ.undo_list_edit());
+        assert_eq!(integ.regions().len(), detected_count);
+        assert_eq!(integ.opts.reference, Some((0, 1.0)));
+        assert!(!integ.can_undo());
+        assert!(!integ.undo_list_edit());
+
+        // Flat spectrum triggers empty-detection notice without erasing regions.
+        let flat = test_signal(256, 10.0, 0.05, "1H");
+        integ.trigger_auto_regions(&flat);
+        assert_eq!(
+            integ.notice(),
+            "No lines detected. Lower the threshold or check phasing."
+        );
+        assert_eq!(integ.regions().len(), detected_count);
+    }
+
+    #[test]
+    fn reference_selection_unlinking_and_cache_invalidation() {
+        let mut sig = test_signal(101, 10.0, 0.1, "1H");
+        sig.data[20].re = 6.0;
+        sig.data[80].re = 3.0;
+
+        let mut integ = Integrals::default();
+        assert!(integ.add_region(8.5, 7.5));
+        assert!(integ.add_region(2.5, 1.5));
+        assert!(!integ.has_cached_measurements());
+
+        let rows = integ.ensure_measurements(&sig).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].relative.is_none());
+        assert!(integ.has_cached_measurements());
+
+        // Selecting reference invalidates cached measurements.
+        assert!(!integ.select_reference(99));
+        assert!(integ.select_reference(0));
+        assert!(!integ.has_cached_measurements());
+        let norm_rows = integ.ensure_measurements(&sig).unwrap();
+        assert!((norm_rows[0].relative.unwrap() - 1.0).abs() < 1e-6);
+        assert!((norm_rows[1].relative.unwrap() - 0.5).abs() < 1e-6);
+
+        // Unlinking reference invalidates cache again.
+        assert!(integ.unlink_reference());
+        assert!(!integ.has_cached_measurements());
+        assert!(!integ.unlink_reference());
+        let unlinked_rows = integ.ensure_measurements(&sig).unwrap();
+        assert!(unlinked_rows[0].relative.is_none());
+    }
+
+    #[test]
+    fn observe_frequency_override_errors_and_csv_json_exports() {
+        let mut sig = test_signal(101, 10.0, 0.1, "1H");
+        sig.meta.title = "Ethanol-1H".into();
+        sig.data[20].re = 4.0;
+        sig.data[80].re = 2.0;
+
+        let mut integ = Integrals::default();
+        assert!(integ.add_region(8.5, 7.5));
+        assert!(integ.add_region(2.5, 1.5));
+        assert!(integ.select_reference(0));
+
+        // Invalid observe frequency sets notice and returns None.
+        integ.set_observe_frequency_override(Some(-100.0));
+        assert!(integ.export_spectrum_csv(&sig).is_none());
+        assert!(!integ.notice().is_empty());
+
+        // Valid observe frequency produces spectrum.csv bytes.
+        integ.set_observe_frequency_override(Some(600.0));
+        let Some(Action::Export(name, bytes)) = integ.export_spectrum_csv(&sig) else {
+            panic!("expected spectrum.csv export");
+        };
+        assert_eq!(name, "spectrum.csv");
+        let csv_text = String::from_utf8(bytes).unwrap();
+        assert!(csv_text.contains("ppm"));
+
+        // Single-source integrals CSV & JSON exports.
+        let rows = integ.ensure_measurements(&sig).unwrap();
+        let Action::Export(csv_name, csv_bytes) =
+            integ.build_integrals_csv_export("Primary", &rows)
+        else {
+            panic!("expected integrals.csv export");
+        };
+        assert_eq!(csv_name, "integrals.csv");
+        let csv_str = String::from_utf8(csv_bytes).unwrap();
+        assert!(csv_str.contains("R1") && csv_str.contains("R2"));
+
+        let Action::Export(json_name, json_bytes) =
+            integ.build_integrals_json_export(7, "Primary", &sig, &rows)
+        else {
+            panic!("expected integrals.json export");
+        };
+        assert_eq!(json_name, "integrals.json");
+        let parsed: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+        assert_eq!(parsed["node"], 7);
+        assert_eq!(parsed["source"], "Ethanol-1H");
+        assert_eq!(parsed["measurements"].as_array().unwrap().len(), 2);
+
+        // Multi-source batch export when compatible comparison is cached.
+        let mut cmp_sig = sig.clone();
+        cmp_sig.data[80].re = 1.0;
+        let comparisons = vec![CompareSpectrum {
+            id: 2,
+            name: "Denoised".into(),
+            signal: Some(&cmp_sig),
+            color: CYAN,
+        }];
+        integ.sync_compare_cache(&sig, &comparisons);
+        let Action::Export(_, batch_csv) = integ.build_integrals_csv_export("Primary", &rows)
+        else {
+            panic!("expected batch integrals.csv");
+        };
+        let batch_csv_str = String::from_utf8(batch_csv).unwrap();
+        assert!(batch_csv_str.contains("Primary") && batch_csv_str.contains("Denoised"));
+
+        let Action::Export(_, batch_json) =
+            integ.build_integrals_json_export(7, "Primary", &sig, &rows)
+        else {
+            panic!("expected batch integrals.json");
+        };
+        let batch_arr: Vec<serde_json::Value> = serde_json::from_slice(&batch_json).unwrap();
+        assert_eq!(batch_arr.len(), 4);
+        assert_eq!(batch_arr[0]["source"], "Primary");
+        assert_eq!(batch_arr[2]["source"], "Denoised");
     }
 }
