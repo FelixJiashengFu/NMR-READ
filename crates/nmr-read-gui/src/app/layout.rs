@@ -71,6 +71,16 @@ impl NmrReadApp {
 }
 
 impl NmrReadApp {
+    fn star_link(ui: &mut Ui) {
+        ui.add(
+            egui::Hyperlink::from_label_and_url(
+                "★ Star on GitHub",
+                "https://github.com/FelixJiashengFu/NMR-READ",
+            )
+            .open_in_new_tab(true),
+        );
+    }
+
     pub(super) fn show_top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::Panel::top("top_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
@@ -108,6 +118,9 @@ impl NmrReadApp {
                     self.graph_inspector.open = !self.graph_inspector.open;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.available_width() >= 310.0 {
+                        Self::star_link(ui);
+                    }
                     a11y::truncated_status_banner(ui, "top_bar_status", &self.status_msg);
                 });
             });
@@ -364,6 +377,8 @@ impl NmrReadApp {
             }
             ui.close();
         }
+        ui.separator();
+        Self::star_link(ui);
     }
 
     fn export_active_1d_report(&mut self, fmt: ReportFormat, ctx: &egui::Context) {

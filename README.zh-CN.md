@@ -4,6 +4,8 @@
 
 [English](README.md) · **简体中文** · [下载 v0.3.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.3.0) · [打开网页工作台](https://felixjiashengfu.github.io/NMR-READ/) · [数学与物理推导](docs/MATH_AND_PHYSICS.zh-CN.md) · [架构说明](docs/ARCHITECTURE.md)
 
+<a href="https://github.com/FelixJiashengFu/NMR-READ#start-of-content" title="打开仓库后，点击右上角的 Star"><img src=".github/star-zh.svg" width="182" height="36" alt="在 GitHub 点星 · NMR-READ"></a>
+
 NMR-READ 是一款用 Rust 编写的核磁共振数据工作台。桌面端和浏览器可查看一维谱、二维相关谱及伪二维实验。命令行可重放同一份处理图，批量计算积分、内标定量和弛豫参数。
 
 [![内标定量示例，包含三个积分窗、纯度、浓度和边界敏感度](docs/assets/qnmr.png)](docs/assets/qnmr.png)

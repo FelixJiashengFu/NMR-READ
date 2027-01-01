@@ -4,6 +4,8 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Download v0.3.0](https://github.com/FelixJiashengFu/NMR-READ/releases/tag/v0.3.0) · [Open Web Studio](https://felixjiashengfu.github.io/NMR-READ/) · [Math and physics](docs/MATH_AND_PHYSICS.md) · [Architecture](docs/ARCHITECTURE.md)
 
+<a href="https://github.com/FelixJiashengFu/NMR-READ#start-of-content" title="Open the repository and select Star at the top right"><img src=".github/star.svg" width="192" height="36" alt="Star on GitHub · NMR-READ"></a>
+
 NMR-READ is a Rust workbench for 1D, 2D and pseudo-2D NMR. Open experiments in the desktop app or browser, inspect spectra and replay the same processing graph from the CLI.
 
 [![Synthetic internal-standard assay with three windows, purity, concentration and boundary sensitivity](docs/assets/qnmr.png)](docs/assets/qnmr.png)
