@@ -40,6 +40,30 @@ impl Default for ApodizationConfig {
     }
 }
 
+impl ApodizationConfig {
+    /// Construct a Bruker TopSpin shifted sine-bell (`SINE` for `power = 1.0`,
+    /// `QSINE` for `power = 2.0`) configuration, mapping `ssb >= 2` to
+    /// `sine_shift = 1 / ssb` and `ssb < 2` to `sine_shift = 0`.
+    pub fn from_topspin_ssb(ssb: f64, power: f64) -> Self {
+        let sine_shift = if ssb.is_finite() && ssb >= 2.0 {
+            (1.0 / ssb).clamp(0.0, 0.99)
+        } else {
+            0.0
+        };
+        let sine_power = if power.is_finite() {
+            power.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        Self {
+            window: WindowType::SineBell,
+            sine_shift,
+            sine_power,
+            ..Self::default()
+        }
+    }
+}
+
 /// Compute the time-domain apodization envelope of length `n` with dwell time `dt`.
 pub fn compute_apodization_envelope(n: usize, dt: f64, cfg: &ApodizationConfig) -> Vec<f64> {
     if n == 0 {

@@ -1373,6 +1373,7 @@ impl SnarlViewer<NmrNode> for NmrSnarlViewer<'_> {
                     observed,
                     target,
                     sf_mhz,
+                    ..
                 } => show_reference_1d_body(ui, observed, target, sf_mhz),
                 NmrNode::AutoReference1D {
                     solvent,

@@ -44,12 +44,28 @@ struct NodeFingerprint {
     inputs: Vec<PinFingerprint>,
 }
 
+/// Structured runtime diagnostics emitted by nodes during evaluation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeDiagnostic {
+    AutoPhase {
+        phi0_deg: f64,
+        phi1_deg: f64,
+    },
+    AutoReference {
+        solvent: String,
+        observed_ppm: f64,
+        target_ppm: f64,
+        delta_ppm: f64,
+    },
+}
+
 /// Evaluation results and memoization cache for the node graph.
 #[derive(Default)]
 pub struct EvalResults {
     pub outputs: HashMap<NodeId, NodeOutput>,
     pub timings_ms: HashMap<NodeId, f64>,
     pub errors: HashMap<NodeId, String>,
+    pub diagnostics: HashMap<NodeId, NodeDiagnostic>,
     pub total_ms: f64,
     pub output_versions: HashMap<NodeId, u64>,
     pub changed_nodes: HashSet<NodeId>,
@@ -62,12 +78,13 @@ pub struct EvalResults {
 }
 
 impl EvalResults {
-    /// Clear all cached node outputs, errors, timings, and fingerprints so the
+    /// Clear all cached node outputs, errors, diagnostics, timings, and fingerprints so the
     /// next incremental evaluation re-runs the entire graph from scratch.
     pub fn clear_cache(&mut self) {
         self.outputs.clear();
         self.timings_ms.clear();
         self.errors.clear();
+        self.diagnostics.clear();
         self.output_versions.clear();
         self.changed_nodes.clear();
         self.invalidated_textures_2d.clear();
@@ -299,6 +316,7 @@ fn evaluate_nodes_incremental(
 
     let mut prev_outputs = std::mem::take(&mut results.outputs);
     let mut prev_errors = std::mem::take(&mut results.errors);
+    let mut prev_diagnostics = std::mem::take(&mut results.diagnostics);
     let mut prev_timings = std::mem::take(&mut results.timings_ms);
     let prev_fingerprints = std::mem::take(&mut results.fingerprints);
     let mut prev_versions = std::mem::take(&mut results.output_versions);
@@ -340,6 +358,9 @@ fn evaluate_nodes_incremental(
             }
             if let Some(err) = prev_errors.remove(&node_id) {
                 results.errors.insert(node_id, err);
+            }
+            if let Some(diag) = prev_diagnostics.remove(&node_id) {
+                results.diagnostics.insert(node_id, diag);
             }
             if let Some(ms) = prev_timings.remove(&node_id) {
                 results.timings_ms.insert(node_id, ms);
@@ -473,6 +494,7 @@ mod tests {
                 observed: 1.2,
                 target: 1.1,
                 sf_mhz: Some(400.),
+                carrier_ppm: None,
             },
         );
         for (src, dst) in [(fft, trace), (trace, cal)] {
@@ -1915,5 +1937,179 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn fft_2d_hilbert_rephases_frequency_domain_and_partial_time_planes() {
+        use nmr_dsp::{
+            fft_2d, generate_synthetic_2d_cosy, hilbert_reconstruct_2d, phase_correct_4quad,
+        };
+
+        let raw = generate_synthetic_2d_cosy(16, 16, 0.0, 7);
+        let freq2d = fft_2d(&raw, true);
+        let expected_freq = phase_correct_4quad(
+            &hilbert_reconstruct_2d(&freq2d).unwrap(),
+            25.0,
+            -10.0,
+            0.5,
+            15.0,
+            -5.0,
+            0.5,
+        );
+
+        let mut g = WorkflowGraph::new();
+        let src = g.insert_node(
+            NodePos::new(0.0, 0.0),
+            NmrNode::LoadedDataset2D {
+                dataset_key: "plane.ft2".into(),
+            },
+        );
+        let fft = g.insert_node(
+            NodePos::new(200.0, 0.0),
+            NmrNode::Fft2D {
+                transform_f1: true,
+                quadrature_mode: None,
+                f2_p0_deg: 25.0,
+                f2_p1_deg: -10.0,
+                f1_p0_deg: 15.0,
+                f1_p1_deg: -5.0,
+                f2_zero_fill: 0,
+                f1_zero_fill: 0,
+                remove_df_f2: false,
+            },
+        );
+        g.connect(
+            OutPinId {
+                node: src,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+
+        // 1. Frequency-domain 2D Hilbert re-phasing
+        let mut d2 = BTreeMap::new();
+        d2.insert("plane.ft2".into(), Arc::new(freq2d));
+        let res = evaluate_graph(&g, &BTreeMap::new(), &d2);
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let NodeOutput::D2(out_freq) = &res.outputs[&fft] else {
+            panic!("expected 2D output")
+        };
+        assert_eq!(out_freq.data.len(), expected_freq.data.len());
+        for (a, b) in out_freq.data.iter().zip(&expected_freq.data) {
+            assert!((a - b).norm() < 1e-12);
+        }
+
+        // 2. Partial-time (F2 Frequency, F1 Time) 2D FFT + Hilbert re-phasing
+        let partial = fft_2d(&raw, false);
+        let expected_partial = phase_correct_4quad(
+            &hilbert_reconstruct_2d(&fft_2d(&partial, true)).unwrap(),
+            25.0,
+            -10.0,
+            0.5,
+            15.0,
+            -5.0,
+            0.5,
+        );
+        d2.insert("plane.ft2".into(), Arc::new(partial));
+        let res_partial = evaluate_graph(&g, &BTreeMap::new(), &d2);
+        assert!(res_partial.errors.is_empty(), "{:?}", res_partial.errors);
+        let NodeOutput::D2(out_partial) = &res_partial.outputs[&fft] else {
+            panic!("expected 2D output")
+        };
+        for (a, b) in out_partial.data.iter().zip(&expected_partial.data) {
+            assert!((a - b).norm() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn reference_1d_carrier_ppm_override_and_legacy_deserialization() {
+        // Legacy JSON without carrier_ppm must still deserialize.
+        let legacy: NmrNode =
+            serde_json::from_str(r#"{"Reference1D":{"observed":1.0,"target":0.0,"sf_mhz":500.0}}"#)
+                .expect("legacy Reference1D without carrier_ppm");
+        assert!(matches!(
+            legacy,
+            NmrNode::Reference1D {
+                carrier_ppm: None,
+                sf_mhz: Some(500.0),
+                ..
+            }
+        ));
+
+        let mut g = WorkflowGraph::new();
+        let fid = g.insert_node(NodePos::new(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+        let cal = g.insert_node(
+            NodePos::new(200.0, 0.0),
+            NmrNode::Reference1D {
+                observed: 0.0,
+                target: 0.0,
+                sf_mhz: Some(400.0),
+                carrier_ppm: Some(4.7),
+            },
+        );
+        g.connect(
+            OutPinId {
+                node: fid,
+                output: 0,
+            },
+            InPinId {
+                node: cal,
+                input: 0,
+            },
+        );
+        let res = eval(&g);
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let NodeOutput::D1(out) = &res.outputs[&cal] else {
+            panic!("expected 1D output")
+        };
+        assert_eq!(out.meta.axis.spectrometer_freq_mhz, 400.0);
+        assert_eq!(out.meta.axis.carrier_ppm, 4.7);
+        assert!(out.meta.axis.offset_ppm.is_none());
+    }
+
+    #[test]
+    fn auto_phase_and_auto_ref_diagnostics_recorded_and_preserved_on_cache_hit() {
+        let mut g = WorkflowGraph::new();
+        let fid = g.insert_node(NodePos::new(0.0, 0.0), NmrNode::default_synthetic_ethanol());
+        let fft = g.insert_node(NodePos::new(200.0, 0.0), NmrNode::default_fft_1d());
+        let phase = g.insert_node(NodePos::new(400.0, 0.0), NmrNode::default_phase_correct());
+        g.connect(
+            OutPinId {
+                node: fid,
+                output: 0,
+            },
+            InPinId {
+                node: fft,
+                input: 0,
+            },
+        );
+        g.connect(
+            OutPinId {
+                node: fft,
+                output: 0,
+            },
+            InPinId {
+                node: phase,
+                input: 0,
+            },
+        );
+
+        let mut results = EvalResults::default();
+        evaluate_graph_incremental(&g, &BTreeMap::new(), &BTreeMap::new(), &mut results);
+        assert!(results.errors.is_empty(), "{:?}", results.errors);
+        let first_diag = results.diagnostics.get(&phase).cloned();
+        assert!(matches!(
+            first_diag,
+            Some(NodeDiagnostic::AutoPhase { phi0_deg, phi1_deg })
+                if phi0_deg.is_finite() && phi1_deg.is_finite()
+        ));
+
+        // Second incremental evaluation should hit cache and preserve diagnostics.
+        evaluate_graph_incremental(&g, &BTreeMap::new(), &BTreeMap::new(), &mut results);
+        assert!(results.changed_nodes.is_empty());
+        assert_eq!(results.diagnostics.get(&phase), first_diag.as_ref());
     }
 }
