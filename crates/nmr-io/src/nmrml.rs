@@ -7,11 +7,25 @@ use quick_xml::events::Event;
 use std::collections::BTreeMap;
 
 /// Parse an open standard `nmrML` XML document containing `<fidData>` or `<spectrumDataArray>`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "Legacy nmrML XML parser; remove once XML traversal and array decoding are split"
-)]
 pub fn load_nmrml_str(filename: &str, xml: &str) -> Result<Signal1D> {
+    let scan = scan_nmrml_xml(xml)?;
+    decode_nmrml_payload(scan, filename)
+}
+
+struct NmrMlScan {
+    byte_format: String,
+    encoded_text: String,
+    is_frequency: bool,
+    compressed: bool,
+    sf_mhz: f64,
+    sw_hz: f64,
+    nucleus: String,
+    num_scans: usize,
+    group_delay: Option<f64>,
+    vendor_params: BTreeMap<String, String>,
+}
+
+fn scan_nmrml_xml(xml: &str) -> Result<NmrMlScan> {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut in_fid_data = false;
@@ -131,46 +145,62 @@ pub fn load_nmrml_str(filename: &str, xml: &str) -> Result<Signal1D> {
     }
 
     if encoded_text.is_empty() {
-        return Err(NmrIoError::Malformed {
-            format: "nmrML",
-            detail: "No <fidData> or <spectrumDataArray> payload found".to_string(),
-        });
+        return Err(malformed(
+            "No <fidData> or <spectrumDataArray> payload found",
+        ));
     }
 
-    let clean_b64: String = encoded_text
+    Ok(NmrMlScan {
+        byte_format,
+        encoded_text,
+        is_frequency,
+        compressed,
+        sf_mhz,
+        sw_hz,
+        nucleus,
+        num_scans,
+        group_delay,
+        vendor_params,
+    })
+}
+
+fn decode_nmrml_payload(scan: NmrMlScan, filename: &str) -> Result<Signal1D> {
+    let clean_b64: String = scan
+        .encoded_text
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
     let raw = BASE64
         .decode(clean_b64)
-        .map_err(|e| NmrIoError::Malformed {
-            format: "nmrML",
-            detail: format!("Invalid base64 payload: {e}"),
-        })?;
+        .map_err(|e| malformed(format!("Invalid base64 payload: {e}")))?;
 
-    let raw = if compressed { inflate_zlib(&raw)? } else { raw };
-    let data = decode_samples(&raw, &byte_format, !is_frequency)?;
+    let raw = if scan.compressed {
+        inflate_zlib(&raw)?
+    } else {
+        raw
+    };
+    let data = decode_samples(&raw, &scan.byte_format, !scan.is_frequency)?;
 
     let meta = AcquisitionParams {
         title: filename.to_string(),
         format: NmrFormat::NmrMl,
         axis: AxisMeta {
-            nucleus,
-            spectrometer_freq_mhz: sf_mhz,
-            spectral_width_hz: sw_hz,
+            nucleus: scan.nucleus,
+            spectrometer_freq_mhz: scan.sf_mhz,
+            spectral_width_hz: scan.sw_hz,
             offset_ppm: None,
             carrier_ppm: 5.0,
         },
         indirect_axis: None,
-        group_delay,
-        num_scans,
-        vendor_params,
+        group_delay: scan.group_delay,
+        num_scans: scan.num_scans,
+        vendor_params: scan.vendor_params,
         ..Default::default()
     };
 
     Ok(Signal1D::new(
         data,
-        if is_frequency {
+        if scan.is_frequency {
             Domain::Frequency
         } else {
             Domain::Time

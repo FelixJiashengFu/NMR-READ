@@ -107,22 +107,46 @@ fn read_fdata_str(bytes: &[u8], start_idx: usize, count_floats: usize) -> String
 }
 
 /// Load a 1D or 2D NMRPipe binary buffer (`.fid`, `.ft1`, `.ft2`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "Legacy NMRPipe binary loader; remove once 1D and 2D decoding paths are split"
-)]
 pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset> {
-    let (endian, fdata) = detect_pipe_endian(bytes).ok_or_else(|| NmrIoError::Malformed {
+    let hdr = validate_pipe_header(bytes)?;
+    let meta = build_pipe_meta(filename, bytes, &hdr)?;
+    let vals = decode_pipe_payload(&bytes[FDATA_BYTES..], hdr.endian)?;
+    if hdr.ndim == 1 {
+        unpack_pipe_1d(vals, &hdr, meta)
+    } else {
+        unpack_pipe_2d(vals, &hdr, meta)
+    }
+}
+
+struct PipeHeader {
+    endian: Endian,
+    fdata: [f32; FDATA_FLOATS],
+    ndim: usize,
+    size: usize,
+    specnum: usize,
+    f2_quad_real_only: bool,
+    f1_quad_real_only: bool,
+    transposed: bool,
+    f2_ft: bool,
+    f1_ft: bool,
+}
+
+fn pipe_malformed(detail: impl Into<String>) -> NmrIoError {
+    NmrIoError::Malformed {
         format: "NMRPipe",
-        detail: "Invalid or unsupported 2048-byte fdata header".to_string(),
-    })?;
+        detail: detail.into(),
+    }
+}
+
+fn validate_pipe_header(bytes: &[u8]) -> Result<PipeHeader> {
+    let (endian, fdata) = detect_pipe_endian(bytes)
+        .ok_or_else(|| pipe_malformed("Invalid or unsupported 2048-byte fdata header"))?;
 
     let ndim = fdata[IDX_FDDIMCOUNT].round() as usize;
     if ndim > 2 || fdata[IDX_FDSIZE].fract() != 0.0 {
-        return Err(NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: "Expected a 1D or 2D dataset with an integer FDSIZE".into(),
-        });
+        return Err(pipe_malformed(
+            "Expected a 1D or 2D dataset with an integer FDSIZE",
+        ));
     }
     let size = fdata[IDX_FDSIZE] as usize;
     let f2_quad_real_only = fdata[IDX_FDF2QUADFLAG] == 1.0;
@@ -133,10 +157,9 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
 
     let specnum = fdata[IDX_FDSPECNUM] as usize;
     if ndim == 2 && (specnum == 0 || fdata[IDX_FDSPECNUM].fract() != 0.0) {
-        return Err(NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: "Expected positive integer FDSPECNUM for 2D data".into(),
-        });
+        return Err(pipe_malformed(
+            "Expected positive integer FDSPECNUM for 2D data",
+        ));
     }
     // Standard physical axis order is F2,F1; legacy writers left the order entries zero.
     let order = &fdata[IDX_FDDIMORDER1..IDX_FDDIMORDER1 + 2];
@@ -144,10 +167,9 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
     if (ndim == 1 && (transposed || (order[0] != 0.0 && order[0] != 2.0)))
         || (ndim == 2 && order != [0.0, 0.0] && order != expected_order)
     {
-        return Err(NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: "Unsupported dimension order in fdata header".into(),
-        });
+        return Err(pipe_malformed(
+            "Unsupported dimension order in fdata header",
+        ));
     }
     if ndim == 2
         && !(if transposed {
@@ -156,14 +178,27 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
             f1_quad_real_only
         })
     {
-        return Err(NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail:
-                "Interleaved indirect quadrature cannot be represented by a single complex matrix"
-                    .into(),
-        });
+        return Err(pipe_malformed(
+            "Interleaved indirect quadrature cannot be represented by a single complex matrix",
+        ));
     }
 
+    Ok(PipeHeader {
+        endian,
+        fdata,
+        ndim,
+        size,
+        specnum,
+        f2_quad_real_only,
+        f1_quad_real_only,
+        transposed,
+        f2_ft,
+        f1_ft,
+    })
+}
+
+fn build_pipe_meta(filename: &str, bytes: &[u8], hdr: &PipeHeader) -> Result<AcquisitionParams> {
+    let fdata = &hdr.fdata;
     let sf2 = fdata[IDX_FDF2OBS] as f64;
     let sw2 = fdata[IDX_FDF2SW] as f64;
     if !sf2.is_finite()
@@ -173,25 +208,30 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         || !fdata[IDX_FDF2CAR].is_finite()
         || !fdata[IDX_FDF2ORIG].is_finite()
     {
-        return Err(NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: "F2 requires finite OBS, SW, CAR and ORIG with positive OBS and SW.".into(),
-        });
+        return Err(pipe_malformed(
+            "F2 requires finite OBS, SW, CAR and ORIG with positive OBS and SW.",
+        ));
     }
     let car2 = fdata[IDX_FDF2CAR] as f64;
     let orig2 = fdata[IDX_FDF2ORIG] as f64;
     // ORIG is always a real coordinate (last sampled Hz); 0 is legitimate
     // (last sample at 0 ppm) and must not fall back to the carrier guess.
-    let n2 = if transposed { specnum } else { size };
-    let offset2_ppm = f2_ft.then(|| pipe_first_sample_ppm(orig2, sw2, sf2, n2));
+    let n2 = if hdr.transposed {
+        hdr.specnum
+    } else {
+        hdr.size
+    };
+    let offset2_ppm = hdr
+        .f2_ft
+        .then(|| pipe_first_sample_ppm(orig2, sw2, sf2, n2));
 
     let f2_label = read_fdata_str(bytes, IDX_FDF2LABEL, 2);
     let f1_label = read_fdata_str(bytes, IDX_FDF1LABEL, 2);
     let title = read_fdata_str(bytes, IDX_FDTITLE, 15);
 
     let mut vendor_params = BTreeMap::new();
-    vendor_params.insert("FDDIMCOUNT".into(), ndim.to_string());
-    vendor_params.insert("FDSIZE".into(), size.to_string());
+    vendor_params.insert("FDDIMCOUNT".into(), hdr.ndim.to_string());
+    vendor_params.insert("FDSIZE".into(), hdr.size.to_string());
     vendor_params.insert("FDF2SW".into(), sw2.to_string());
     vendor_params.insert("FDF2OBS".into(), sf2.to_string());
 
@@ -204,17 +244,15 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
     ] {
         vendor_params.insert(label.into(), fdata[index].to_string());
     }
-    let indirect_axis = if ndim >= 2 {
+    let indirect_axis = if hdr.ndim >= 2 {
         if !fdata[IDX_FDF1OBS].is_finite()
             || !fdata[IDX_FDF1SW].is_finite()
             || !fdata[IDX_FDF1ORIG].is_finite()
             || !fdata[IDX_FDF1CAR].is_finite()
-            || ((transposed || f1_ft) && (fdata[IDX_FDF1SW] <= 0.0 || fdata[IDX_FDF1OBS] <= 0.0))
+            || ((hdr.transposed || hdr.f1_ft)
+                && (fdata[IDX_FDF1SW] <= 0.0 || fdata[IDX_FDF1OBS] <= 0.0))
         {
-            return Err(NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: "F1 has invalid frequency calibration.".into(),
-            });
+            return Err(pipe_malformed("F1 has invalid frequency calibration."));
         }
         let sf1 = if fdata[IDX_FDF1OBS] > 0.0 {
             fdata[IDX_FDF1OBS] as f64
@@ -229,7 +267,11 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         let orig1 = fdata[IDX_FDF1ORIG] as f64;
         // Indirect point count is the stored spectrum count for the common
         // real-F1 case; same ORIG = last sampled Hz convention as F2.
-        let n1 = if transposed { size } else { specnum };
+        let n1 = if hdr.transposed {
+            hdr.size
+        } else {
+            hdr.specnum
+        };
         let first1_ppm = pipe_first_sample_ppm(orig1, sw1, sf1, n1);
         let car1 = fdata[IDX_FDF1CAR] as f64;
         Some(AxisMeta {
@@ -240,7 +282,7 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
             },
             spectrometer_freq_mhz: sf1,
             spectral_width_hz: sw1,
-            offset_ppm: f1_ft.then_some(first1_ppm),
+            offset_ppm: hdr.f1_ft.then_some(first1_ppm),
             carrier_ppm: car1,
         })
     } else {
@@ -272,20 +314,21 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
         ..Default::default()
     };
 
-    if transposed && let Some(indirect) = &mut meta.indirect_axis {
+    if hdr.transposed
+        && let Some(indirect) = &mut meta.indirect_axis
+    {
         std::mem::swap(&mut meta.axis, indirect);
     }
 
-    // Read all remaining float32 values after 2048-byte header
-    let payload = &bytes[FDATA_BYTES..];
+    Ok(meta)
+}
+
+fn decode_pipe_payload(payload: &[u8], endian: Endian) -> Result<Vec<f64>> {
     if !payload.len().is_multiple_of(4) {
-        return Err(NmrIoError::Malformed {
-            format: "NMRPipe",
-            detail: format!(
-                "Data payload length {} is not a multiple of 4 bytes (truncated float32)",
-                payload.len()
-            ),
-        });
+        return Err(pipe_malformed(format!(
+            "Data payload length {} is not a multiple of 4 bytes (truncated float32)",
+            payload.len()
+        )));
     }
     let n_floats = payload.len() / 4;
     let mut vals = Vec::with_capacity(n_floats);
@@ -296,116 +339,114 @@ pub fn load_nmrpipe_bytes(filename: &str, bytes: &[u8]) -> Result<LoadedDataset>
             Endian::Big => f32::from_be_bytes(b),
         };
         if !v.is_finite() {
-            return Err(NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: "Non-finite intensity value in NMRPipe payload".to_string(),
-            });
+            return Err(pipe_malformed(
+                "Non-finite intensity value in NMRPipe payload",
+            ));
         }
         vals.push(v as f64);
     }
+    Ok(vals)
+}
 
-    if ndim == 1 {
-        let domain = if f2_ft {
+fn unpack_pipe_1d(
+    vals: Vec<f64>,
+    hdr: &PipeHeader,
+    meta: AcquisitionParams,
+) -> Result<LoadedDataset> {
+    let domain = if hdr.f2_ft {
+        Domain::Frequency
+    } else {
+        Domain::Time
+    };
+    let multi = if hdr.f2_quad_real_only { 1 } else { 2 };
+    let expected = hdr
+        .size
+        .checked_mul(multi)
+        .ok_or_else(|| pipe_malformed("FDSIZE overflow computing expected 1D payload length"))?;
+    if vals.len() != expected {
+        return Err(pipe_malformed(format!(
+            "1D payload has {} floats but header FDSIZE={} with {} float(s) per point requires {expected}; refusing to pad, truncate or reinterpret a partial block",
+            vals.len(),
+            hdr.size,
+            multi
+        )));
+    }
+    let data: Vec<Complex64> = if hdr.f2_quad_real_only {
+        vals.into_iter().map(|r| Complex64::new(r, 0.0)).collect()
+    } else {
+        // NMRPipe unappended format: [Re_0..Re_{N-1}, Im_0..Im_{N-1}]
+        (0..hdr.size)
+            .map(|i| Complex64::new(vals[i], vals[hdr.size + i]))
+            .collect()
+    };
+    Ok(LoadedDataset::D1(Signal1D::new(data, domain, meta)))
+}
+
+fn unpack_pipe_2d(
+    vals: Vec<f64>,
+    hdr: &PipeHeader,
+    meta: AcquisitionParams,
+) -> Result<LoadedDataset> {
+    let is_real_only =
+        (hdr.transposed && hdr.f1_quad_real_only) || (!hdr.transposed && hdr.f2_quad_real_only);
+    let multi = if is_real_only { 1 } else { 2 };
+    let stride = hdr
+        .size
+        .checked_mul(multi)
+        .ok_or_else(|| pipe_malformed("FDSIZE overflow computing 2D row stride"))?;
+    if stride == 0 || !vals.len().is_multiple_of(stride) {
+        return Err(pipe_malformed(format!(
+            "2D payload has {} floats, not a whole number of rows of {stride} floats (FDSIZE={}); refusing to pad a partial row with zeros",
+            vals.len(),
+            hdr.size
+        )));
+    }
+    let actual_rows = vals.len() / stride;
+    if actual_rows == 0 {
+        return Err(pipe_malformed("2D payload contains no data rows"));
+    }
+    if actual_rows != hdr.specnum {
+        return Err(pipe_malformed(format!(
+            "Header FDSPECNUM={} stored rows but payload holds {actual_rows} complete rows",
+            hdr.specnum
+        )));
+    }
+    let mut data = Vec::with_capacity(actual_rows * hdr.size);
+    for r in 0..actual_rows {
+        let row_slice = &vals[r * stride..((r + 1) * stride).min(vals.len())];
+        if is_real_only {
+            for &re in row_slice.iter().take(hdr.size) {
+                data.push(Complex64::new(re, 0.0));
+            }
+        } else {
+            for c in 0..hdr.size {
+                let re = row_slice.get(c).copied().unwrap_or(0.0);
+                let im = row_slice.get(hdr.size + c).copied().unwrap_or(0.0);
+                data.push(Complex64::new(re, im));
+            }
+        }
+    }
+    let (stored_direct_ft, stored_indirect_ft) = if hdr.transposed {
+        (hdr.f1_ft, hdr.f2_ft)
+    } else {
+        (hdr.f2_ft, hdr.f1_ft)
+    };
+    Ok(LoadedDataset::D2(Signal2D::new(
+        actual_rows,
+        hdr.size,
+        data,
+        if stored_direct_ft {
             Domain::Frequency
         } else {
             Domain::Time
-        };
-        let multi = if f2_quad_real_only { 1 } else { 2 };
-        let expected = size
-            .checked_mul(multi)
-            .ok_or_else(|| NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: "FDSIZE overflow computing expected 1D payload length".to_string(),
-            })?;
-        if vals.len() != expected {
-            return Err(NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: format!(
-                    "1D payload has {} floats but header FDSIZE={size} with {} float(s) per point requires {expected}; refusing to pad, truncate or reinterpret a partial block",
-                    vals.len(),
-                    multi
-                ),
-            });
-        }
-        let data: Vec<Complex64> = if f2_quad_real_only {
-            vals.into_iter().map(|r| Complex64::new(r, 0.0)).collect()
+        },
+        if stored_indirect_ft {
+            Domain::Frequency
         } else {
-            // NMRPipe unappended format: [Re_0..Re_{N-1}, Im_0..Im_{N-1}]
-            (0..size)
-                .map(|i| Complex64::new(vals[i], vals[size + i]))
-                .collect()
-        };
-        Ok(LoadedDataset::D1(Signal1D::new(data, domain, meta)))
-    } else {
-        let is_real_only = (transposed && f1_quad_real_only) || (!transposed && f2_quad_real_only);
-        let multi = if is_real_only { 1 } else { 2 };
-        let stride = size
-            .checked_mul(multi)
-            .ok_or_else(|| NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: "FDSIZE overflow computing 2D row stride".to_string(),
-            })?;
-        if stride == 0 || vals.len() % stride != 0 {
-            return Err(NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: format!(
-                    "2D payload has {} floats, not a whole number of rows of {stride} floats (FDSIZE={size}); refusing to pad a partial row with zeros",
-                    vals.len()
-                ),
-            });
-        }
-        let actual_rows = vals.len() / stride;
-        if actual_rows == 0 {
-            return Err(NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: "2D payload contains no data rows".to_string(),
-            });
-        }
-        if actual_rows != specnum {
-            return Err(NmrIoError::Malformed {
-                format: "NMRPipe",
-                detail: format!(
-                    "Header FDSPECNUM={specnum} stored rows but payload holds {actual_rows} complete rows"
-                ),
-            });
-        }
-        let mut data = Vec::with_capacity(actual_rows * size);
-        for r in 0..actual_rows {
-            let row_slice = &vals[r * stride..((r + 1) * stride).min(vals.len())];
-            if is_real_only {
-                for &re in row_slice.iter().take(size) {
-                    data.push(Complex64::new(re, 0.0));
-                }
-            } else {
-                for c in 0..size {
-                    let re = row_slice.get(c).copied().unwrap_or(0.0);
-                    let im = row_slice.get(size + c).copied().unwrap_or(0.0);
-                    data.push(Complex64::new(re, im));
-                }
-            }
-        }
-        let (stored_direct_ft, stored_indirect_ft) = if transposed {
-            (f1_ft, f2_ft)
-        } else {
-            (f2_ft, f1_ft)
-        };
-        Ok(LoadedDataset::D2(Signal2D::new(
-            actual_rows,
-            size,
-            data,
-            if stored_direct_ft {
-                Domain::Frequency
-            } else {
-                Domain::Time
-            },
-            if stored_indirect_ft {
-                Domain::Frequency
-            } else {
-                Domain::Time
-            },
-            meta,
-        )))
-    }
+            Domain::Time
+        },
+        meta,
+    )))
 }
 
 // CENTER is the one-based carrier point. A cropped spectrum can have a

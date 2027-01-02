@@ -343,7 +343,9 @@ def verify_03_cosy_2d_fft() -> None:
 # 4. Bruker Digital Filter Table & Fractional Group Delay
 # ---------------------------------------------------------------------------
 def verify_04_bruker_group_delay() -> None:
-    bruker_src = (ROOT / "crates" / "nmr-io" / "src" / "bruker.rs").read_text(encoding="utf-8")
+    bruker_src = (
+        ROOT / "crates" / "nmr-io" / "src" / "bruker" / "group_delay.rs"
+    ).read_text(encoding="utf-8")
     entries = re.findall(r"\((\d+),\s*(\d+)\)\s*=>\s*([\d.]+)", bruker_src)
     vals = [float(v) for _, _, v in entries]
 

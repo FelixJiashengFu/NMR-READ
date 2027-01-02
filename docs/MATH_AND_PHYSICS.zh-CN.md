@@ -143,7 +143,7 @@ k - N, & N/2 < k < N,
 s_{\mathrm{clean}}[n] = \frac{1}{N}\sum_{k=0}^{N-1} \widehat{X}[k]\,e^{+i 2\pi k n / N}.
 ```
 
-第 4 项检验完整解析 [`crates/nmr-io/src/bruker.rs`](../crates/nmr-io/src/bruker.rs) 中内置的全部 **75** 组 `(DSPFVS, DECIM)` 固件参数表，并验证分数延迟 `GRPDLY = 67.98` 还原残差仅 **`2.35e-16`**。对于 Bruker 预处理文件（`pdata/1/1r`, `1i`），则按 `2.0_f64.powi(nc_proc)` 精确还原 `NC_proc` 二的幂缩放。
+第 4 项检验完整解析 [`crates/nmr-io/src/bruker/group_delay.rs`](../crates/nmr-io/src/bruker/group_delay.rs) 中内置的全部 **75** 组 `(DSPFVS, DECIM)` 固件参数表，并验证分数延迟 `GRPDLY = 67.98` 还原残差仅 **`2.35e-16`**。对于 Bruker 预处理文件（`pdata/1/1r`, `1i`），则按 `2.0_f64.powi(nc_proc)` 精确还原 `NC_proc` 二的幂缩放。
 
 ---
 
@@ -687,7 +687,7 @@ P_x &= \frac{I_x}{I_{\mathrm{std}}}\,\frac{N_{\mathrm{std}}}{N_x}\,\frac{M_x}{M_
 | 编号 | 数学 / 物理定理 | 对应 Rust 源码 | 自动化核验与实测精度 |
 | :---: | :--- | :--- | :--- |
 | 1–3 | 旋转系 Bloch 方程、$`AX_n`$ Pascal 哈密顿量（9/13 极点）、2D COSY | `nmr-core/signal.rs`, `nmr-dsp/synthetic.rs` | `verify_math.py` #1–3 (`1.99e-11`, `0.00e+00`, `< 0.08 ppm`)；Rust #1 |
-| 4 | Bruker 75 组 `DSPFVS`/`DECIM` 固件表与傅里叶分数 `GRPDLY` 移相 | `nmr-io/bruker.rs`, `nmr-dsp/digital_filter.rs` | `verify_math.py` #4 (`2.35e-16`)；Rust #3 (`< 1e-11`) |
+| 4 | Bruker 75 组 `DSPFVS`/`DECIM` 固件表与傅里叶分数 `GRPDLY` 移相 | `nmr-io/bruker/group_delay.rs`, `nmr-dsp/digital_filter.rs` | `verify_math.py` #4 (`2.35e-16`)；Rust #3 (`< 1e-11`) |
 | 5–8 | Kramers–Kronig Hilbert 对、$`\frac{1}{2}\coth(z/2)`$ 半采样规则、酉 DFT | `nmr-dsp/fft.rs` | `verify_math.py` #5–8 (`4.93e-5`, 收敛阶 `2.002`, `2.24e-16`, `4.62e-14`)；Rust #2 |
 | 9–11 | Ernst 匹配滤波 Cauchy–Schwarz、GM 高斯化、Savitzky–Golay QR 法方程 | `nmr-dsp/apodization.rs` | `verify_math.py` #9–11 (`CS=1.0`, `5.55e-17`, `1.55e-12`)；Rust #4–5 |
 | 12 | 相位旋转负瓣规律与 ACME 最小熵全局极值 | `nmr-dsp/phase.rs` | `verify_math.py` #12 (负能量 `0.298 → 3e-5`)；Rust #6 |
