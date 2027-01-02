@@ -278,6 +278,7 @@ fn run_2d_trace_extraction_and_reference_headlessly() {
             observed: 1.2,
             target: 1.1,
             sf_mhz: Some(400.0),
+            carrier_ppm: None,
         },
     );
     let peaks = g.insert_node(

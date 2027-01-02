@@ -98,28 +98,8 @@ pub(crate) fn solve_whittaker_d2(w: &[f64], y: &[f64], lam: f64) -> Vec<f64> {
 ///
 /// Frequency-domain signals are returned unchanged.
 pub fn topspin_sine_bell(sig: &Signal1D, ssb: f64, power: f64) -> Signal1D {
-    let n = sig.len();
-    if n == 0 || sig.domain != Domain::Time {
-        return sig.clone();
-    }
-    let off = if ssb.is_finite() && ssb >= 2.0 {
-        (1.0 / ssb).clamp(0.0, 0.99)
-    } else {
-        0.0
-    };
-    let pow = if power.is_finite() {
-        power.clamp(0.5, 4.0)
-    } else {
-        1.0
-    };
-    let denom = (n - 1).max(1) as f64;
-    let mut out = sig.clone();
-    for (i, c) in out.data.iter_mut().enumerate() {
-        let frac = if n > 1 { i as f64 / denom } else { 0.0 };
-        let w = (PI * (off + (1.0 - off) * frac)).sin().max(0.0).powf(pow);
-        *c *= w;
-    }
-    out
+    let cfg = crate::apodization::ApodizationConfig::from_topspin_ssb(ssb, power);
+    crate::apodization::apply_apodization(sig, &cfg).0
 }
 
 /// Apply Traficante resolution-enhancement (`TRAF`, `snr_enhanced = false`) or

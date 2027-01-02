@@ -5,10 +5,32 @@ use nmr_core::{
 };
 use nmr_dsp::compare::NormMode;
 use nmr_dsp::{
-    ApodizationConfig, BaselineMethod, CadzowConfig, LpDirection, LpMethod, NusAlgorithm,
-    RootFixMode, SolventSuppressMethod, SyntheticPreset, ThresholdMode, WaveletConfig,
-    WaveletFamily, WindowType,
+    ApodizationConfig, BaselineMethod, CadzowConfig, LpDirection, LpMethod, LpOptions,
+    NusAlgorithm, RootFixMode, SolventSuppressMethod, SyntheticPreset, WaveletConfig,
 };
+
+/// Canonical default tail fraction for FID DC offset subtraction.
+pub const DEFAULT_DC_TAIL_FRACTION: f64 = 0.15;
+/// Canonical default Savitzky-Golay half-window width (samples).
+pub const DEFAULT_SG_HALF_WINDOW: usize = 4;
+/// Canonical default Savitzky-Golay polynomial order.
+pub const DEFAULT_SG_POLY_ORDER: usize = 3;
+/// Canonical default first-order phase optimization flag for auto-phase entropy.
+pub const DEFAULT_AUTO_PHASE_ALLOW_FIRST_ORDER: bool = true;
+/// Canonical default `log10(lambda)` for arPLS / airPLS baseline correction (`1e6`).
+pub const DEFAULT_BASELINE_LAMBDA_EXP: f64 = 6.0;
+/// Minimum valid `log10(lambda)` for arPLS / airPLS baseline correction (`1.0`).
+pub const BASELINE_LAMBDA_EXP_MIN: f64 = 0.0;
+/// Maximum valid `log10(lambda)` for arPLS / airPLS baseline correction (`1e15`).
+pub const BASELINE_LAMBDA_EXP_MAX: f64 = 15.0;
+/// Canonical default polynomial / Bernstein degree for baseline correction.
+pub const DEFAULT_BASELINE_POLY_DEGREE: usize = 5;
+/// Canonical default SNR threshold for 1D peak picking.
+pub const DEFAULT_PEAK_SNR: f64 = 5.0;
+/// Canonical default minimum separation (in samples) for 1D peak picking.
+pub const DEFAULT_PEAK_GAP: usize = 4;
+/// Canonical default solvent search half-window (ppm) for auto-referencing.
+pub const DEFAULT_AUTO_REF_WINDOW_PPM: f64 = 0.5;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -522,6 +544,8 @@ pub enum NmrNode {
         observed: f64,
         target: f64,
         sf_mhz: Option<f64>,
+        #[serde(default)]
+        carrier_ppm: Option<f64>,
     },
     Trace2D {
         axis: nmr_dsp::plane::Axis,
@@ -742,15 +766,60 @@ impl NmrNode {
                 method: BaselineMethod::ArPls | BaselineMethod::AirPls,
                 lambda_exp,
                 ..
-            } if !lambda_exp.is_finite() || !(0.0..=15.0).contains(lambda_exp) => Some(format!(
-                "Invalid parameters: log10(lambda) is {lambda_exp} (must be finite and within 0..=15)"
-            )),
+            } if !lambda_exp.is_finite()
+                || !(BASELINE_LAMBDA_EXP_MIN..=BASELINE_LAMBDA_EXP_MAX).contains(lambda_exp) =>
+            {
+                Some(format!(
+                    "Invalid parameters: log10(lambda) is {lambda_exp} (must be finite and within {BASELINE_LAMBDA_EXP_MIN}..={BASELINE_LAMBDA_EXP_MAX})"
+                ))
+            }
             NmrNode::BaselineCorrect {
                 method: BaselineMethod::Polynomial | BaselineMethod::Bernstein,
                 poly_degree,
                 ..
             } if *poly_degree == 0 => {
                 Some("Invalid parameters: polynomial degree is 0 (must be >= 1)".into())
+            }
+            NmrNode::ZeroFill {
+                multiplier,
+                target_len,
+            } if *multiplier == 0 || *target_len == Some(0) => Some(
+                "Invalid parameters: zero-fill multiplier and target_len must be >= 1".into(),
+            ),
+            NmrNode::WaveletDenoise { config }
+                if !config.threshold_scale.is_finite() || config.threshold_scale < 0.0 =>
+            {
+                Some("Invalid parameters: wavelet threshold_scale must be finite and >= 0".into())
+            }
+            NmrNode::CadzowDenoise { config } if config.rank == 0 || config.iterations == 0 => {
+                Some("Invalid parameters: Cadzow rank and iterations must be >= 1".into())
+            }
+            NmrNode::SavitzkyGolay { half_window, .. } if *half_window == 0 => {
+                Some("Invalid parameters: Savitzky-Golay half_window must be >= 1".into())
+            }
+            NmrNode::PhaseCorrect {
+                phi0_deg,
+                phi1_deg,
+                pivot_frac,
+                ..
+            } if !phi0_deg.is_finite() || !phi1_deg.is_finite() || !pivot_frac.is_finite() => {
+                Some("Invalid parameters: phase correction parameters must be finite".into())
+            }
+            NmrNode::Reference1D {
+                observed,
+                target,
+                sf_mhz,
+                carrier_ppm,
+            } => validate_reference_1d(*observed, *target, *sf_mhz, *carrier_ppm),
+            NmrNode::PeakPick {
+                snr_threshold,
+                min_separation_pts,
+                ..
+            } if !snr_threshold.is_finite() || *snr_threshold < 1.0 || *min_separation_pts == 0 => {
+                Some(
+                    "Invalid parameters: peak picking requires finite SNR >= 1.0 and min_separation_pts >= 1"
+                        .into(),
+                )
             }
             NmrNode::Fft2D {
                 f2_p0_deg,
@@ -867,17 +936,13 @@ impl NmrNode {
 
     pub fn default_dc_offset() -> Self {
         Self::DcOffset {
-            tail_fraction: 0.15,
+            tail_fraction: DEFAULT_DC_TAIL_FRACTION,
         }
     }
 
     pub fn default_apodization() -> Self {
         Self::Apodization {
-            config: ApodizationConfig {
-                window: WindowType::Exponential,
-                lb_hz: 0.8,
-                ..Default::default()
-            },
+            config: ApodizationConfig::default(),
         }
     }
 
@@ -889,13 +954,14 @@ impl NmrNode {
     }
 
     pub fn default_linear_prediction() -> Self {
+        let defaults = LpOptions::default();
         Self::LinearPrediction {
-            method: LpMethod::Burg,
-            direction: LpDirection::Forward,
-            order: 16,
-            predict_points: 64,
-            root_fix: RootFixMode::Reflect,
-            replace_initial: true,
+            method: defaults.method,
+            direction: defaults.direction,
+            order: defaults.order,
+            predict_points: defaults.predict_points,
+            root_fix: defaults.root_fix,
+            replace_initial: defaults.replace_initial,
         }
     }
 
@@ -907,29 +973,20 @@ impl NmrNode {
 
     pub fn default_wavelet() -> Self {
         Self::WaveletDenoise {
-            config: WaveletConfig {
-                family: WaveletFamily::Sym4,
-                levels: 4,
-                mode: ThresholdMode::Soft,
-                threshold_scale: 1.0,
-            },
+            config: WaveletConfig::default(),
         }
     }
 
     pub fn default_cadzow() -> Self {
         Self::CadzowDenoise {
-            config: CadzowConfig {
-                rank: 16,
-                iterations: 2,
-                pencil_fraction: 0.4,
-            },
+            config: CadzowConfig::default(),
         }
     }
 
     pub fn default_savitzky_golay() -> Self {
         Self::SavitzkyGolay {
-            half_window: 4,
-            poly_order: 2,
+            half_window: DEFAULT_SG_HALF_WINDOW,
+            poly_order: DEFAULT_SG_POLY_ORDER,
         }
     }
 
@@ -964,22 +1021,22 @@ impl NmrNode {
             phi1_deg: 0.0,
             pivot_frac: 0.5,
             auto_entropy: true,
-            allow_first_order: false,
+            allow_first_order: DEFAULT_AUTO_PHASE_ALLOW_FIRST_ORDER,
         }
     }
 
     pub fn default_baseline_correct() -> Self {
         Self::BaselineCorrect {
             method: BaselineMethod::ArPls,
-            lambda_exp: 6.0,
-            poly_degree: 3,
+            lambda_exp: DEFAULT_BASELINE_LAMBDA_EXP,
+            poly_degree: DEFAULT_BASELINE_POLY_DEGREE,
         }
     }
 
     pub fn default_auto_reference_1d() -> Self {
         Self::AutoReference1D {
             solvent: "CDCl3".into(),
-            search_window_ppm: 0.5,
+            search_window_ppm: DEFAULT_AUTO_REF_WINDOW_PPM,
         }
     }
 
@@ -1002,6 +1059,7 @@ impl NmrNode {
             observed: 0.0,
             target: 0.0,
             sf_mhz: None,
+            carrier_ppm: None,
         }
     }
 
@@ -1015,8 +1073,8 @@ impl NmrNode {
 
     pub fn default_peak_pick() -> Self {
         Self::PeakPick {
-            snr_threshold: 6.0,
-            min_separation_pts: 4,
+            snr_threshold: DEFAULT_PEAK_SNR,
+            min_separation_pts: DEFAULT_PEAK_GAP,
             use_magnitude: false,
         }
     }
@@ -1184,6 +1242,25 @@ fn validate_solvent_suppress(method: &SolventSuppressMethod) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn validate_reference_1d(
+    observed: f64,
+    target: f64,
+    sf_mhz: Option<f64>,
+    carrier_ppm: Option<f64>,
+) -> Option<String> {
+    if !observed.is_finite()
+        || !target.is_finite()
+        || sf_mhz.is_some_and(|v| !v.is_finite() || v <= 0.0)
+        || carrier_ppm.is_some_and(|v| !v.is_finite())
+    {
+        return Some(
+            "Invalid parameters: reference shifts and carrier_ppm must be finite, and sf_mhz must be finite and > 0"
+                .into(),
+        );
+    }
+    None
 }
 
 fn validate_auto_ref(solvent: &str, search_window_ppm: f64) -> Option<String> {

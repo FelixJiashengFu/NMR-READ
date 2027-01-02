@@ -1,5 +1,5 @@
-use super::EvalResults;
 use super::topo::IncomingWires;
+use super::{EvalResults, NodeDiagnostic};
 use crate::graph::NodeId;
 use crate::nodes::{IntensityScale, NmrNode, NodeOutput, Plot2DMode, SyntheticPseudo2DKind};
 use nmr_core::{
@@ -21,9 +21,9 @@ use nmr_dsp::{
     apply_apodization, auto_phase_entropy, cadzow_denoise, dc_offset_correction, fft_1d, fft_2d,
     fft_2d_phase_sensitive, generate_synthetic_2d_cosy, generate_synthetic_2d_quadrature,
     generate_synthetic_fid, generate_synthetic_states_tppi_2d, hilbert_reconstruct,
-    hilbert_reconstruct_exact, ifft_1d, linear_predict_1d, phase_correct, phase_correct_4quad,
-    pick_peaks, reconstruct_nus_2d, remove_digital_filter, savitzky_golay_smooth,
-    subtract_baseline, suppress_solvent, wavelet_denoise, zero_fill,
+    hilbert_reconstruct_2d, hilbert_reconstruct_exact, ifft_1d, linear_predict_1d, phase_correct,
+    phase_correct_4quad, pick_peaks, reconstruct_nus_2d, remove_digital_filter,
+    savitzky_golay_smooth, subtract_baseline, suppress_solvent, wavelet_denoise, zero_fill,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -233,16 +233,15 @@ pub(super) fn execute_node(
             pivot_frac,
             auto_entropy,
             allow_first_order,
-        } => map_in_d1(node_id, ctx, |s| {
-            exec_phase_correct(
-                s,
-                *phi0_deg,
-                *phi1_deg,
-                *pivot_frac,
-                *auto_entropy,
-                *allow_first_order,
-            )
-        }),
+        } => exec_phase_correct(
+            node_id,
+            *phi0_deg,
+            *phi1_deg,
+            *pivot_frac,
+            *auto_entropy,
+            *allow_first_order,
+            ctx,
+        ),
         NmrNode::BaselineCorrect {
             method,
             lambda_exp,
@@ -275,7 +274,8 @@ pub(super) fn execute_node(
             observed,
             target,
             sf_mhz,
-        } => exec_reference_1d(node_id, *observed, *target, *sf_mhz, ctx),
+            carrier_ppm,
+        } => exec_reference_1d(node_id, *observed, *target, *sf_mhz, *carrier_ppm, ctx),
         NmrNode::Trace2D {
             axis,
             fixed_ppm,
@@ -494,19 +494,31 @@ fn exec_nus_reconstruct(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_phase_correct(
-    signal: &Signal1D,
+    node_id: NodeId,
     phi0_deg: f64,
     phi1_deg: f64,
     pivot_frac: f64,
     auto_entropy: bool,
     allow_first_order: bool,
-) -> Signal1D {
-    if auto_entropy {
-        auto_phase_entropy(signal, allow_first_order).0
+    ctx: &mut ExecContext<'_>,
+) -> Option<NodeOutput> {
+    let signal = get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0)?;
+    let out = if auto_entropy {
+        let (phased, p0, p1) = auto_phase_entropy(&signal, allow_first_order);
+        ctx.results.diagnostics.insert(
+            node_id,
+            NodeDiagnostic::AutoPhase {
+                phi0_deg: p0,
+                phi1_deg: p1,
+            },
+        );
+        phased
     } else {
-        phase_correct(signal, phi0_deg, phi1_deg, pivot_frac)
-    }
+        phase_correct(&signal, phi0_deg, phi1_deg, pivot_frac)
+    };
+    Some(NodeOutput::D1(Arc::new(out)))
 }
 
 fn exec_baseline_correct(
@@ -549,9 +561,25 @@ fn exec_auto_reference(
             .insert(node_id, format!("Unrecognized solvent '{solvent}'"));
         return None;
     };
-    try_map_in_d1(node_id, ctx, |s| {
-        auto_reference_solvent(s, sid, search_window_ppm).map(|(sig, _)| sig)
-    })
+    let s = get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0)?;
+    match auto_reference_solvent(&s, sid, search_window_ppm) {
+        Ok((sig, info)) => {
+            ctx.results.diagnostics.insert(
+                node_id,
+                NodeDiagnostic::AutoReference {
+                    solvent: sid.display_name().to_string(),
+                    observed_ppm: info.observed_ppm,
+                    target_ppm: info.target_ppm,
+                    delta_ppm: info.delta_ppm,
+                },
+            );
+            Some(NodeOutput::D1(Arc::new(sig)))
+        }
+        Err(e) => {
+            ctx.results.errors.insert(node_id, e);
+            None
+        }
+    }
 }
 
 fn exec_fft_2d(
@@ -569,30 +597,52 @@ fn exec_fft_2d(
         .unwrap_or(s.meta.quadrature_mode);
     let has_phase = phases.iter().any(|&p| p != 0.0);
     let has_zf = zero_fills[0] > 1 || zero_fills[1] > 1;
-    let use_phase_sensitive = transform_f1
+    let both_time = s.f1_domain == Domain::Time && s.f2_domain == Domain::Time;
+    let any_time = s.f1_domain == Domain::Time || s.f2_domain == Domain::Time;
+    let use_phase_sensitive = both_time
+        && transform_f1
         && (effective_quad != QuadratureMode::Undefined || has_phase || has_zf || remove_df_f2);
 
-    if !use_phase_sensitive {
-        return Some(NodeOutput::D2(Arc::new(fft_2d(&s, transform_f1))));
+    if use_phase_sensitive {
+        let opts = Fft2DPhaseOptions {
+            f2_zero_fill_factor: zero_fills[0].max(1),
+            f1_zero_fill_factor: zero_fills[1].max(1),
+            quadrature_mode: effective_quad,
+            remove_digital_filter_f2: remove_df_f2,
+            ..Fft2DPhaseOptions::default()
+        };
+        return match fft_2d_phase_sensitive(&s, &opts) {
+            Ok(hc) => {
+                let phased =
+                    phase_correct_4quad(&hc, phases[0], phases[1], 0.5, phases[2], phases[3], 0.5);
+                Some(NodeOutput::D2(Arc::new(phased)))
+            }
+            Err(e) => {
+                ctx.results.errors.insert(node_id, e);
+                None
+            }
+        };
     }
 
-    let opts = Fft2DPhaseOptions {
-        f2_zero_fill_factor: zero_fills[0].max(1),
-        f1_zero_fill_factor: zero_fills[1].max(1),
-        quadrature_mode: effective_quad,
-        remove_digital_filter_f2: remove_df_f2,
-        ..Fft2DPhaseOptions::default()
+    let transformed = if any_time {
+        fft_2d(&s, transform_f1)
+    } else {
+        (*s).clone()
     };
-    match fft_2d_phase_sensitive(&s, &opts) {
-        Ok(hc) => {
-            let phased =
-                phase_correct_4quad(&hc, phases[0], phases[1], 0.5, phases[2], phases[3], 0.5);
-            Some(NodeOutput::D2(Arc::new(phased)))
+    if has_phase {
+        match hilbert_reconstruct_2d(&transformed) {
+            Ok(hc) => {
+                let phased =
+                    phase_correct_4quad(&hc, phases[0], phases[1], 0.5, phases[2], phases[3], 0.5);
+                Some(NodeOutput::D2(Arc::new(phased)))
+            }
+            Err(e) => {
+                ctx.results.errors.insert(node_id, e);
+                None
+            }
         }
-        Err(e) => {
-            ctx.results.errors.insert(node_id, e);
-            None
-        }
+    } else {
+        Some(NodeOutput::D2(Arc::new(transformed)))
     }
 }
 
@@ -601,6 +651,7 @@ fn exec_reference_1d(
     observed: f64,
     target: f64,
     sf_mhz: Option<f64>,
+    carrier_ppm: Option<f64>,
     ctx: &mut ExecContext<'_>,
 ) -> Option<NodeOutput> {
     let signal_arc = get_in_d1(ctx.incoming, &ctx.results.outputs, node_id, 0)?;
@@ -608,7 +659,21 @@ fn exec_reference_1d(
     let result = sf_mhz
         .map_or(Ok(()), |sf| signal.set_observe_frequency(sf))
         .and_then(|()| {
-            if observed == target && signal.domain == Domain::Frequency {
+            if let Some(ppm) = carrier_ppm {
+                if signal.domain != Domain::Time || !ppm.is_finite() {
+                    return Err(
+                        "carrier_ppm override requires a finite shift and a time-domain input",
+                    );
+                }
+                signal.meta.axis.carrier_ppm = ppm;
+                signal.meta.axis.offset_ppm = None;
+            }
+            Ok(())
+        })
+        .and_then(|()| {
+            if observed == target
+                && (signal.domain == Domain::Frequency || sf_mhz.is_some() || carrier_ppm.is_some())
+            {
                 Ok(())
             } else {
                 signal.reference_ppm(observed, target)
