@@ -5,18 +5,77 @@ use std::collections::BTreeMap;
 
 /// Parse a JCAMP-DX (`.dx` / `.jdx`) text buffer, supporting AFFN numbers,
 /// ASDF compressed encoding (SQZ, DIF, DUP), and multi-page `NTUPLES` (e.g. Real + Imaginary).
-#[expect(
-    clippy::too_many_lines,
-    reason = "Legacy JCAMP-DX parser; remove once page and metadata decoding are split"
-)]
 pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
+    let scan = scan_jcamp_pages(text)?;
+    let domain_info = validate_jcamp_domain(&scan.headers)?;
+    let mut data = select_jcamp_complex_data(&scan.pages, &scan.headers)?;
+
+    let sf = scan
+        .headers
+        .get(".OBSERVE FREQUENCY")
+        .or_else(|| scan.headers.get("$BF1"))
+        .or_else(|| scan.headers.get("$SF"))
+        .and_then(|s| parse_first_f64(s))
+        .filter(|&v| v > 0.0)
+        .unwrap_or(500.0);
+
+    let (sw_hz, offset_ppm, carrier_ppm) =
+        calibrate_jcamp_axis(&domain_info, &scan, sf, &mut data)?;
+
+    let title = scan
+        .headers
+        .get("TITLE")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| filename.to_string());
+    let nucleus = scan
+        .headers
+        .get(".OBSERVE NUCLEUS")
+        .map(|s| s.trim_start_matches('^').to_string())
+        .unwrap_or_else(|| "1H".to_string());
+
+    let meta = AcquisitionParams {
+        title,
+        format: NmrFormat::JcampDx,
+        axis: AxisMeta {
+            nucleus,
+            spectrometer_freq_mhz: sf,
+            spectral_width_hz: sw_hz,
+            offset_ppm,
+            carrier_ppm,
+        },
+        indirect_axis: None,
+        group_delay: None,
+        num_scans: 1,
+        vendor_params: scan.headers,
+        ..Default::default()
+    };
+
+    Ok(Signal1D::new(data, domain_info.domain, meta))
+}
+
+struct JcampScan {
+    headers: BTreeMap<String, String>,
+    pages: Vec<(String, Vec<f64>)>,
+    page_firstx: Option<f64>,
+    page_lastx: Option<f64>,
+    page_deltax: Option<f64>,
+}
+
+struct JcampDomainInfo {
+    domain: Domain,
+    is_hz: bool,
+    seconds_per_unit: Option<f64>,
+    x_units: String,
+}
+
+fn scan_jcamp_pages(text: &str) -> Result<JcampScan> {
     let mut headers = BTreeMap::<String, String>::new();
     let mut pages: Vec<(String, Vec<f64>)> = Vec::new();
     let mut current_page_symbol = String::from("Y");
     let mut current_y: Vec<f64> = Vec::new();
     let mut in_xydata = false;
     let mut current_pairs = false;
-    let mut page_xfactor: Option<f64> = None;
     let mut page_yfactor: Option<f64> = None;
     let mut page_firstx: Option<f64> = None;
     let mut page_lastx: Option<f64> = None;
@@ -70,7 +129,6 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
                     continue;
                 }
                 match key.as_str() {
-                    "XFACTOR" => page_xfactor = parse_first_f64(val),
                     "YFACTOR" => page_yfactor = parse_first_f64(val),
                     "FIRSTX" => page_firstx = parse_first_f64(val),
                     "LASTX" => page_lastx = parse_first_f64(val),
@@ -98,12 +156,21 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
     }
 
     if pages.is_empty() {
-        return Err(NmrIoError::Malformed {
-            format: "JCAMP-DX",
-            detail: "No XYDATA or DATA TABLE samples found".to_string(),
-        });
+        return Err(malformed(
+            "No XYDATA or DATA TABLE samples found".to_string(),
+        ));
     }
 
+    Ok(JcampScan {
+        headers,
+        pages,
+        page_firstx,
+        page_lastx,
+        page_deltax,
+    })
+}
+
+fn validate_jcamp_domain(headers: &BTreeMap<String, String>) -> Result<JcampDomainInfo> {
     let data_type = headers
         .get("DATA TYPE")
         .map(|s| s.to_ascii_uppercase())
@@ -124,10 +191,9 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         .iter()
         .any(|u| x_units.contains(u))
     {
-        return Err(NmrIoError::Malformed {
-            format: "JCAMP-DX",
-            detail: format!("Unsupported non-NMR XUNITS '{x_units}' or DATA TYPE '{data_type}'"),
-        });
+        return Err(malformed(format!(
+            "Unsupported non-NMR XUNITS '{x_units}' or DATA TYPE '{data_type}'"
+        )));
     }
     let is_hz = x_units.contains("HZ") || x_units.contains("HERTZ");
     let seconds_per_unit = match x_units.as_str() {
@@ -136,13 +202,23 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         "US" | "µS" | "μS" | "USEC" | "MICROSECOND" | "MICROSECONDS" => Some(1e-6),
         _ => None,
     };
-    let is_time_units = seconds_per_unit.is_some();
-    let domain = if data_type.contains("FID") || is_time_units {
+    let domain = if data_type.contains("FID") || seconds_per_unit.is_some() {
         Domain::Time
     } else {
         Domain::Frequency
     };
+    Ok(JcampDomainInfo {
+        domain,
+        is_hz,
+        seconds_per_unit,
+        x_units,
+    })
+}
 
+fn select_jcamp_complex_data(
+    pages: &[(String, Vec<f64>)],
+    headers: &BTreeMap<String, String>,
+) -> Result<Vec<Complex64>> {
     // Select Real/Imaginary pages by SYMBOL when labelled; two unlabelled
     // sequential pages are Real then Imaginary by position (legacy files).
     let norm_sym = |s: &str| s.trim().trim_start_matches('^').to_ascii_uppercase();
@@ -172,31 +248,25 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         if reals.len() == 1 && imags.len() == 1 {
             (reals[0], Some(imags[0]))
         } else {
-            return Err(NmrIoError::Malformed {
-                format: "JCAMP-DX",
-                detail: format!(
-                    "Expected at most one Real and one Imaginary page, found {} pages ({})",
-                    pages.len(),
-                    pages
-                        .iter()
-                        .map(|p| p.0.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            });
+            return Err(malformed(format!(
+                "Expected at most one Real and one Imaginary page, found {} pages ({})",
+                pages.len(),
+                pages
+                    .iter()
+                    .map(|p| p.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
         }
     };
     let n = pages[re_idx].1.len();
     if let Some(ii) = im_idx
         && pages[ii].1.len() != n
     {
-        return Err(NmrIoError::Malformed {
-            format: "JCAMP-DX",
-            detail: format!(
-                "Real page has {n} points but Imaginary page has {} points; refusing to pad or truncate",
-                pages[ii].1.len()
-            ),
-        });
+        return Err(malformed(format!(
+            "Real page has {n} points but Imaginary page has {} points; refusing to pad or truncate",
+            pages[ii].1.len()
+        )));
     }
     if let Some(np) = headers
         .get("NPOINTS")
@@ -205,13 +275,12 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
     {
         let np = np as usize;
         if np != n && np != n * pages.len() {
-            return Err(NmrIoError::Malformed {
-                format: "JCAMP-DX",
-                detail: format!("NPOINTS={np} does not match decoded point count {n} per page"),
-            });
+            return Err(malformed(format!(
+                "NPOINTS={np} does not match decoded point count {n} per page"
+            )));
         }
     }
-    let mut data: Vec<Complex64> = match im_idx {
+    let data = match im_idx {
         Some(ii) => (0..n)
             .map(|i| Complex64::new(pages[re_idx].1[i], pages[ii].1[i]))
             .collect(),
@@ -221,25 +290,33 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
             .map(|&r| Complex64::new(r, 0.0))
             .collect(),
     };
+    Ok(data)
+}
 
-    let sf = headers
-        .get(".OBSERVE FREQUENCY")
-        .or_else(|| headers.get("$BF1"))
-        .or_else(|| headers.get("$SF"))
-        .and_then(|s| parse_first_f64(s))
-        .filter(|&v| v > 0.0)
-        .unwrap_or(500.0);
-
-    let first_hdr = page_firstx.or_else(|| headers.get("FIRSTX").and_then(|s| parse_first_f64(s)));
-    let last_hdr = page_lastx.or_else(|| headers.get("LASTX").and_then(|s| parse_first_f64(s)));
-    let delta_hdr = page_deltax.or_else(|| headers.get("DELTAX").and_then(|s| parse_first_f64(s)));
-    if domain == Domain::Time && delta_hdr.is_none() && (first_hdr.is_none() || last_hdr.is_none())
+fn calibrate_jcamp_axis(
+    domain_info: &JcampDomainInfo,
+    scan: &JcampScan,
+    sf: f64,
+    data: &mut [Complex64],
+) -> Result<(f64, Option<f64>, f64)> {
+    let n = data.len();
+    let first_hdr = scan
+        .page_firstx
+        .or_else(|| scan.headers.get("FIRSTX").and_then(|s| parse_first_f64(s)));
+    let last_hdr = scan
+        .page_lastx
+        .or_else(|| scan.headers.get("LASTX").and_then(|s| parse_first_f64(s)));
+    let delta_hdr = scan
+        .page_deltax
+        .or_else(|| scan.headers.get("DELTAX").and_then(|s| parse_first_f64(s)));
+    if domain_info.domain == Domain::Time
+        && delta_hdr.is_none()
+        && (first_hdr.is_none() || last_hdr.is_none())
     {
-        return Err(NmrIoError::Malformed {
-            format: "JCAMP-DX",
-            detail: "Time-domain JCAMP-DX without FIRSTX/LASTX or DELTAX cannot give a dwell time"
+        return Err(malformed(
+            "Time-domain JCAMP-DX without FIRSTX/LASTX or DELTAX cannot give a dwell time"
                 .to_string(),
-        });
+        ));
     }
     let (first_x, last_x) = match (first_hdr, last_hdr, delta_hdr) {
         (Some(f), Some(l), _) => (f, l),
@@ -251,9 +328,8 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         (None, None, None) => (10.0, 0.0),
         (f, l, _) => (f.unwrap_or(10.0), l.unwrap_or(0.0)),
     };
-    let _xf = page_xfactor.unwrap_or(1.0);
 
-    let (sw_hz, offset_ppm, carrier_ppm) = if domain == Domain::Frequency {
+    if domain_info.domain == Domain::Frequency {
         // FIRSTX/LASTX are the first and last *sampled* coordinates, so the
         // sampled span covers N-1 of the N physical bins: SW = span * N/(N-1).
         // Explicit OFFSET is that first sampled coordinate; the carrier is
@@ -267,22 +343,28 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         } else {
             delta_hdr.map(f64::abs).filter(|v| *v > 0.0).unwrap_or(1.0)
         };
-        let sw_hz = step * n as f64 * if is_hz { 1.0 } else { sf };
+        let sw_hz = step * n as f64 * if domain_info.is_hz { 1.0 } else { sf };
         if !sw_hz.is_finite() || sw_hz <= 0.0 {
             return Err(malformed("Invalid frequency axis width".into()));
         }
         let sw_ppm = sw_hz / sf;
-        let left = if is_hz {
+        let left = if domain_info.is_hz {
             first_x.max(last_x) / sf
         } else {
             first_x.max(last_x)
         };
         let carrier = left - (n / 2) as f64 * sw_ppm / n.max(1) as f64;
-        (sw_hz, Some(left), carrier)
+        Ok((sw_hz, Some(left), carrier))
     } else {
-        let unit_scale = seconds_per_unit
-            .or(x_units.is_empty().then_some(1.0))
-            .ok_or_else(|| malformed(format!("Unsupported FID time unit '{x_units}'")))?;
+        let unit_scale = domain_info
+            .seconds_per_unit
+            .or(domain_info.x_units.is_empty().then_some(1.0))
+            .ok_or_else(|| {
+                malformed(format!(
+                    "Unsupported FID time unit '{}'",
+                    domain_info.x_units
+                ))
+            })?;
         let dt = if n > 1 {
             (last_x - first_x) / (n - 1) as f64
         } else {
@@ -291,38 +373,8 @@ pub fn load_jcamp_str(filename: &str, text: &str) -> Result<Signal1D> {
         if !dt.is_finite() || dt <= 0.0 {
             return Err(malformed("Expected a positive dwell time".into()));
         }
-        let sw = 1.0 / dt;
-        (sw, None, 5.0)
-    };
-
-    let title = headers
-        .get("TITLE")
-        .cloned()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| filename.to_string());
-    let nucleus = headers
-        .get(".OBSERVE NUCLEUS")
-        .map(|s| s.trim_start_matches('^').to_string())
-        .unwrap_or_else(|| "1H".to_string());
-
-    let meta = AcquisitionParams {
-        title,
-        format: NmrFormat::JcampDx,
-        axis: AxisMeta {
-            nucleus,
-            spectrometer_freq_mhz: sf,
-            spectral_width_hz: sw_hz,
-            offset_ppm,
-            carrier_ppm,
-        },
-        indirect_axis: None,
-        group_delay: None,
-        num_scans: 1,
-        vendor_params: headers,
-        ..Default::default()
-    };
-
-    Ok(Signal1D::new(data, domain, meta))
+        Ok((1.0 / dt, None, 5.0))
+    }
 }
 
 /// Decode one JCAMP-DX `(X++(Y..Y))` line supporting AFFN numbers and ASDF SQZ/DIF/DUP compression.

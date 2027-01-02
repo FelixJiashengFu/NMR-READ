@@ -174,15 +174,32 @@ pub fn export_qnmr_csv(result: &QnmrResult) -> String {
 }
 
 /// Load a CSV/TSV spectrum or FID file (`x, real [, imag]`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "Legacy CSV/TSV parser; remove once header and row parsing are split"
-)]
 pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
-    let malformed = |detail: String| NmrIoError::Malformed {
+    let mut parsed = parse_csv_rows(text)?;
+    let (domain, step) = validate_csv_grid(&mut parsed)?;
+    let meta = synthesize_csv_meta(filename, &parsed.xs, domain, step, parsed.header)?;
+    let mut signal = Signal1D::new(parsed.ys, domain, meta);
+    signal.baseline = parsed.has_baseline.then_some(parsed.baseline);
+    Ok(signal)
+}
+
+struct ParsedCsv {
+    xs: Vec<f64>,
+    ys: Vec<Complex64>,
+    baseline: Vec<f64>,
+    declared_domain: Option<Domain>,
+    header: Option<AxisHeader>,
+    has_baseline: bool,
+}
+
+fn csv_malformed(detail: impl Into<String>) -> NmrIoError {
+    NmrIoError::Malformed {
         format: "CSV/TSV",
-        detail,
-    };
+        detail: detail.into(),
+    }
+}
+
+fn parse_csv_rows(text: &str) -> Result<ParsedCsv> {
     let mut xs = Vec::new();
     let mut ys = Vec::new();
     let mut baseline = Vec::new();
@@ -195,13 +212,13 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
         let trimmed = line.trim().trim_start_matches('\u{feff}');
         if let Some(tag) = trimmed.strip_prefix(AXIS_PREFIX) {
             if !first_row || header.is_some() {
-                return Err(malformed(
-                    "Expected a single axis comment before the CSV header".into(),
+                return Err(csv_malformed(
+                    "Expected a single axis comment before the CSV header",
                 ));
             }
             header = Some(
                 serde_json::from_str(tag)
-                    .map_err(|e| malformed(format!("Invalid axis comment: {e}")))?,
+                    .map_err(|e| csv_malformed(format!("Invalid axis comment: {e}")))?,
             );
             continue;
         }
@@ -232,7 +249,7 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
                 .and_then(|v| v.parse::<f64>().ok())
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| {
-                    malformed(format!(
+                    csv_malformed(format!(
                         "Invalid or missing number on line {}, column {}",
                         line_index + 1,
                         column + 1
@@ -251,38 +268,61 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
         }
     }
     if ys.is_empty() {
-        return Err(malformed("No numeric rows".into()));
+        return Err(csv_malformed("No numeric rows"));
     }
-    let last = xs[xs.len() - 1];
-    let domain = declared_domain.unwrap_or(if xs[0] > last {
+    Ok(ParsedCsv {
+        xs,
+        ys,
+        baseline,
+        declared_domain,
+        header,
+        has_baseline: baseline_column.is_some(),
+    })
+}
+
+fn validate_csv_grid(parsed: &mut ParsedCsv) -> Result<(Domain, f64)> {
+    let last = parsed.xs[parsed.xs.len() - 1];
+    let domain = parsed.declared_domain.unwrap_or(if parsed.xs[0] > last {
         Domain::Frequency
     } else {
         Domain::Time
     });
-    if domain == Domain::Frequency && xs[0] < last {
-        xs.reverse();
-        ys.reverse();
-        baseline.reverse();
+    if domain == Domain::Frequency && parsed.xs[0] < last {
+        parsed.xs.reverse();
+        parsed.ys.reverse();
+        parsed.baseline.reverse();
     }
-    let first = xs[0];
-    let last = xs[xs.len() - 1];
-    let step = (last - first) / xs.len().saturating_sub(1).max(1) as f64;
-    if xs.len() > 1 {
+    let first = parsed.xs[0];
+    let last = parsed.xs[parsed.xs.len() - 1];
+    let step = (last - first) / parsed.xs.len().saturating_sub(1).max(1) as f64;
+    if parsed.xs.len() > 1 {
         let tolerance = step.abs() * 1e-4 + f64::EPSILON * first.abs().max(last.abs()) * 8.0;
         if (domain == Domain::Time && step <= 0.0)
             || (domain == Domain::Frequency && step >= 0.0)
-            || xs
+            || parsed
+                .xs
                 .windows(2)
                 .any(|pair| ((pair[1] - pair[0]) - step).abs() > tolerance)
         {
-            return Err(malformed(
-                "Expected uniformly spaced sample coordinates".into(),
+            return Err(csv_malformed(
+                "Expected uniformly spaced sample coordinates",
             ));
         }
     }
     if domain == Domain::Time && first != 0.0 {
-        return Err(malformed("The time axis must start at zero seconds".into()));
+        return Err(csv_malformed("The time axis must start at zero seconds"));
     }
+    Ok((domain, step))
+}
+
+fn synthesize_csv_meta(
+    filename: &str,
+    xs: &[f64],
+    domain: Domain,
+    step: f64,
+    header: Option<AxisHeader>,
+) -> Result<AcquisitionParams> {
+    let first = xs[0];
     let sf = 500.0;
     let axis = if domain == Domain::Frequency {
         let sw_ppm = if xs.len() > 1 {
@@ -326,7 +366,7 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
             || !a.sw_ppm().is_finite()
             || !a.dwell_time_s().is_finite()
         {
-            return Err(malformed("Invalid axis or mismatched domain".into()));
+            return Err(csv_malformed("Invalid axis or mismatched domain"));
         }
         for (i, x) in xs.iter().enumerate() {
             let expected = match domain {
@@ -335,7 +375,7 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
             };
             let tolerance = step.abs() * 1e-5 + x.abs().max(1.0) * 1e-12;
             if !expected.is_finite() || (expected - x).abs() > tolerance {
-                return Err(malformed(format!(
+                return Err(csv_malformed(format!(
                     "Axis metadata disagrees with sample {}",
                     i + 1
                 )));
@@ -349,9 +389,7 @@ pub fn load_csv_str(filename: &str, text: &str) -> Result<Signal1D> {
         }
         meta.axis = a;
     }
-    let mut signal = Signal1D::new(ys, domain, meta);
-    signal.baseline = baseline_column.map(|_| baseline);
-    Ok(signal)
+    Ok(meta)
 }
 
 #[cfg(test)]
