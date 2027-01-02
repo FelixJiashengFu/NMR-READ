@@ -73,7 +73,7 @@ flowchart LR
 
 | 格式 · Format | 源码实现 · Source | 二进制/文本布局 · Wire Layout | 关键定标与解码特性 · Key Decoding Rules |
 | :--- | :--- | :--- | :--- |
-| **Bruker TopSpin** | [`bruker.rs`](../crates/nmr-io/src/bruker.rs) | `acqus`/`acqu2s`/`procs`/`proc2s` + `fid`/`ser`/`1r`+`1i`/`2rr` + `nuslist`/`vdlist`/`vclist`/`difflist` | 解析 `BYTORDP`、`DTYPA`、`NC_proc` 幂缩放 $`2^{\mathrm{NC\_proc}}`$、`SOLVENT` 归一、`FnMODE`/`MC2`/`F1COEF` 正交模式、`FnTYPE==2` 非均匀采样表（0/1 起始自动识别）、伪二维延时/循环/扩散梯度列表（`G/cm`/`T/m`/`%` 与梯度形状因子）及 `GRPDLY` / 75 组 `DSPFVS`/`DECIM` 固件延迟表 |
+| **Bruker TopSpin** | [`bruker/`](../crates/nmr-io/src/bruker/mod.rs) | `acqus`/`acqu2s`/`procs`/`proc2s` + `fid`/`ser`/`1r`+`1i`/`2rr` + `nuslist`/`vdlist`/`vclist`/`difflist` | 解析 `BYTORDP`、`DTYPA`、`NC_proc` 幂缩放 $`2^{\mathrm{NC\_proc}}`$、`SOLVENT` 归一、`FnMODE`/`MC2`/`F1COEF` 正交模式、`FnTYPE==2` 非均匀采样表（0/1 起始自动识别）、伪二维延时/循环/扩散梯度列表（`G/cm`/`T/m`/`%` 与梯度形状因子）及 `GRPDLY` / 75 组 `DSPFVS`/`DECIM` 固件延迟表 |
 | **JCAMP-DX** | [`jcamp.rs`](../crates/nmr-io/src/jcamp.rs) | ASCII `##KEY=VAL` 头 + `##XYDATA=` + `NTUPLES`/`PAGE` | 完整解码 AFFN 与 **ASDF** 压缩格式：`SQZ`（`@`, `A–I`, `a–i`）、`DIF`（`%`, `J–R`, `j–r`）及 `DUP`（`S–Z`, `s`）差分游程编码；支持 Real/Imag 双页复数读取与 AFFN 导出 |
 | **Varian / Agilent** | [`varian.rs`](../crates/nmr-io/src/varian.rs) | `procpar` + 大端 `fid`（32B 文件头 + 28B 块头） | 支持多行字符串数组解析；按 `S_32`/`S_FLOAT`/`S_SPEC` 与有限性校验解码 1D/2D；解析 `sw1`/`dfrq`/`dn`/`ni`/`reffrq1`/`tof1`/`dof`/`phase`/`phase2`/`array`（重排分块 `phase,d2` 为交错对）、`f1coef` 与 `solvent` 填充 `indirect_axis` 与正交模式 |
 | **JEOL Delta** | [`jeol.rs`](../crates/nmr-io/src/jeol.rs) | `.jdf` 固定头为大端，接受 `JEOL.NMR` 和 `RMN.LOEJ` 标识。端序标志控制参数与样本读取。 | 支持 `f64`/`f32` 的 1D 实数或复数、2D 实数或双分量完整瓦片（32×32 或 small 4×4），提取 `solvent` 并校验样本有限性。超复数、超过 2D 的布局及裁剪轴会返回错误。 |

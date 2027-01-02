@@ -143,7 +143,7 @@ the bandlimited fractional shift by $`-\tau_g`$ samples (moving $`t=0`$ back to 
 s_{\mathrm{clean}}[n] = \frac{1}{N}\sum_{k=0}^{N-1} \widehat{X}[k]\,e^{+i 2\pi k n / N}.
 ```
 
-Because `N - ceil(tau_g)` leading samples are retained and the cyclic wrapped tail of length `ceil(tau_g)` is discarded (`digital_filter.rs:41-43`), fractional delays such as `GRPDLY = 67.98` are removed without spline interpolation loss. Check 4 parses all **75** `(DSPFVS, DECIM)` entries from `crates/nmr-io/src/bruker.rs` and verifies fractional delay inversion to **`2.35e-16`**. In addition, Bruker processed files (`pdata/1/1r`, `1i`) store integers scaled by $`2^{\mathrm{NC\_proc}}`$, inverted via `val * 2.0_f64.powi(nc_proc)`.
+Because `N - ceil(tau_g)` leading samples are retained and the cyclic wrapped tail of length `ceil(tau_g)` is discarded (`digital_filter.rs:41-43`), fractional delays such as `GRPDLY = 67.98` are removed without spline interpolation loss. Check 4 parses all **75** `(DSPFVS, DECIM)` entries from `crates/nmr-io/src/bruker/group_delay.rs` and verifies fractional delay inversion to **`2.35e-16`**. In addition, Bruker processed files (`pdata/1/1r`, `1i`) store integers scaled by $`2^{\mathrm{NC\_proc}}`$, inverted via `val * 2.0_f64.powi(nc_proc)`.
 
 ---
 
@@ -695,7 +695,7 @@ To render a **2D HR-DOSY pseudo-spectrum** ([`build_dosy_2d_pseudo_spectrum`](..
 | # | Mathematical / Physical Theorem | Rust Implementation | Automated Check & Verified Precision |
 | :---: | :--- | :--- | :--- |
 | 1–3 | Rotating-frame Bloch ODE, $`AX_n`$ Pascal Hamiltonian (`9`/`13` poles), 2D COSY | `nmr-core/signal.rs`, `nmr-dsp/synthetic.rs` | `verify_math.py` #1–3 (`1.99e-11`, `0.00e+00`, `< 0.08 ppm`); Rust #1 |
-| 4 | Bruker 75-entry `DSPFVS`/`DECIM` table & Fourier fractional `GRPDLY` shift | `nmr-io/bruker.rs`, `nmr-dsp/digital_filter.rs` | `verify_math.py` #4 (`2.35e-16`); Rust #3 (`< 1e-11`) |
+| 4 | Bruker 75-entry `DSPFVS`/`DECIM` table & Fourier fractional `GRPDLY` shift | `nmr-io/bruker/group_delay.rs`, `nmr-dsp/digital_filter.rs` | `verify_math.py` #4 (`2.35e-16`); Rust #3 (`< 1e-11`) |
 | 5–8 | Kramers–Kronig Hilbert pair, $`\frac{1}{2}\coth(z/2)`$ half-dwell rule, unitary DFT, zero-fill sinc | `nmr-dsp/fft.rs` | `verify_math.py` #5–8 (`4.93e-5`, order `2.002`, `2.24e-16`, `4.62e-14`); Rust #2 |
 | 9–11 | Ernst matched-filter Cauchy–Schwarz, `GM` Gaussian conversion, Savitzky–Golay QR moments | `nmr-dsp/apodization.rs` | `verify_math.py` #9–11 (`CS=1.0`, `5.55e-17`, `1.55e-12`); Rust #4–5 |
 | 12 | Phase rotation negative-lobe law & ACME entropy global minimum | `nmr-dsp/phase.rs` | `verify_math.py` #12 (`neg 0.298 → 3e-5`); Rust #6 |
